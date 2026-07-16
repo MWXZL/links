@@ -58,7 +58,7 @@
 ## 八、发布收尾
 
 - [x] 更新 `README.md`、《产品计划书.md》和 `CHANGELOG.md` 中的版本状态。
-- [ ] 打 git tag（`v0.1.0` 等），记录变更日志。
+- [x] 建立 Git 发布基线并打 `v1.0.0` 标签，版本变更记录见 `CHANGELOG.md`。
 - [x] 归档本次自动化与发布验收报告（`evaluation/reports/v1.0.0-release.md`）。
 - [ ] 使用受信任的代码签名证书签署 MSI 与 NSIS；当前产物为 `NotSigned`。
 
