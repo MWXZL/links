@@ -1,0 +1,184 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub fn default_provider_id() -> String { "deepseek".into() }
+pub fn default_true() -> bool { true }
+pub fn default_group_rounds() -> u8 { 1 }
+pub fn default_group_mode() -> String { "sequential".into() }
+pub fn default_context_budget() -> usize { 6000 }
+pub fn default_memory_strength() -> f32 { 0.7 }
+pub fn default_importance() -> f32 { 0.6 }
+pub fn default_confidence() -> f32 { 0.8 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Character {
+    pub id: String,
+    pub name: String,
+    pub avatar: String,
+    pub greeting: String,
+    #[serde(default = "default_provider_id")]
+    pub provider_id: String,
+    pub model: String,
+    pub temperature: f32,
+    pub system_prompt: String,
+    #[serde(default)]
+    pub weights: serde_json::Value,
+    #[serde(default = "default_true")]
+    pub memory_enabled: bool,
+    #[serde(default = "default_memory_strength")]
+    pub memory_strength: f32,
+    #[serde(default = "default_context_budget")]
+    pub context_budget: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiProvider {
+    pub id: String,
+    pub name: String,
+    pub api_url: String,
+    pub default_model: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiProviderView {
+    pub id: String,
+    pub name: String,
+    pub api_url: String,
+    pub default_model: String,
+    pub enabled: bool,
+    pub has_api_key: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiProviderUpdate {
+    pub id: String,
+    pub name: String,
+    pub api_url: String,
+    pub default_model: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupChat {
+    pub id: String,
+    pub name: String,
+    pub avatar: String,
+    pub member_ids: Vec<String>,
+    #[serde(default = "default_group_rounds")]
+    pub auto_rounds: u8,
+    #[serde(default = "default_group_mode")]
+    pub speaking_mode: String,
+    #[serde(default)]
+    pub next_speaker_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub shared_memory_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GroupMessage {
+    pub id: String,
+    pub sender_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    pub sender_name: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Memory {
+    pub id: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    pub kind: String,
+    pub content: String,
+    #[serde(default = "default_confidence")]
+    pub confidence: f32,
+    #[serde(default = "default_importance")]
+    pub importance: f32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeDocument {
+    pub id: String,
+    pub character_id: String,
+    pub name: String,
+    pub source_type: String,
+    pub created_at: i64,
+    pub chunk_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeChunk {
+    pub id: String,
+    pub document_id: String,
+    pub character_id: String,
+    pub ordinal: usize,
+    pub text: String,
+    pub vector: HashMap<String, f32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RetrievalHit {
+    pub chunk_id: String,
+    pub document_id: String,
+    pub document_name: String,
+    pub text: String,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ConversationSummary {
+    pub summary: String,
+    pub summarized_messages: usize,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct StreamChunk { pub request_id: String, pub delta: String }
+#[derive(Serialize, Clone)]
+pub struct StreamDone { pub request_id: String, pub cancelled: bool }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderTestResult {
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u128,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DataLocation {
+    pub dir: String,
+    pub portable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContextPreview {
+    pub estimated_tokens: usize,
+    pub budget: usize,
+    pub summary_used: bool,
+    pub kept_messages: usize,
+}

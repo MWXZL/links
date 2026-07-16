@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "角色剧场",
+  "version": "1.0.0",
+  "identifier": "com.character.theater",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "角色剧场",
+        "width": 960,
+        "height": 720,
+        "minWidth": 720,
+        "minHeight": 520
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "Character Theater",
+    "copyright": "Copyright © 2026 Character Theater",
+    "category": "SocialNetworking",
+    "shortDescription": "本地多接口 AI 角色扮演与群聊",
+    "longDescription": "角色剧场是一款本地桌面 AI 角色聊天应用：为每个角色绑定任意 OpenAI 兼容接口与模型，既能单聊，也能把多个角色拉进群聊互相对话。数据全部保存在本机，API Key 存入系统凭据管理器。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "wix": {
+        "language": "zh-CN",
+        "upgradeCode": "4ed6e41b-0d85-55a2-9ed2-3ff0d3e9a3ad"
+      },
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true
+      }
+    }
+  }
+}

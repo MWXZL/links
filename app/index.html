@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>角色剧场</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <div id="app" class="app">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="brand"><span class="brand-mark">🎭</span><span class="brand-text">角色剧场</span></div>
+        </div>
+
+        <div class="sidebar-label"><span>单聊角色</span><button id="new-char" class="add-char-btn" title="新建角色">＋</button></div>
+        <div class="char-search"><input id="char-search" type="text" placeholder="搜索角色…" autocomplete="off" spellcheck="false" /></div>
+        <nav id="char-list" class="char-list"></nav>
+
+        <div class="sidebar-label group-label"><span>群聊</span><button id="new-group" class="add-char-btn" title="新建群聊">＋</button></div>
+        <nav id="group-list" class="char-list group-list"></nav>
+
+        <div class="sidebar-foot">
+          <button id="open-settings" class="foot-btn" title="AI 接口设置"><span class="foot-ico">⚙️</span><span>AI 接口</span></button>
+        </div>
+      </aside>
+
+      <section class="main">
+        <header class="chat-header">
+          <div id="header-avatar" class="avatar avatar-lg">🎭</div>
+          <div class="header-who">
+            <div id="header-name" class="header-name">选择一个角色或群聊</div>
+            <div id="header-status" class="header-status"><span class="dot"></span>等待开始</div>
+          </div>
+          <div class="header-spacer"></div>
+          <button id="continue-group" class="icon-btn hidden" title="让群内角色继续聊一轮">🔄</button>
+          <button id="memory-btn" class="icon-btn" title="长期记忆">🧠</button>
+          <button id="knowledge-btn" class="icon-btn" title="角色资料库">📚</button>
+          <button id="edit-current" class="icon-btn" title="编辑当前角色或群聊">✎</button>
+          <button id="export-chat" class="icon-btn" title="导出对话">📤</button>
+          <button id="clear-chat" class="icon-btn" title="清空对话">🧹</button>
+        </header>
+
+        <main id="messages" class="messages"></main>
+        <footer class="composer">
+          <div class="composer-inner">
+            <textarea id="input" rows="1" placeholder="选择角色或群聊后开始…"></textarea>
+            <button id="send" class="send-btn" title="发送（Enter）">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39 1.02l1.1 6.6a1 1 0 0 0 .85.83l9.14 1.35-9.14 1.35a1 1 0 0 0-.85.83l-1.1 6.6a1 1 0 0 0 1.39 1.02z" /></svg>
+            </button>
+          </div>
+          <div id="composer-hint" class="composer-hint">Enter 发送 · Shift+Enter 换行</div>
+        </footer>
+      </section>
+    </div>
+
+    <div id="settings-overlay" class="overlay hidden">
+      <div class="modal modal-provider">
+        <button id="modal-close" class="modal-close" title="关闭">✕</button>
+        <h2>AI 接口</h2>
+        <p class="modal-desc">配置常用的 OpenAI-compatible Chat Completions 接口。Key 只保存在本机；角色可以分别选择接口和模型。</p>
+        <div class="notice notice-cost">
+          <span class="notice-ico">💡</span>
+          <div><b>关于隐私与费用</b><br />API Key 保存在系统凭据管理器（不落明文），聊天记录仅保存在本机数据目录，都不会上传到本软件的任何服务器。你的消息会直接发送给你所选的 AI 接口提供商，并按其定价<b>由你自行付费</b>。请以各提供商的官网计费说明为准。</div>
+        </div>
+        <div id="data-location" class="data-loc"></div>
+        <div id="provider-list" class="provider-list"></div>
+        <button id="add-provider" class="btn ghost provider-add">＋ 添加自定义接口</button>
+        <div id="key-error" class="key-error"></div>
+        <div class="modal-actions"><button id="key-cancel" class="btn ghost">取消</button><button id="key-save" class="btn primary">保存接口配置</button></div>
+      </div>
+    </div>
+
+    <div id="char-overlay" class="overlay hidden">
+      <div class="modal modal-wide">
+        <button id="char-close" class="modal-close" title="关闭">✕</button>
+        <h2 id="char-modal-title">新建角色</h2>
+        <div class="form-grid">
+          <div class="field field-row">
+            <div class="field-narrow"><label>头像</label><input id="cf-avatar" class="avatar-input" maxlength="4" placeholder="🎭" autocomplete="off" /></div>
+            <div class="field-grow"><label>名字</label><input id="cf-name" placeholder="角色名" autocomplete="off" spellcheck="false" /></div>
+          </div>
+          <div class="field"><label>开场白 <span class="field-hint">首次进入单聊时显示</span></label><textarea id="cf-greeting" rows="2" placeholder="嘿，你来啦…"></textarea></div>
+          <div class="field"><label>人设 <span class="field-hint">决定角色是谁、怎么说话</span></label><textarea id="cf-system" rows="6" placeholder="你是……，说话风格是……"></textarea></div>
+          <div class="field field-row">
+            <div class="field-grow"><label>AI 接口</label><select id="cf-provider"></select></div>
+            <div class="field-grow"><label>模型 <span class="field-hint">可随时修改</span></label><input id="cf-model" autocomplete="off" spellcheck="false" placeholder="填写模型 ID" /></div>
+            <div class="field-narrow"><label>温度 <span id="cf-temp-val" class="field-hint">1.0</span></label><input id="cf-temp" type="range" min="0" max="2" step="0.1" value="1" /></div>
+          </div>          <div class="field field-row compact-settings">
+            <label class="check-row"><input id="cf-memory-enabled" type="checkbox" checked /> 启用长期记忆</label>
+            <div class="field-grow"><label>记忆强度 <span id="cf-memory-val" class="field-hint">0.7</span></label><input id="cf-memory-strength" type="range" min="0" max="1" step="0.1" value="0.7" /></div>
+            <div class="field-grow"><label>上下文预算（token）</label><input id="cf-context-budget" type="number" min="1000" max="128000" step="500" value="6000" /></div>
+          </div>
+        </div>
+        <p class="field-note">💬 每次对话都会调用所选接口的模型，按提供商定价计费。上下文预算越大、历史越长，单次花费越高。</p>
+        <div id="char-error" class="key-error"></div>
+        <div class="modal-actions modal-actions-split"><button id="char-delete" class="btn danger hidden">删除角色</button><div class="modal-actions-right"><button id="char-cancel" class="btn ghost">取消</button><button id="char-save" class="btn primary">保存</button></div></div>
+      </div>
+    </div>
+
+    <div id="group-overlay" class="overlay hidden">
+      <div class="modal modal-wide">
+        <button id="group-close" class="modal-close" title="关闭">✕</button>
+        <h2 id="group-modal-title">新建群聊</h2>
+        <div class="form-grid">
+          <div class="field field-row">
+            <div class="field-narrow"><label>头像</label><input id="gf-avatar" class="avatar-input" maxlength="4" placeholder="👥" /></div>
+            <div class="field-grow"><label>群名</label><input id="gf-name" placeholder="群聊名称" autocomplete="off" /></div>
+            <div class="field-narrow"><label>自动轮数</label><input id="gf-rounds" type="number" min="1" max="3" value="1" /></div>
+          </div>
+          <div class="field field-row">
+            <div class="field-grow"><label>发言模式</label><select id="gf-mode"><option value="sequential">顺序发言</option><option value="random">随机顺序</option><option value="user_selected">用户指定下一位</option><option value="role_selected">角色 @指定下一位</option><option value="moderator">主持/自由发言</option></select></div>
+            <div class="field-grow"><label>指定下一位</label><select id="gf-next-speaker"><option value="">自动</option></select></div>
+            <label class="check-row"><input id="gf-shared-memory" type="checkbox" checked /> 群共享事件记忆</label>
+          </div>
+          <div class="field"><label>选择成员 <span class="field-hint">至少两个角色；顺序模式按这里排列</span></label><div id="group-members" class="member-picker"></div></div>
+        </div>
+        <div id="group-error" class="key-error"></div>
+        <div class="modal-actions modal-actions-split"><button id="group-delete" class="btn danger hidden">删除群聊</button><div class="modal-actions-right"><button id="group-cancel" class="btn ghost">取消</button><button id="group-save" class="btn primary">保存</button></div></div>
+      </div>
+    </div>
+
+
+    <div id="memory-overlay" class="overlay hidden">
+      <div class="modal modal-wide manager-modal">
+        <button id="memory-close" class="modal-close">✕</button><h2>长期记忆</h2>
+        <p class="modal-desc">角色私有记忆只注入该角色；群共享事件只在对应群聊中使用。可手动新增、编辑和删除。</p>
+        <div class="field field-row"><select id="memory-kind"><option value="user_fact">用户事实</option><option value="preference">偏好</option><option value="relationship">关系</option><option value="event">事件</option><option value="running_joke">持续笑点</option></select><input id="memory-content" class="field-grow" placeholder="输入要记住的内容" /><button id="memory-add" class="btn primary">添加</button></div>
+        <div id="memory-list" class="manager-list"></div><div id="memory-error" class="key-error"></div>
+      </div>
+    </div>
+
+    <div id="knowledge-overlay" class="overlay hidden">
+      <div class="modal modal-wide manager-modal">
+        <button id="knowledge-close" class="modal-close">✕</button><h2>本地资料库</h2>
+        <p class="modal-desc">导入 TXT、Markdown 或 JSON。内容会在本机切块并建立轻量向量索引，群聊中每个角色只检索自己的资料。</p>
+        <div class="field field-row"><input id="knowledge-file" type="file" accept=".txt,.md,.markdown,.json,text/plain,text/markdown,application/json" /><button id="knowledge-import" class="btn primary">导入并索引</button></div>
+        <div id="knowledge-docs" class="manager-list"></div>
+        <div class="retrieval-debug"><label>检索调试</label><div class="field-row"><input id="retrieval-query" class="field-grow" placeholder="输入查询，查看命中的资料块" /><button id="retrieval-run" class="btn ghost">检索</button></div><div id="retrieval-results" class="manager-list compact"></div></div>
+        <div id="knowledge-error" class="key-error"></div>
+      </div>
+    </div>
+    <div id="confirm-overlay" class="overlay hidden">
+      <div class="modal"><h2 id="confirm-title">确认</h2><p id="confirm-desc" class="modal-desc"></p><div class="modal-actions"><button id="confirm-cancel" class="btn ghost">取消</button><button id="confirm-ok" class="btn primary">确定</button></div></div>
+    </div>
+
+    <div id="privacy-overlay" class="overlay hidden">
+      <div class="modal">
+        <div class="modal-emoji">🎭</div>
+        <h2>欢迎使用角色剧场</h2>
+        <p class="modal-desc">开始前，有几件事想先告诉你：</p>
+        <ul class="privacy-points">
+          <li><b>数据留在本机。</b>角色、对话、记忆和资料都以文件形式保存在你自己的电脑上，不会上传到我们的服务器（我们也没有服务器）。</li>
+          <li><b>API Key 由你掌管。</b>你填写的接口 Key 只保存在本机，仅在向你选择的 AI 提供商发起请求时使用。</li>
+          <li><b>对话会发给第三方模型。</b>你发送的消息、人设和检索到的资料会传给你所选的 AI 提供商（如 DeepSeek、OpenAI 等），并按其定价计费、受其隐私政策约束。</li>
+          <li><b>费用自负。</b>每次单聊和群聊的每一轮都会产生模型调用费用，请留意上下文预算与自动轮数。</li>
+        </ul>
+        <div class="modal-actions"><button id="privacy-ok" class="btn primary">我已了解，开始使用</button></div>
+      </div>
+    </div>
+  </body>
+</html>
+
+
+

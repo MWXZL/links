@@ -1,0 +1,13 @@
+export interface Character { id:string; name:string; avatar:string; greeting:string; provider_id:string; model:string; temperature:number; system_prompt:string; weights:Record<string,number>; memory_enabled:boolean; memory_strength:number; context_budget:number }
+export interface AiProvider { id:string; name:string; api_url:string; default_model:string; enabled:boolean; has_api_key:boolean; api_key?:string; clear_api_key?:boolean }
+export interface ChatMessage { role:"user"|"assistant"; content:string; ts?:number }
+export interface GroupChat { id:string; name:string; avatar:string; member_ids:string[]; auto_rounds:number; speaking_mode:"sequential"|"random"|"user_selected"|"role_selected"|"moderator"; next_speaker_id?:string|null; shared_memory_enabled:boolean }
+export interface GroupMessage { id:string; sender_type:"user"|"character"; sender_id?:string; sender_name:string; content:string; ts?:number }
+export interface Memory { id:string; scope:string; character_id?:string|null; group_id?:string|null; kind:string; content:string; confidence:number; importance:number; created_at:number; updated_at:number }
+export interface KnowledgeDocument { id:string; character_id:string; name:string; source_type:string; created_at:number; chunk_count:number }
+export interface RetrievalHit { chunk_id:string; document_id:string; document_name:string; text:string; score:number }
+export interface StreamChunk { request_id:string; delta:string }
+export interface StreamDone { request_id:string; cancelled:boolean }
+export interface ProviderTestResult { ok:boolean; message:string; latency_ms:number; model:string }
+export interface DataLocation { dir:string; portable:boolean }
+export type ChatMode="direct"|"group"|null;
