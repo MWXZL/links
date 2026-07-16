@@ -110,6 +110,50 @@ try {
   const providerError = await evaluate("window.__desktopSmokeAlert");
   assert.match(providerError, /API Key|配置/);
 
+  let chatWorkflows = "not-requested";
+  if (args.mockUrl) {
+    await evaluate(`(() => {
+      window.__desktopSmokeAlert = '';
+      document.querySelector('#open-settings').click();
+      const card = document.querySelector('.provider-card');
+      card.querySelector('[data-p-url]').value = ${JSON.stringify(args.mockUrl)};
+      card.querySelector('[data-p-model]').value = 'mock-model';
+      card.querySelector('[data-test-provider]').click();
+    })()`);
+    await waitFor("document.querySelector('.provider-card [data-test-result]').textContent.includes('连接成功')", "provider connection test");
+    await evaluate("document.querySelector('#key-save').click()");
+    await waitFor("document.querySelector('#settings-overlay').classList.contains('hidden')", "provider save");
+
+    await evaluate(`(() => {
+      const input = document.querySelector('#input');
+      input.value = '桌面流式单聊';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#send').click();
+    })()`);
+    await waitFor("!document.querySelector('#send').classList.contains('stop') && document.querySelector('#messages').textContent.includes('OK')", "direct streaming response");
+    await evaluate("document.querySelector('[data-regen]').click()");
+    await waitFor("document.querySelector('#send').classList.contains('stop')", "direct regeneration start");
+    await waitFor("!document.querySelector('#send').classList.contains('stop')", "direct regeneration finish");
+    await evaluate("window.__desktopSmokeAlert = ''; document.querySelector('#export-chat').click()");
+    await waitFor("window.__desktopSmokeAlert.includes('已导出到')", "direct export");
+
+    await evaluate(`(() => {
+      const input = document.querySelector('#input');
+      input.value = 'SLOW 桌面停止测试';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#send').click();
+    })()`);
+    await waitFor("document.querySelector('#send').classList.contains('stop')", "direct stop start");
+    await delay(80);
+    await evaluate("document.querySelector('#send').click()");
+    await waitFor("!document.querySelector('#send').classList.contains('stop')", "direct stop finish");
+    const stoppedReply = await evaluate("[...document.querySelectorAll('#messages .message-row.assistant .bubble-text')].at(-1).textContent");
+    assert.ok(stoppedReply.length > 0 && stoppedReply !== "慢速回复", `unexpected stopped reply: ${JSON.stringify(stoppedReply)}`);
+    await evaluate("document.querySelector('#clear-chat').click(); document.querySelector('#confirm-ok').click()");
+    await waitFor("document.querySelectorAll('#messages .message-row.user').length === 0", "direct clear");
+    chatWorkflows = "direct-complete";
+  }
+
   await evaluate(`(() => {
     document.querySelector('#new-char').click();
     document.querySelector('#cf-name').value = '发布测试角色';
@@ -163,6 +207,42 @@ try {
   await evaluate("document.querySelector('#group-members input:not(:checked)').click()");
   await evaluate("document.querySelector('#group-save').click()");
   await waitFor("[...document.querySelectorAll('[data-group] b')].some((node) => node.textContent === '发布测试群聊')", "group creation");
+
+  if (args.mockUrl) {
+    const sendGroupMessage = async (text) => {
+      const before = await evaluate("document.querySelectorAll('#messages .message-row.assistant').length");
+      await evaluate(`(() => {
+        const input = document.querySelector('#input');
+        input.value = ${JSON.stringify(text)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#send').click();
+      })()`);
+      await waitFor("document.querySelector('#send').classList.contains('stop')", `${text} start`);
+      await waitFor(`!document.querySelector('#send').classList.contains('stop') && document.querySelectorAll('#messages .message-row.assistant').length > ${before}`, `${text} finish`);
+    };
+
+    await sendGroupMessage("顺序发言测试");
+    const beforeContinue = await evaluate("document.querySelectorAll('#messages .message-row.assistant').length");
+    await evaluate("document.querySelector('#continue-group').click()");
+    await waitFor(`!document.querySelector('#send').classList.contains('stop') && document.querySelectorAll('#messages .message-row.assistant').length > ${beforeContinue}`, "continue group round");
+    for (const mode of ["random", "user_selected", "role_selected", "moderator"]) {
+      await evaluate(`(() => {
+        document.querySelector('#edit-current').click();
+        document.querySelector('#gf-mode').value = ${JSON.stringify(mode)};
+        document.querySelector('#group-save').click();
+      })()`);
+      await waitFor("document.querySelector('#group-overlay').classList.contains('hidden')", `${mode} save`);
+      await sendGroupMessage(`${mode} 发言测试`);
+    }
+    const transcript = await evaluate("document.querySelector('#messages').textContent");
+    assert.match(transcript, /读到了前一位角色和人类的群聊记录/);
+    await evaluate("window.__desktopSmokeAlert = ''; document.querySelector('#export-chat').click()");
+    await waitFor("window.__desktopSmokeAlert.includes('已导出到')", "group export");
+    await evaluate("document.querySelector('#clear-chat').click(); document.querySelector('#confirm-ok').click()");
+    await waitFor("document.querySelectorAll('#messages .message-row').length === 0", "group clear");
+    chatWorkflows = "direct-group-five-modes-complete";
+  }
+
   await evaluate(`(() => {
     const item = [...document.querySelectorAll('[data-group]')].find((node) => node.querySelector('b').textContent === '发布测试群聊');
     item.querySelector('[data-edit-group]').click();
@@ -200,6 +280,7 @@ try {
       rag: "import-retrieve-delete",
       character: "create-delete",
       group: "create-delete",
+      chatWorkflows,
     }));
   }
 } finally {

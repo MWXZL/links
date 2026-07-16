@@ -7,7 +7,7 @@
 ## 一、打包前
 
 - [x] `npm run verify:all` 全绿（构建 + 单测 + 特性检查 + mock E2E + 评测数据集）。
-- [x] `cargo test --manifest-path src-tauri/Cargo.toml` 全绿（21 项）。
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml` 全绿（23 项）。
 - [x] `src-tauri/tauri.conf.json`、`package.json`、`Cargo.toml` 与锁文件版本均为 1.0.0。
 - [x] `productName`、`identifier`、`publisher`、`copyright` 正确。
 - [x] 图标齐全（`icons/` 下 32/128/128@2x/icon.ico/icon.icns）。
@@ -31,9 +31,11 @@
 
 ## 四、真实接口冒烟（至少一个真实 Key）
 
+- [x] 打包后的桌面 UI 已连接本地 OpenAI-compatible mock，验证测试连接、流式单聊、立即停止、重新生成、导出和清空。
+- [x] 打包后的桌面 UI 已验证群聊顺序/随机/用户指定/角色点名/主持五种模式、角色上下文和「继续一轮」。
 - [ ] 在「AI 接口」填入真实 Key，「测试连接」通过。
-- [ ] 单聊：流式回复、停止、重新生成、清空、导出正常。
-- [ ] 群聊：≥2 角色，顺序/随机/点名模式各跑一轮；后发言角色能读到前面角色内容；「继续一轮」可用。
+- [ ] 使用真实接口复核单聊流式回复和停止。
+- [ ] 使用真实接口复核 ≥2 角色群聊和「继续一轮」。
 - [x] API Key 不出现在 `ai_providers.json`；便携迁移验证确认 Key 进入混淆的 `secrets.dat` 且不写系统凭据。
 - [x] 桌面 UI 验证长期记忆手动增删，以及 RAG Markdown 导入、检索命中和删除。
 

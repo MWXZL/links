@@ -9,9 +9,17 @@ use tauri::{AppHandle, Emitter};
 pub struct AppState { pub cancellations: Mutex<HashMap<String, Arc<AtomicBool>>> }
 
 impl AppState {
-    fn begin(&self, id:&str)->Arc<AtomicBool>{ let flag=Arc::new(AtomicBool::new(false)); self.cancellations.lock().unwrap().insert(id.into(),flag.clone()); flag }
+    fn begin(&self, id:&str)->Arc<AtomicBool>{
+        let mut cancellations=self.cancellations.lock().unwrap();
+        cancellations.entry(id.into()).or_insert_with(||Arc::new(AtomicBool::new(false))).clone()
+    }
     fn finish(&self,id:&str){self.cancellations.lock().unwrap().remove(id);}
-    pub fn cancel(&self,id:&str)->bool{if let Some(flag)=self.cancellations.lock().unwrap().get(id){flag.store(true,Ordering::SeqCst);true}else{false}}
+    pub fn cancel(&self,id:&str)->bool{
+        let mut cancellations=self.cancellations.lock().unwrap();
+        let flag=cancellations.entry(id.into()).or_insert_with(||Arc::new(AtomicBool::new(false)));
+        flag.store(true,Ordering::SeqCst);
+        true
+    }
 }
 
 fn friendly_status(status:reqwest::StatusCode, body:&str, provider:&str)->String{
@@ -48,6 +56,11 @@ pub async fn test_connection(provider:&AiProvider, model:&str)->Result<ProviderT
 
 pub async fn stream_completion(app:&AppHandle,state:&AppState,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str)->Result<String,String>{
     let flag=state.begin(request_id);
+    if flag.load(Ordering::SeqCst){
+        state.finish(request_id);
+        let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled:true});
+        return Ok(String::new());
+    }
     let result=stream_inner(app,provider,model,temperature,messages,request_id,&flag).await;
     let cancelled=flag.load(Ordering::SeqCst); state.finish(request_id);
     let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled});
@@ -102,6 +115,26 @@ mod tests {
             api_key: String::new(),
             enabled: true,
         }
+    }
+
+    #[test]
+    fn cancel_before_begin_is_preserved() {
+        let state = AppState::default();
+        assert!(state.cancel("early"));
+        let flag = state.begin("early");
+        assert!(flag.load(Ordering::SeqCst));
+        state.finish("early");
+        assert!(state.cancellations.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancel_after_begin_sets_the_same_flag() {
+        let state = AppState::default();
+        let flag = state.begin("active");
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(state.cancel("active"));
+        assert!(flag.load(Ordering::SeqCst));
+        state.finish("active");
     }
 
     #[tokio::test]
