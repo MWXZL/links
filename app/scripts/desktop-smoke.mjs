@@ -66,7 +66,8 @@ async function waitFor(expression, label, timeoutMs = 8000) {
 
 try {
   await send("Runtime.enable");
-  const expectedBootCount = args.relaunch === "true" ? Number(args.expectedCount ?? 2) : 2;
+  const defaultExampleCount = 5;
+  const expectedBootCount = args.relaunch === "true" ? Number(args.expectedCount ?? defaultExampleCount) : defaultExampleCount;
   await waitFor(`document.querySelectorAll('[data-char]').length >= ${expectedBootCount}`, "example characters");
 
   const initial = await evaluate(`(() => ({
@@ -78,8 +79,8 @@ try {
 
   if (args.relaunch === "true") {
     assert.equal(initial.privacyVisible, false);
-    assert.equal(initial.characters.length, Number(args.expectedCount ?? 2));
-    assert.equal(initial.characters[0], "赵铁嘴");
+    assert.equal(initial.characters.length, Number(args.expectedCount ?? defaultExampleCount));
+    assert.equal(initial.characters[0], "Peter Griffin");
     console.log(JSON.stringify({
       ok: true,
       relaunch: true,
@@ -88,7 +89,7 @@ try {
     }));
   } else {
     assert.equal(initial.privacyVisible, true);
-    assert.deepEqual(initial.characters.slice(0, 2), ["赵铁嘴", "小满"]);
+    assert.deepEqual(initial.characters.slice(0, 5), ["Peter Griffin", "Joe Swanson", "Glenn Quagmire", "Cleveland Brown", "Brian Griffin"]);
 
     await evaluate(`(() => {
     window.__desktopSmokeAlert = '';
@@ -253,12 +254,12 @@ try {
 
   if (args.deleteExample === "true") {
     await evaluate(`(() => {
-      const item = [...document.querySelectorAll('[data-char]')].find((node) => node.querySelector('b').textContent === '小满');
+      const item = [...document.querySelectorAll('[data-char]')].find((node) => node.querySelector('b').textContent === 'Brian Griffin');
       item.querySelector('[data-edit-char]').click();
       document.querySelector('#char-delete').click();
       document.querySelector('#confirm-ok').click();
     })()`);
-    await waitFor("![...document.querySelectorAll('[data-char] b')].some((node) => node.textContent === '小满')", "example character deletion");
+    await waitFor("![...document.querySelectorAll('[data-char] b')].some((node) => node.textContent === 'Brian Griffin')", "example character deletion");
   }
 
   const final = await evaluate(`(() => ({
@@ -267,14 +268,14 @@ try {
     groupCount: document.querySelectorAll('[data-group]').length,
   }))()`);
   assert.equal(final.privacyAcknowledged, true);
-  assert.equal(final.characterCount, args.deleteExample === "true" ? 1 : 2);
+  assert.equal(final.characterCount, args.deleteExample === "true" ? defaultExampleCount - 1 : defaultExampleCount);
   assert.equal(final.groupCount, 0);
 
     console.log(JSON.stringify({
       ok: true,
       mode: expectedMode,
       dataLocation,
-      examples: initial.characters.slice(0, 2),
+      examples: initial.characters.slice(0, 5),
       providerError,
       memory: "create-delete",
       rag: "import-retrieve-delete",

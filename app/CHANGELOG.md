@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- 默认示例角色改为 Peter Griffin、Joe Swanson、Glenn Quagmire、Cleveland Brown、Brian Griffin。
+- 移除赵铁嘴、小满的内置导入；升级到新示例种子时会清理这两个旧示例。
+
 ## 1.0.0 - 2026-07-16
 
 - 支持多个 OpenAI-compatible AI 接口，以及每角色独立模型和温度。

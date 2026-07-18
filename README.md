@@ -12,13 +12,20 @@
 
 ## 示例角色
 
-首次运行会导入原创示例角色赵铁嘴和小满：
+首次运行会导入 5 个 Family Guy 示例角色：
+
+- Peter Griffin
+- Joe Swanson
+- Glenn Quagmire
+- Cleveland Brown
+- Brian Griffin
+
+规则：
 
 - 首次运行或从旧版本升级时最多导入一次
 - 与普通角色一样可以编辑、换模型、复制和删除
 - 删除后不会自动重新出现
-
-Peter Griffin 不随应用分发，仅保留在 `app/evaluation/` 和 `app/characters/peter.json` 中作为人格回归评测夹具。
+- 旧版示例角色赵铁嘴、小满会在升级到当前示例种子时移除
 
 ## 启动
 

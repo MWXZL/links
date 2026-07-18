@@ -26,7 +26,7 @@
 - [x] 在无历史应用数据、独立 WebView 用户目录下安装后可启动，版本为 1.0.0。
 - [x] 首次启动显示隐私与费用说明，确认后第二次启动不再显示。
 - [x] 数据目录落在系统应用数据目录，设置界面显示「已安装模式」和实际路径。
-- [x] 自动导入原创示例角色（赵铁嘴、小满）；通过 UI 删除小满后重启不复现。
+- [x] 自动导入当前示例角色（Peter / Joe / Quagmire / Cleveland / Brian）；通过 UI 删除其中一个后重启不复现。
 - [x] 未配置任何接口时发送消息，桌面 UI 显示明确的 API Key 配置错误。
 
 ## 四、真实接口冒烟（至少一个真实 Key）
@@ -48,7 +48,7 @@
 ## 六、升级与数据迁移
 
 - [x] 用隔离的旧版角色、会话、临时文件和旧 Key 数据启动 1.0.0 release。
-- [x] 启动后旧角色保留、原创示例补齐，`data_version.json` 推进到版本 2。
+- [x] 启动后旧角色保留、当前示例补齐，`data_version.json` 推进到版本 2。
 - [x] 旧 `deepseek_key.txt` 被迁移进便携凭据存储并删除源文件。
 - [x] 连续启动两次后凭据和角色数据保持不变，迁移可重入。
 
@@ -66,4 +66,4 @@
 
 ---
 
-> 说明：Peter Griffin 仅作为人格评测夹具（`characters/peter.json` + `evaluation/peter-persona.json`），不随应用分发；正式默认示例为原创角色。
+> 说明：当前默认示例为 Family Guy 五人组。Peter Griffin 同时保留人格评测夹具（`characters/peter.json` + `evaluation/peter-persona.json`）。

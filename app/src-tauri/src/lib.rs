@@ -14,7 +14,8 @@ use std::fs;
 use tauri::{AppHandle, State};
 
 const EXAMPLE_CHARACTERS_JSON:&str=include_str!("../../characters/examples.json");
-const EXAMPLE_SEED_MARKER:&str="example_characters_v3.seeded";
+const EXAMPLE_SEED_MARKER:&str="example_characters_v4.seeded";
+const RETIRED_EXAMPLE_IDS:&[&str]=&["example-zhao-tiezui","example-xiaoman"];
 fn path(app:&AppHandle,name:&str)->Result<std::path::PathBuf,String>{data_path(app,name)}
 
 fn default_providers()->Vec<AiProvider>{vec![
@@ -48,7 +49,7 @@ fn ensure_providers(app:&AppHandle)->Result<Vec<AiProvider>,String>{
 fn provider_views(list:Vec<AiProvider>)->Vec<AiProviderView>{list.into_iter().map(|p|AiProviderView{id:p.id,name:p.name,api_url:p.api_url,default_model:p.default_model,enabled:p.enabled,has_api_key:!p.api_key.trim().is_empty()}).collect()}
 fn configured_provider(app:&AppHandle,id:&str)->Result<AiProvider,String>{let p=ensure_providers(app)?.into_iter().find(|x|x.id==id).ok_or_else(||format!("找不到 AI 接口：{id}"))?;if !p.enabled{return Err(format!("AI 接口「{}」已停用",p.name));}if p.api_url.trim().is_empty(){return Err(format!("AI 接口「{}」没有配置请求地址",p.name));}if p.api_key.trim().is_empty()&&!p.api_url.contains("localhost")&&!p.api_url.contains("127.0.0.1"){return Err(format!("AI 接口「{}」还没有配置 API Key",p.name));}Ok(p)}
 
-fn ensure_example_character(app:&AppHandle)->Result<(),String>{let marker=path(app,EXAMPLE_SEED_MARKER)?;if marker.exists(){return Ok(());}let legacy=path(app,"example_characters_v2.seeded")?;let p=path(app,"characters.json")?;let mut list:Vec<Character>=read_json(&p);let examples:Vec<Character>=serde_json::from_str(EXAMPLE_CHARACTERS_JSON).map_err(|e|format!("读取示例角色失败: {e}"))?;let mut changed=false;if !legacy.exists(){for ex in examples{if !list.iter().any(|c|c.id==ex.id){list.push(ex);changed=true;}}}if changed{write_json(&p,&list,"角色")?;}fs::write(marker,"seeded once").map_err(|e|format!("写入示例标记失败: {e}"))}
+fn ensure_example_character(app:&AppHandle)->Result<(),String>{let marker=path(app,EXAMPLE_SEED_MARKER)?;if marker.exists(){return Ok(());}let p=path(app,"characters.json")?;let mut list:Vec<Character>=read_json(&p);let before=list.len();list.retain(|c|!RETIRED_EXAMPLE_IDS.contains(&c.id.as_str()));let mut changed=list.len()!=before;let examples:Vec<Character>=serde_json::from_str(EXAMPLE_CHARACTERS_JSON).map_err(|e|format!("读取示例角色失败: {e}"))?;for ex in examples{if !list.iter().any(|c|c.id==ex.id){list.push(ex);changed=true;}}if changed{write_json(&p,&list,"角色")?;}for legacy in ["example_characters_v2.seeded","example_characters_v3.seeded"]{let legacy_path=path(app,legacy)?;if legacy_path.exists(){let _=fs::remove_file(legacy_path);}}fs::write(marker,"seeded once").map_err(|e|format!("写入示例标记失败: {e}"))}
 fn read_characters(app:&AppHandle)->Result<Vec<Character>,String>{ensure_example_character(app)?;Ok(read_json(&path(app,"characters.json")?))}
 fn write_characters(app:&AppHandle,v:&[Character])->Result<(),String>{write_json(&path(app,"characters.json")?,v,"角色")}
 fn load_character(app:&AppHandle,id:&str)->Result<Character,String>{read_characters(app)?.into_iter().find(|c|c.id==id).ok_or_else(||format!("找不到角色：{id}"))}
