@@ -2,20 +2,35 @@
 
 ## 权威文档
 
-- 产品与版本计划：根目录 `产品计划书.md`（只维护这一份路线图）
-- 用户/开发总览：根目录 `README.md`
-- 工程命令：`app/README.md`
-- 版本记录：`app/CHANGELOG.md`
-- 发布清单：`app/RELEASE.md`
+| 文件 | 职责 |
+|---|---|
+| `产品计划书.md` | 唯一产品/版本路线图 |
+| `README.md` | 启动方式与目录说明（入口） |
+| `AGENTS.md` | 本文件：代码落点与约束 |
+| `app/README.md` | 工程命令简版 |
+| `app/CHANGELOG.md` | 版本变更 |
+| `app/RELEASE.md` | 发布检查清单 |
 
-## 代码落点
+## 目录心智模型
 
-- 前端入口：`app/src/main.ts`（UI 编排，文件偏大）
-- 领域纯函数：`app/src/domain.ts` + `domain.test.ts`
-- 类型：`app/src/types.ts`
-- Tauri 命令聚合：`app/src-tauri/src/lib.rs`
-- 智能/群聊/表情/视觉：`app/src-tauri/src/intelligence.rs`
-- 网络流式：`app/src-tauri/src/ai.rs`
+```text
+仓库根/
+├── README.md / 产品计划书.md / AGENTS.md / 启动角色剧场.bat
+└── app/                         # 唯一工程
+    ├── src/                     # 前端
+    │   ├── main.ts              # UI 编排入口（按区块注释分区）
+    │   ├── domain.ts            # 纯函数（可单测）
+    │   ├── domain.test.ts
+    │   ├── api.ts / types.ts
+    │   ├── styles.css
+    │   └── ui/
+    │       └── dom.ts           # 共用 DOM 小工具
+    ├── src-tauri/src/           # Rust 后端
+    │   ├── lib.rs               # 命令入口
+    │   ├── ai.rs / intelligence.rs / storage.rs / ...
+    ├── characters/ evaluation/ scripts/
+    └── CHANGELOG.md RELEASE.md
+```
 
 ## 体验硬约束（v1.2+）
 
@@ -26,4 +41,4 @@
 ## 不要提交
 
 - `node_modules/`、`dist/`、`src-tauri/target/`
-- 本地 `*-out.txt` / `*.pid` / `_patch_*.cjs`
+- 本地 `*-out.txt` / `*.pid` / `_*.cjs` / `*.bak`

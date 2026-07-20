@@ -1019,7 +1019,130 @@ body {
 .privacy-points b { color: var(--text); font-weight: 600; }
 
 /* v0.3–v0.5 management surfaces */
-.provider-card-foot{display:flex;align-items:center;gap:10px;margin-top:10px;min-height:28px}.provider-test{font-size:12px;color:var(--text-muted,#8b8b92);flex:1;word-break:break-word}.btn.small{padding:5px 9px;font-size:12px}.send-btn.stop{background:#d9534f;color:white}.check-row{display:flex;align-items:center;gap:7px;white-space:nowrap;align-self:center}.check-row input{width:auto}.compact-settings{align-items:center}.manager-modal{max-height:84vh;overflow:auto}.manager-list{display:flex;flex-direction:column;gap:9px;margin:14px 0}.manager-list.compact{max-height:260px;overflow:auto}.manager-item{display:flex;align-items:center;gap:9px;padding:10px;border:1px solid var(--border,#dedee5);border-radius:10px;background:var(--surface,#fff)}.manager-item textarea{min-height:58px;flex:1;resize:vertical}.manager-item select{max-width:120px}.manager-item label{font-size:12px;color:var(--text-muted,#777)}.manager-item.doc{justify-content:space-between}.manager-item.doc small{display:block;margin-top:4px;color:var(--text-muted,#777)}.retrieval-debug{border-top:1px solid var(--border,#ddd);padding-top:14px;margin-top:12px}.retrieval-hit{padding:10px;border-radius:9px;background:rgba(127,127,127,.08)}.retrieval-hit b{font-size:12px}.retrieval-hit p{margin:6px 0 0;white-space:pre-wrap;font-size:13px;line-height:1.5}.muted{color:var(--text-muted,#777);font-size:13px}.member-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.member-row>label{display:flex;align-items:center;gap:8px;flex:1}.member-order{display:flex;gap:4px}.member-order button{border:1px solid var(--border,#ddd);background:transparent;border-radius:6px;cursor:pointer}.member-order button:disabled{opacity:.3;cursor:default}@media(max-width:760px){.compact-settings,.manager-item{align-items:stretch;flex-direction:column}.check-row{white-space:normal}.manager-item select{max-width:none}}
+
+/* Managers / providers / members (aligned to dark theme tokens) */
+.provider-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  min-height: 28px;
+}
+.provider-test {
+  font-size: 12px;
+  color: var(--text-faint);
+  flex: 1;
+  word-break: break-word;
+}
+.btn.small { padding: 5px 9px; font-size: 12px; }
+.send-btn.stop { background: #d9534f; color: white; }
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  align-self: center;
+}
+.check-row input { width: auto; }
+.compact-settings { align-items: center; }
+.manager-modal { max-height: 84vh; overflow: auto; }
+.manager-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 14px 0;
+}
+.manager-list.compact { max-height: 260px; overflow: auto; }
+.manager-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-3);
+}
+.manager-item textarea {
+  min-height: 58px;
+  flex: 1;
+  resize: vertical;
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+}
+.manager-item select {
+  max-width: 120px;
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.manager-item label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.manager-item.doc { justify-content: space-between; }
+.manager-item.doc small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-faint);
+}
+.retrieval-debug {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  margin-top: 12px;
+}
+.retrieval-hit {
+  padding: 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+}
+.retrieval-hit b { font-size: 12px; }
+.retrieval-hit p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.muted { color: var(--text-faint); font-size: 13px; }
+.member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.member-row > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+.member-order { display: flex; gap: 4px; }
+.member-order button {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.member-order button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+@media (max-width: 760px) {
+  .compact-settings,
+  .manager-item {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .check-row { white-space: normal; }
+  .manager-item select { max-width: none; }
+}
+
 
 .pending-attachments {
   display: flex;

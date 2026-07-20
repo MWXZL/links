@@ -4,6 +4,7 @@
 
 - **产品路线图（权威）**：仓库根目录 `../产品计划书.md`
 - **使用/总览**：仓库根目录 `../README.md`
+- **协作导读**：仓库根目录 `../AGENTS.md`
 - **变更**：`CHANGELOG.md`
 - **发布清单**：`RELEASE.md`
 
@@ -21,7 +22,9 @@ npm run release:build
 
 | 路径 | 内容 |
 |---|---|
-| `src/` | 前端（当前 `main.ts` 仍较集中，后续可拆） |
+| `src/main.ts` | 前端 UI 编排入口 |
+| `src/domain.ts` | 纯函数（表情/Markdown/@/会话辅助） |
+| `src/ui/dom.ts` | DOM 小工具 |
 | `src-tauri/src/` | Rust 后端（ai / intelligence / storage…） |
 | `characters/` | 示例角色 JSON |
 | `evaluation/` | 人格评测数据 |

@@ -32,3 +32,6 @@ dist-ssr/
 
 # Personal desktop shortcuts
 Peter Chat.lnk
+
+*.bak
+
