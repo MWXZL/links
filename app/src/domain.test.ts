@@ -1,13 +1,123 @@
-import { describe,expect,it } from "vitest";
-import { groupModeName,normalizeMemberOrder,sourceType } from "./domain";
-describe("frontend domain helpers",()=>{
- it("preserves selected member speaking order",()=>expect(normalizeMemberOrder(["b","a"],["a","b","c"])).toEqual(["b","a","c"]));
- it("removes deselected members",()=>expect(normalizeMemberOrder(["b","a"],["a"])).toEqual(["a"]));
- it("adds newly selected members at the end",()=>expect(normalizeMemberOrder(["b"],["b","a","c"])).toEqual(["b","a","c"]));
- it("returns empty when nothing selected",()=>expect(normalizeMemberOrder(["a","b"],[])).toEqual([]));
- it("labels all group modes",()=>expect(["sequential","random","user_selected","role_selected","moderator"].map(x=>groupModeName(x as never))).toEqual(["顺序","随机","指定","角色点名","主持"]));
- it("recognizes supported knowledge files",()=>{expect(sourceType("a.JSON")).toBe("json");expect(sourceType("a.md")).toBe("markdown");expect(sourceType("a.txt")).toBe("txt")});
- it("treats .markdown as markdown",()=>expect(sourceType("notes.markdown")).toBe("markdown"));
- it("defaults unknown extensions to txt",()=>{expect(sourceType("data.csv")).toBe("txt");expect(sourceType("noext")).toBe("txt")});
- it("is case-insensitive for extensions",()=>{expect(sourceType("A.Md")).toBe("markdown");expect(sourceType("B.Json")).toBe("json")});
+import { describe, expect, it } from "vitest";
+import {
+  BUILTIN_EMOJIS,
+  containsBuiltinEmoji,
+  expandBuiltinEmojis,
+  filterMembersByQuery,
+  groupModeName,
+  isPinnedToBottom,
+  mentionQueryAt,
+  normalizeEmoji,
+  normalizeMemberOrder,
+  parseLastSession,
+  sourceType,
+  supportsVision,
+  renderMarkdownLite,
+} from "./domain";
+
+describe("frontend domain helpers", () => {
+  it("preserves selected member speaking order", () =>
+    expect(normalizeMemberOrder(["b", "a"], ["a", "b", "c"])).toEqual(["b", "a", "c"]));
+  it("removes deselected members", () => expect(normalizeMemberOrder(["b", "a"], ["a"])).toEqual(["a"]));
+  it("adds newly selected members at the end", () =>
+    expect(normalizeMemberOrder(["b"], ["b", "a", "c"])).toEqual(["b", "a", "c"]));
+  it("returns empty when nothing selected", () => expect(normalizeMemberOrder(["a", "b"], [])).toEqual([]));
+  it("labels all group modes", () =>
+    expect(["sequential", "random", "user_selected", "role_selected", "moderator"].map((x) => groupModeName(x as never))).toEqual([
+      "大家轮着说",
+      "谁先开口",
+      "先听指定角色",
+      "先回 @ 的人",
+      "有人带节奏",
+    ]));
+  it("recognizes supported knowledge files", () => {
+    expect(sourceType("a.JSON")).toBe("json");
+    expect(sourceType("a.md")).toBe("markdown");
+    expect(sourceType("a.txt")).toBe("txt");
+  });
+  it("treats .markdown as markdown", () => expect(sourceType("notes.markdown")).toBe("markdown"));
+  it("defaults unknown extensions to txt", () => {
+    expect(sourceType("data.csv")).toBe("txt");
+    expect(sourceType("noext")).toBe("txt");
+  });
+  it("is case-insensitive for extensions", () => {
+    expect(sourceType("A.Md")).toBe("markdown");
+    expect(sourceType("B.Json")).toBe("json");
+  });
+});
+
+describe("builtin emoji expansion", () => {
+  it("has a fixed catalog of common emoticons", () => {
+    expect(BUILTIN_EMOJIS.length).toBeGreaterThanOrEqual(20);
+    expect(new Set(BUILTIN_EMOJIS.map((x) => x.emoji)).size).toBe(BUILTIN_EMOJIS.length);
+    expect(new Set(BUILTIN_EMOJIS.map((x) => x.name)).size).toBe(BUILTIN_EMOJIS.length);
+  });
+  it("expands catalog emoji to readable labels for models", () => {
+    expect(expandBuiltinEmojis("今天开心😊")).toBe("今天开心[表情:笑脸]");
+    expect(expandBuiltinEmojis("👍很好")).toBe("[表情:点赞]很好");
+    expect(expandBuiltinEmojis("😂😭")).toBe("[表情:大笑][表情:大哭]");
+  });
+  it("leaves unknown emoji and plain text unchanged", () => {
+    expect(expandBuiltinEmojis("hello 🐸 world")).toBe("hello 🐸 world");
+    expect(expandBuiltinEmojis("没有表情")).toBe("没有表情");
+  });
+  it("normalizes variation selectors for heart", () => {
+    expect(normalizeEmoji("❤️")).toBe(normalizeEmoji("❤"));
+    expect(expandBuiltinEmojis("我❤你")).toBe("我[表情:爱心]你");
+    expect(expandBuiltinEmojis("我❤️你")).toBe("我[表情:爱心]你");
+  });
+  it("detects catalog presence", () => {
+    expect(containsBuiltinEmoji("hi 😊")).toBe(true);
+    expect(containsBuiltinEmoji("hi 🐸")).toBe(false);
+  });
+});
+
+describe("vision capability", () => {
+  it("defaults deepseek to no vision", () => {
+    expect(supportsVision("deepseek-chat")).toBe(false);
+    expect(supportsVision("deepseek-reasoner")).toBe(false);
+  });
+  it("whitelists common multimodal models", () => {
+    expect(supportsVision("gpt-4o-mini")).toBe(true);
+    expect(supportsVision("gemini-2.0-flash")).toBe(true);
+    expect(supportsVision("qwen-vl-max")).toBe(true);
+    expect(supportsVision("qwen-plus")).toBe(false);
+  });
+});
+
+describe("markdown lite", () => {
+  it("escapes html and renders bold/code", () => {
+    const html = renderMarkdownLite("hi **x** and `y` <script>");
+    expect(html).toContain("<strong>x</strong>");
+    expect(html).toContain('<code class="md-inline">y</code>');
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+  });
+  it("highlights @mentions", () => {
+    expect(renderMarkdownLite("hey @Peter")).toContain('class="md-at"');
+  });
+});
+
+describe("v1.2 session and mention helpers", () => {
+  it("parses last session json", () => {
+    expect(parseLastSession(JSON.stringify({ type: "direct", id: "c1" }))).toEqual({ type: "direct", id: "c1" });
+    expect(parseLastSession(JSON.stringify({ type: "group", id: "g1" }))).toEqual({ type: "group", id: "g1" });
+    expect(parseLastSession("nope")).toBeNull();
+    expect(parseLastSession(null)).toBeNull();
+  });
+  it("detects @query at cursor", () => {
+    expect(mentionQueryAt("hello @Pe", 9)).toEqual({ start: 6, query: "Pe" });
+    expect(mentionQueryAt("@", 1)).toEqual({ start: 0, query: "" });
+    expect(mentionQueryAt("no mention", 4)).toBeNull();
+    expect(mentionQueryAt("a@b", 3)).toBeNull();
+  });
+  it("filters members by query", () => {
+    const members = [{ name: "Peter" }, { name: "Brian" }, { name: "Lois" }];
+    expect(filterMembersByQuery(members, "br").map((m) => m.name)).toEqual(["Brian"]);
+    expect(filterMembersByQuery(members, "").length).toBe(3);
+  });
+  it("detects pinned scroll position", () => {
+    expect(isPinnedToBottom({ scrollTop: 952, scrollHeight: 1000, clientHeight: 40 })).toBe(true);
+    expect(isPinnedToBottom({ scrollTop: 100, scrollHeight: 1000, clientHeight: 40 })).toBe(false);
+  });
 });

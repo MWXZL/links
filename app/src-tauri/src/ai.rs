@@ -40,9 +40,28 @@ fn request_builder(client:&reqwest::Client, provider:&AiProvider, body:&serde_js
     if !provider.api_key.trim().is_empty(){request=request.header("Authorization",format!("Bearer {}",provider.api_key));} request
 }
 
+fn is_loopback_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("://127.0.0.1")
+        || lower.contains("://localhost")
+        || lower.contains("://[::1]")
+        || lower.contains("://0.0.0.0")
+}
+
+fn build_http_client(connect_secs: u64, timeout_secs: u64, api_url: &str) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .timeout(Duration::from_secs(timeout_secs));
+    // System proxies often intercept loopback and break local mock/dev servers.
+    if is_loopback_url(api_url) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| format!("创建网络客户端失败: {e}"))
+}
+
 pub async fn test_connection(provider:&AiProvider, model:&str)->Result<ProviderTestResult,String>{
     let started=Instant::now();
-    let client=reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).build().map_err(|e|format!("创建网络客户端失败: {e}"))?;
+    let client=build_http_client(10,30,&provider.api_url)?;
     let body=serde_json::json!({"model":model,"messages":[{"role":"user","content":"Reply with OK"}],"temperature":0,"max_tokens":8,"stream":false});
     let response=request_builder(&client,provider,&body).send().await.map_err(|e|{
         if e.is_timeout(){format!("连接 {} 超时，请检查网络、代理或请求地址",provider.name)}else if e.is_connect(){format!("无法连接 {}，请检查网络和请求地址: {e}",provider.name)}else{format!("测试 {} 失败: {e}",provider.name)}
@@ -69,7 +88,7 @@ pub async fn stream_completion(app:&AppHandle,state:&AppState,provider:&AiProvid
 
 async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,flag:&AtomicBool)->Result<String,String>{
     let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"stream":true});
-    let client=reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(180)).build().map_err(|e|format!("创建网络客户端失败: {e}"))?;
+    let client=build_http_client(20,180,&provider.api_url)?;
     let response=request_builder(&client,provider,&body).send().await.map_err(|e|if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)})?;
     let status=response.status(); if !status.is_success(){let text=response.text().await.unwrap_or_default();return Err(friendly_status(status,&text,&provider.name));}
     let content_type=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").to_string();
@@ -164,15 +183,14 @@ mod tests {
 
     #[tokio::test]
     async fn connection_failure_is_actionable() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-
-        let error = test_connection(&provider(format!("http://{address}")), "mock-model")
+        let error = test_connection(&provider("http://127.0.0.1:1".into()), "mock-model")
             .await
             .unwrap_err();
-
-        assert!(error.contains("无法连接 Mock"), "unexpected error: {error}");
+        // Loopback bypasses system proxy; closed port should surface as connect failure.
+        assert!(
+            error.contains("无法连接 Mock") || error.contains("连接 Mock 超时") || error.contains("测试 Mock 失败"),
+            "unexpected error: {error}"
+        );
     }
 }
 

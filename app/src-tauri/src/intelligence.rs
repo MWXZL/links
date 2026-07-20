@@ -1,6 +1,86 @@
 use crate::models::{ChatMessage, GroupMessage, KnowledgeChunk, KnowledgeDocument, Memory, RetrievalHit};
 use std::collections::{HashMap, HashSet};
 
+/// Built-in emoticons: UI keeps emoji; outbound model text uses [表情:name]. Never vision.
+const BUILTIN_EMOJIS: &[(&str, &str)] = &[
+    ("😊", "笑脸"),
+    ("😂", "大笑"),
+    ("🤣", "狂笑"),
+    ("😅", "苦笑"),
+    ("😍", "花痴"),
+    ("😘", "飞吻"),
+    ("😭", "大哭"),
+    ("😢", "难过"),
+    ("😡", "生气"),
+    ("😤", "不服"),
+    ("😱", "惊恐"),
+    ("😳", "尴尬"),
+    ("🤔", "思考"),
+    ("😴", "困倦"),
+    ("👍", "点赞"),
+    ("👎", "踩"),
+    ("👏", "鼓掌"),
+    ("🙏", "拜托"),
+    ("❤️", "爱心"),
+    ("❤", "爱心"),
+    ("💔", "心碎"),
+    ("🔥", "火热"),
+    ("✨", "闪光"),
+    ("🎉", "庆祝"),
+    ("👀", "盯着"),
+];
+
+fn normalize_emoji(s: &str) -> String {
+    s.chars().filter(|c| *c != '\u{FE0E}' && *c != '\u{FE0F}').collect()
+}
+
+/// Expand catalog emojis to short labels for model prompts. Unknown symbols stay as-is.
+pub fn expand_builtin_emojis(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let mut matched: Option<&str> = None;
+        let mut matched_len = 0usize;
+        let max_len = 2.min(chars.len() - i);
+        for len in (1..=max_len).rev() {
+            let slice: String = chars[i..i + len].iter().collect();
+            let key = normalize_emoji(&slice);
+            if let Some((_, name)) = BUILTIN_EMOJIS.iter().find(|(e, _)| normalize_emoji(e) == key) {
+                matched = Some(*name);
+                matched_len = len;
+                break;
+            }
+        }
+        if let Some(name) = matched {
+            out.push_str(&format!("[表情:{name}]"));
+            i += matched_len;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+pub fn contains_builtin_emoji(text: &str) -> bool {
+    expand_builtin_emojis(text) != text
+}
+
+const EMOJI_SYSTEM_HINT: &str =
+    "\n\n【表情说明】消息中的 [表情:名称] 表示用户使用了应用内置表情，请按语义理解，不要复读方括号格式，也不要当作图片分析。";
+
+pub fn with_emoji_system_hint(system: &str, messages_have_emoji: bool) -> String {
+    if messages_have_emoji && !system.contains("【表情说明】") {
+        format!("{system}{EMOJI_SYSTEM_HINT}")
+    } else {
+        system.to_string()
+    }
+}
+
 pub fn estimate_tokens(text: &str) -> usize {
     tiktoken_rs::cl100k_base().map(|bpe| bpe.encode_with_special_tokens(text).len()).unwrap_or_else(|_| text.chars().count())
 }
@@ -9,7 +89,7 @@ pub fn summarize_chat(messages: &[ChatMessage], max_chars: usize) -> String {
     let mut facts = Vec::new();
     for m in messages {
         let label = if m.role == "user" { "用户" } else { "角色" };
-        let compact = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut expanded = expand_builtin_emojis(&m.content); let att = attachment_summary(&m.attachments); if !att.is_empty() { if expanded.trim().is_empty() { expanded = att; } else { expanded = format!("{expanded} {att}"); } } let compact = expanded.split_whitespace().collect::<Vec<_>>().join(" ");
         if !compact.is_empty() { facts.push(format!("{label}: {compact}")); }
     }
     let joined = facts.join("；");
@@ -38,7 +118,12 @@ pub fn budget_chat(history: &[ChatMessage], budget: usize, prior_summary: &str) 
 pub fn group_transcript(history: &[GroupMessage], max_tokens: usize) -> String {
     let mut lines = Vec::new(); let mut used = 0;
     for m in history.iter().rev() {
-        let line = format!("{}：{}", m.sender_name, m.content);
+        let mut body = expand_builtin_emojis(&m.content);
+        let att = attachment_summary(&m.attachments);
+        if !att.is_empty() {
+            if body.trim().is_empty() { body = att; } else { body = format!("{body} {att}"); }
+        }
+        let line = format!("{}：{}", m.sender_name, body);
         let cost = estimate_tokens(&line);
         if used + cost > max_tokens && !lines.is_empty() { break; }
         used += cost; lines.push(line);
@@ -103,11 +188,13 @@ pub fn flatten_json(input: &str) -> Result<String, String> {
     let mut out=Vec::new(); walk(&value,"",&mut out); Ok(out.join("\n"))
 }
 
-pub fn embed(text: &str) -> HashMap<String,f32> {
-    let mut v=HashMap::new(); let normalized=text.to_lowercase(); let chars:Vec<char>=normalized.chars().filter(|c|!c.is_whitespace()).collect();
-    for w in chars.windows(2) { let token:String=w.iter().collect(); *v.entry(token).or_insert(0.0)+=1.0; }
-    for word in normalized.split(|c:char|!c.is_alphanumeric()).filter(|s|s.len()>1) { *v.entry(format!("w:{word}")).or_insert(0.0)+=1.5; }
-    let norm=v.values().map(|x|x*x).sum::<f32>().sqrt(); if norm>0.0 { for x in v.values_mut(){*x/=norm;} } v
+pub fn embed(text:&str)->HashMap<String,f32>{
+    let mut v=HashMap::new(); let lower=text.to_lowercase(); let chars:Vec<char>=lower.chars().filter(|c|!c.is_whitespace()).collect();
+    if chars.is_empty(){return v;}
+    for w in chars.windows(2){ let g:String=w.iter().collect(); *v.entry(g).or_insert(0.0)+=1.0; }
+    for w in chars.windows(3){ let g:String=w.iter().collect(); *v.entry(g).or_insert(0.0)+=0.5; }
+    let norm=v.values().map(|x|x*x).sum::<f32>().sqrt();
+    if norm>0.0 { for x in v.values_mut(){*x/=norm;} } v
 }
 
 pub fn cosine(a:&HashMap<String,f32>, b:&HashMap<String,f32>)->f32 { if a.len()<b.len(){a.iter().map(|(k,v)|v*b.get(k).unwrap_or(&0.0)).sum()}else{b.iter().map(|(k,v)|v*a.get(k).unwrap_or(&0.0)).sum()} }
@@ -118,23 +205,77 @@ pub fn retrieve(query:&str, character_id:&str, chunks:&[KnowledgeChunk], docs:&[
     hits.sort_by(|a,b|b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal)); hits.truncate(limit); hits
 }
 
-pub fn mentioned_member(text:&str, members:&[(String,String)])->Option<String>{ members.iter().find(|(_,name)|text.contains(&format!("@{name}"))||text.contains(&format!("＠{name}"))).map(|(id,_)|id.clone()) }
+#[allow(dead_code)]
+pub fn mentioned_member(text:&str, members:&[(String,String)])->Option<String>{ mentioned_members(text, members).into_iter().next() }
 
-#[cfg(test)]
-mod tests { use super::*;
- #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),ts:None}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
- #[test] fn memory_extract_and_dedupe(){let c=extract_memory_candidates("我喜欢红茶");assert_eq!(c[0].0,"preference");}
- #[test] fn local_embedding_retrieves_relevant_chunk(){let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:1}];let chunks=vec![KnowledgeChunk{id:"x".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶")}];assert_eq!(retrieve("红茶", "c", &chunks,&docs,3).len(),1);}
- #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
- #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string())];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
- #[test] fn repetition_flags_near_duplicate(){let recent=vec!["我今天去钓鱼了很开心".to_string()];assert!(is_repetitive("我今天去钓鱼了，很开心",&recent));assert!(!is_repetitive("完全不同的另一句话题",&recent));}
- #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
- #[test] fn chunk_text_overlaps_and_covers(){let text:String=(0..2000).map(|i|char::from_u32(0x4e00+(i%100) as u32).unwrap()).collect();let chunks=chunk_text(&text,800,120);assert!(chunks.len()>=3);assert!(chunks.iter().all(|c|c.chars().count()<=800));}
- #[test] fn group_transcript_respects_budget(){let h:Vec<GroupMessage>=(0..30).map(|i|GroupMessage{id:format!("g{i}"),sender_type:"character".into(),sender_id:Some("c".into()),sender_name:"角色".into(),content:format!("第{i}句话内容比较长一点用来占用预算"),ts:None}).collect();let t=group_transcript(&h,80);assert!(!t.is_empty());assert!(t.contains(&format!("第{}句",29)));assert!(estimate_tokens(&t)<=200);}
+/// All @mentioned member ids in order of appearance (deduped).
+pub fn mentioned_members(text:&str, members:&[(String,String)])->Vec<String>{
+    let mut ranked = members.to_vec();
+    ranked.sort_by(|a,b| b.1.chars().count().cmp(&a.1.chars().count()));
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    for (id, name) in &ranked {
+        for needle in [format!("@{name}"), format!("＠{name}")] {
+            if let Some(pos) = text.find(&needle) {
+                if !hits.iter().any(|(_, x)| x == id) {
+                    hits.push((pos, id.clone()));
+                }
+            }
+        }
+    }
+    hits.sort_by_key(|(pos, _)| *pos);
+    hits.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Natural group chat: @ targets first (emphasis), others may still interject. No exclusive mic.
+pub fn plan_natural_speaker_ids(
+    member_ids: &[String],
+    members: &[(String, String)],
+    last_text: &str,
+    waves: usize,
+    mode: &str,
+    next_speaker_id: Option<&str>,
+    seed: usize,
+) -> Vec<String> {
+    let waves = waves.clamp(1, 3);
+    if member_ids.is_empty() {
+        return vec![];
+    }
+    let mentioned = mentioned_members(last_text, members);
+    let mut priority: Vec<String> = mentioned;
+    if mode == "user_selected" {
+        if let Some(id) = next_speaker_id.filter(|id| member_ids.iter().any(|m| m == *id)) {
+            priority.retain(|x| x != id);
+            priority.insert(0, id.to_string());
+        } else if priority.is_empty() {
+            priority.push(member_ids[0].clone());
+        }
+    } else if mode == "moderator" && priority.is_empty() {
+        let idx = seed % member_ids.len();
+        priority.push(member_ids[idx].clone());
+    }
+    let mut rest: Vec<String> = member_ids
+        .iter()
+        .filter(|id| !priority.iter().any(|p| p == *id))
+        .cloned()
+        .collect();
+    if mode == "random" && !rest.is_empty() {
+        let n = rest.len();
+        rest.rotate_left(seed % n);
+    }
+    let mut wave_order = priority;
+    wave_order.extend(rest);
+    if wave_order.is_empty() {
+        return member_ids.to_vec();
+    }
+    let mut out = Vec::new();
+    for _ in 0..waves {
+        out.extend(wave_order.clone());
+    }
+    out
 }
 
 pub fn summarize_group(messages: &[GroupMessage], max_chars: usize) -> String {
-    let joined = messages.iter().map(|m| format!("{}: {}", m.sender_name, m.content.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join("；");
+    let joined = messages.iter().map(|m| { let mut body=expand_builtin_emojis(&m.content); let att=attachment_summary(&m.attachments); if !att.is_empty(){ if body.trim().is_empty(){body=att;} else {body=format!("{body} {att}");} } format!("{}: {}", m.sender_name, body.split_whitespace().collect::<Vec<_>>().join(" ")) }).collect::<Vec<_>>().join("；");
     if joined.chars().count() <= max_chars { joined } else { joined.chars().take(max_chars).collect::<String>() + "…" }
 }
 
@@ -149,4 +290,120 @@ pub fn budget_group(history: &[GroupMessage], budget: usize, prior_summary: &str
     kept.reverse(); let dropped = history.len().saturating_sub(kept.len());
     let summary = if dropped > 0 { let fresh=summarize_group(&history[..dropped],1800); if prior_summary.is_empty(){fresh}else{format!("{prior_summary}；{fresh}")} } else { prior_summary.to_string() };
     (kept,summary,dropped)
+}
+
+
+/// Conservative vision whitelist. Default is no vision (DeepSeek etc.).
+pub fn supports_vision(model: &str) -> bool {
+    let m = model.to_lowercase();
+    if m.is_empty() { return false; }
+    // Explicit non-vision families first
+    if m.contains("deepseek") { return false; }
+    let needles = [
+        "gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-4-vision",
+        "o1", "o3", "o4",
+        "gemini", "claude-3", "claude-4", "claude-sonnet", "claude-opus", "claude-haiku",
+        "qwen-vl", "qwen2-vl", "qwen2.5-vl", "qvq",
+        "llava", "vision", "-vl-", "-vl", "vl-",
+    ];
+    needles.iter().any(|n| m.contains(n))
+}
+
+pub fn is_image_mime(mime: &str) -> bool {
+    let m = mime.to_lowercase();
+    matches!(m.as_str(), "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif")
+}
+
+pub fn mime_from_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".png") { "image/png".into() }
+    else if lower.ends_with(".webp") { "image/webp".into() }
+    else if lower.ends_with(".gif") { "image/gif".into() }
+    else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg".into() }
+    else { "application/octet-stream".into() }
+}
+
+pub fn extension_for_mime(mime: &str) -> &'static str {
+    match mime.to_lowercase().as_str() {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/jpeg" | "image/jpg" => "jpg",
+        _ => "bin",
+    }
+}
+
+fn base64_encode_bytes(data: &[u8]) -> String {
+    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
+        out.push(B64[((n >> 18) & 63) as usize] as char);
+        out.push(B64[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+pub fn image_data_url(mime: &str, bytes: &[u8]) -> String {
+    format!("data:{mime};base64,{}", base64_encode_bytes(bytes))
+}
+
+/// Text-only description for non-vision models when the user attached images.
+pub fn no_vision_image_hint(attachments: &[crate::models::MessageAttachment], has_text: bool) -> String {
+    let images: Vec<&crate::models::MessageAttachment> = attachments.iter().filter(|a| a.mime.to_lowercase().starts_with("image/")).collect();
+    if images.is_empty() { return String::new(); }
+    let names: Vec<&str> = images.iter().map(|a| a.name.as_str()).collect();
+    let list = names.join("、");
+    let n = images.len();
+    if has_text {
+        format!("（用户发送了 {n} 张图片：{list}；当前模型没有视觉能力，无法查看图片内容，请根据文字语境回应，不要假装已经看过图片。）")
+    } else {
+        format!("（用户发送了 {n} 张图片：{list}，但未附文字说明；当前模型没有视觉能力，无法查看图片。请礼貌说明看不了图，并请用户用文字描述。）")
+    }
+}
+
+pub fn message_has_images(attachments: &[crate::models::MessageAttachment]) -> bool {
+    attachments.iter().any(|a| a.mime.to_lowercase().starts_with("image/"))
+}
+
+pub fn attachment_summary(attachments: &[crate::models::MessageAttachment]) -> String {
+    let images: Vec<&str> = attachments.iter().filter(|a| a.mime.to_lowercase().starts_with("image/")).map(|a| a.name.as_str()).collect();
+    if images.is_empty() { String::new() } else { format!("[图片:{}]", images.join("、")) }
+}
+
+
+#[cfg(test)]
+mod tests { use super::*;
+ #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),attachments:vec![],ts:None}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
+ #[test] fn memory_extract_and_dedupe(){let c=extract_memory_candidates("我喜欢红茶");assert_eq!(c[0].0,"preference");}
+ #[test] fn local_embedding_retrieves_relevant_chunk(){let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:1}];let chunks=vec![KnowledgeChunk{id:"x".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶")}];assert_eq!(retrieve("红茶", "c", &chunks,&docs,3).len(),1);}
+ #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
+ #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string())];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
+ #[test] fn repetition_flags_near_duplicate(){let recent=vec!["我今天去钓鱼了很开心".to_string()];assert!(is_repetitive("我今天去钓鱼了，很开心",&recent));assert!(!is_repetitive("完全不同的另一句话题",&recent));}
+ #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
+ #[test] fn chunk_text_overlaps_and_covers(){let text:String=(0..2000).map(|i|char::from_u32(0x4e00+(i%100) as u32).unwrap()).collect();let chunks=chunk_text(&text,800,120);assert!(chunks.len()>=3);assert!(chunks.iter().all(|c|c.chars().count()<=800));}
+ #[test] fn group_transcript_respects_budget(){let h:Vec<GroupMessage>=(0..30).map(|i|GroupMessage{id:format!("g{i}"),sender_type:"character".into(),sender_id:Some("c".into()),sender_name:"角色".into(),content:format!("第{i}句话内容比较长一点用来占用预算"),attachments:vec![],ts:None}).collect();let t=group_transcript(&h,80);assert!(!t.is_empty());assert!(t.contains(&format!("第{}句",29)));assert!(estimate_tokens(&t)<=200);}
+ #[test] fn expand_catalog_emoji_to_labels(){assert_eq!(expand_builtin_emojis("今天开心😊"),"今天开心[表情:笑脸]");assert_eq!(expand_builtin_emojis("👍很好"),"[表情:点赞]很好");assert_eq!(expand_builtin_emojis("😂😭"),"[表情:大笑][表情:大哭]");}
+ #[test] fn unknown_emoji_stay(){assert_eq!(expand_builtin_emojis("hello 🐸"),"hello 🐸");assert_eq!(expand_builtin_emojis("纯文字"),"纯文字");}
+ #[test] fn heart_with_or_without_vs16(){assert_eq!(expand_builtin_emojis("我❤️你"),"我[表情:爱心]你");assert_eq!(expand_builtin_emojis("我❤你"),"我[表情:爱心]你");}
+ #[test] fn group_transcript_expands_emoji(){let history=vec![GroupMessage{id:"1".into(),sender_type:"user".into(),sender_id:None,sender_name:"我".into(),content:"你好😊".into(),attachments:vec![],ts:None}];let t=group_transcript(&history,500);assert!(t.contains("[表情:笑脸]"));assert!(!t.contains("😊"));}
+ #[test] fn natural_plan_puts_mention_first_and_keeps_others(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
+  let ids=vec!["a".into(),"b".into(),"c".into()];
+  let plan=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0);
+  assert_eq!(plan[0],"b");
+  assert!(plan.contains(&"a".into()) && plan.contains(&"c".into()));
+  assert_eq!(plan.len(),3);
+}
+#[test] fn natural_plan_multi_mention_order(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
+  let ids=vec!["a".into(),"b".into()];
+  let plan=plan_natural_speaker_ids(&ids,&members,"先问 @Alice 再问 @Bob",1,"sequential",None,0);
+  assert_eq!(plan[0],"a");
+  assert_eq!(plan[1],"b");
+}#[test] fn vision_whitelist_and_deepseek_default(){assert!(!supports_vision("deepseek-chat"));assert!(!supports_vision("deepseek-reasoner"));assert!(supports_vision("gpt-4o-mini"));assert!(supports_vision("gemini-2.0-flash"));assert!(supports_vision("qwen-vl-max"));assert!(!supports_vision("qwen-plus"));}
+ #[test] fn no_vision_hint_mentions_files(){let atts=vec![crate::models::MessageAttachment{id:"1".into(),name:"a.png".into(),mime:"image/png".into(),path:"x".into(),size:Some(1)}];let h=no_vision_image_hint(&atts,true);assert!(h.contains("a.png"));assert!(h.contains("没有视觉能力"));}
 }

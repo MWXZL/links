@@ -1,4 +1,185 @@
 import type { GroupChat } from "./types";
-export function groupModeName(v:GroupChat["speaking_mode"]):string{return({sequential:"顺序",random:"随机",user_selected:"指定",role_selected:"角色点名",moderator:"主持"})[v]}
-export function normalizeMemberOrder(current:string[],selected:string[]):string[]{return[...current.filter(x=>selected.includes(x)),...selected.filter(x=>!current.includes(x))]}
-export function sourceType(name:string):"json"|"markdown"|"txt"{const n=name.toLowerCase();return n.endsWith(".json")?"json":/\.(md|markdown)$/.test(n)?"markdown":"txt"}
+
+export type BuiltinEmoji = { emoji: string; name: string };
+
+/** Fixed built-in emoticons: UI shows emoji; models receive [表情:name]. Never uses vision. */
+export const BUILTIN_EMOJIS: BuiltinEmoji[] = [
+  { emoji: "😊", name: "笑脸" },
+  { emoji: "😂", name: "大笑" },
+  { emoji: "🤣", name: "狂笑" },
+  { emoji: "😅", name: "苦笑" },
+  { emoji: "😍", name: "花痴" },
+  { emoji: "😘", name: "飞吻" },
+  { emoji: "😭", name: "大哭" },
+  { emoji: "😢", name: "难过" },
+  { emoji: "😡", name: "生气" },
+  { emoji: "😤", name: "不服" },
+  { emoji: "😱", name: "惊恐" },
+  { emoji: "😳", name: "尴尬" },
+  { emoji: "🤔", name: "思考" },
+  { emoji: "😴", name: "困倦" },
+  { emoji: "👍", name: "点赞" },
+  { emoji: "👎", name: "踩" },
+  { emoji: "👏", name: "鼓掌" },
+  { emoji: "🙏", name: "拜托" },
+  { emoji: "❤️", name: "爱心" },
+  { emoji: "💔", name: "心碎" },
+  { emoji: "🔥", name: "火热" },
+  { emoji: "✨", name: "闪光" },
+  { emoji: "🎉", name: "庆祝" },
+  { emoji: "👀", name: "盯着" },
+];
+
+const EMOJI_NAME = new Map(BUILTIN_EMOJIS.map((item) => [normalizeEmoji(item.emoji), item.name]));
+
+/** Strip variation selectors so ❤️ and ❤ match the same catalog entry. */
+export function normalizeEmoji(emoji: string): string {
+  return emoji.replace(/[\uFE0E\uFE0F]/g, "");
+}
+
+/** Replace catalog emojis with short labels for model input. Unknown emoji stay as-is. */
+export function expandBuiltinEmojis(text: string): string {
+  if (!text) return text;
+  let out = "";
+  const chars = [...text];
+  for (let i = 0; i < chars.length; ) {
+    let matched: string | null = null;
+    let matchedLen = 0;
+    for (let len = Math.min(2, chars.length - i); len >= 1; len--) {
+      const slice = chars.slice(i, i + len).join("");
+      const name = EMOJI_NAME.get(normalizeEmoji(slice));
+      if (name) {
+        matched = name;
+        matchedLen = len;
+        break;
+      }
+    }
+    if (matched) {
+      out += `[表情:${matched}]`;
+      i += matchedLen;
+    } else {
+      out += chars[i];
+      i += 1;
+    }
+  }
+  return out;
+}
+
+export function containsBuiltinEmoji(text: string): boolean {
+  return expandBuiltinEmojis(text) !== text;
+}
+
+export function groupModeName(v: GroupChat["speaking_mode"]): string {
+  return ({ sequential: "大家轮着说", random: "谁先开口", user_selected: "先听指定角色", role_selected: "先回 @ 的人", moderator: "有人带节奏" })[v];
+}
+
+export function normalizeMemberOrder(current: string[], selected: string[]): string[] {
+  return [...current.filter((x) => selected.includes(x)), ...selected.filter((x) => !current.includes(x))];
+}
+
+export function sourceType(name: string): "json" | "markdown" | "txt" {
+  const n = name.toLowerCase();
+  return n.endsWith(".json") ? "json" : /\.(md|markdown)$/.test(n) ? "markdown" : "txt";
+}
+
+/** Conservative client-side mirror of backend vision whitelist (DeepSeek = false). */
+export function supportsVision(model: string): boolean {
+  const m = (model || "").toLowerCase();
+  if (!m || m.includes("deepseek")) return false;
+  return ["gpt-4o","gpt-4.1","gpt-4-turbo","gpt-4-vision","o1","o3","o4","gemini","claude-3","claude-4","claude-sonnet","claude-opus","claude-haiku","qwen-vl","qwen2-vl","qwen2.5-vl","qvq","llava","vision","-vl-","-vl","vl-"].some((n) => m.includes(n));
+}
+
+/** Lightweight markdown for chat bubbles (no HTML pass-through). */
+export function renderMarkdownLite(src: string): string {
+  const esc = (v: string) =>
+    v.replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[c]!));
+  const lines = src.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let inCode = false;
+  let codeBuf: string[] = [];
+  const flushCode = () => {
+    if (!inCode) return;
+    out.push(`<pre class="md-code"><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+    codeBuf = [];
+    inCode = false;
+  };
+  const inline = (t: string) => {
+    let s = esc(t);
+    s = s.replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/(@|＠)([\p{L}\p{N}_·\-]{1,32})/gu, '<span class="md-at">$1$2</span>');
+    return s;
+  };
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      if (inCode) flushCode();
+      else {
+        inCode = true;
+        codeBuf = [];
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuf.push(line);
+      continue;
+    }
+    if (/^###\s+/.test(line)) {
+      out.push(`<div class="md-h3">${inline(line.replace(/^###\s+/, ""))}</div>`);
+      continue;
+    }
+    if (/^##\s+/.test(line)) {
+      out.push(`<div class="md-h2">${inline(line.replace(/^##\s+/, ""))}</div>`);
+      continue;
+    }
+    if (/^#\s+/.test(line)) {
+      out.push(`<div class="md-h1">${inline(line.replace(/^#\s+/, ""))}</div>`);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      out.push(`<div class="md-li">• ${inline(line.replace(/^\s*[-*]\s+/, ""))}</div>`);
+      continue;
+    }
+    if (line.trim() === "") {
+      out.push("<br>");
+      continue;
+    }
+    out.push(`<div class="md-p">${inline(line)}</div>`);
+  }
+  flushCode();
+  return out.join("");
+}
+
+export type LastSession = { type: "direct" | "group"; id: string };
+export const LAST_SESSION_KEY = "ct-last-session-v1";
+
+export function parseLastSession(raw: string | null): LastSession | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as LastSession;
+    if ((v.type === "direct" || v.type === "group") && typeof v.id === "string" && v.id) return v;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+/** Detect incomplete @mention at cursor for autocomplete. */
+export function mentionQueryAt(text: string, cursor: number): { start: number; query: string } | null {
+  const left = text.slice(0, Math.max(0, cursor));
+  const m = left.match(/(^|[\s，。！？、,.!?])([@＠])([\p{L}\p{N}_·\-]*)$/u);
+  if (!m || m.index === undefined) return null;
+  const atIndex = m.index + m[1].length;
+  return { start: atIndex, query: m[3] ?? "" };
+}
+
+export function filterMembersByQuery<T extends { name: string }>(members: T[], query: string): T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return members.slice(0, 8);
+  return members.filter((m) => m.name.toLowerCase().includes(q)).slice(0, 8);
+}
+
+/** True when the message list is already stuck near the bottom. */
+export function isPinnedToBottom(el: { scrollTop: number; scrollHeight: number; clientHeight: number }, threshold = 48): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+}

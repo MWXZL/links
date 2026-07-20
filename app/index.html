@@ -34,7 +34,7 @@
             <div id="header-status" class="header-status"><span class="dot"></span>等待开始</div>
           </div>
           <div class="header-spacer"></div>
-          <button id="continue-group" class="icon-btn hidden" title="让群内角色继续聊一轮">🔄</button>
+          <button id="continue-group" class="icon-btn hidden" title="继续聊">🔄</button>
           <button id="memory-btn" class="icon-btn" title="长期记忆">🧠</button>
           <button id="knowledge-btn" class="icon-btn" title="角色资料库">📚</button>
           <button id="edit-current" class="icon-btn" title="编辑当前角色或群聊">✎</button>
@@ -44,13 +44,25 @@
 
         <main id="messages" class="messages"></main>
         <footer class="composer">
-          <div class="composer-inner">
+          <div id="setup-banner" class="setup-banner hidden" role="status">
+            <span id="setup-banner-text">还没有可用的 AI 接口。先配置并测试连接，再开始聊天。</span>
+            <button type="button" id="setup-banner-btn" class="btn primary small">去配置</button>
+          </div>
+          <div id="pending-attachments" class="pending-attachments hidden"></div>
+          <div class="composer-inner" style="position:relative">
+            <div id="mention-menu" class="mention-menu hidden" role="listbox" aria-label="提及角色"></div>
+            <div class="emoji-wrap">
+              <button type="button" id="emoji-btn" class="emoji-btn" title="插入表情" aria-label="插入表情">😊</button>
+              <div id="emoji-panel" class="emoji-panel hidden" role="listbox" aria-label="内置表情"></div>
+            </div>
+            <button type="button" id="image-btn" class="emoji-btn" title="发送图片" aria-label="发送图片">🖼️</button>
+            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif" multiple class="hidden" />
             <textarea id="input" rows="1" placeholder="选择角色或群聊后开始…"></textarea>
             <button id="send" class="send-btn" title="发送（Enter）">
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39 1.02l1.1 6.6a1 1 0 0 0 .85.83l9.14 1.35-9.14 1.35a1 1 0 0 0-.85.83l-1.1 6.6a1 1 0 0 0 1.39 1.02z" /></svg>
             </button>
           </div>
-          <div id="composer-hint" class="composer-hint">Enter 发送 · Shift+Enter 换行</div>
+          <div id="composer-hint" class="composer-hint">Enter 发送 · Shift+Enter 换行 · 表情转文字 · 无视觉模型收图片说明</div>
         </footer>
       </section>
     </div>
@@ -107,7 +119,7 @@
           <div class="field field-row">
             <div class="field-narrow"><label>头像</label><input id="gf-avatar" class="avatar-input" maxlength="4" placeholder="👥" /></div>
             <div class="field-grow"><label>群名</label><input id="gf-name" placeholder="群聊名称" autocomplete="off" /></div>
-            <div class="field-narrow"><label>自动轮数</label><input id="gf-rounds" type="number" min="1" max="3" value="1" /></div>
+            <div class="field-narrow"><label>群聊活跃度</label><input id="gf-rounds" type="number" min="1" max="3" value="1" /></div>
           </div>
           <div class="field field-row">
             <div class="field-grow"><label>发言模式</label><select id="gf-mode"><option value="sequential">顺序发言</option><option value="random">随机顺序</option><option value="user_selected">用户指定下一位</option><option value="role_selected">角色 @指定下一位</option><option value="moderator">主持/自由发言</option></select></div>
@@ -159,6 +171,8 @@
         <div class="modal-actions"><button id="privacy-ok" class="btn primary">我已了解，开始使用</button></div>
       </div>
     </div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true"><img id="lightbox-img" alt="预览" /><button type="button" id="lightbox-close" class="lightbox-close" title="关闭">✕</button></div>
   </body>
 </html>
 

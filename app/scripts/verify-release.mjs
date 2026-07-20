@@ -11,7 +11,7 @@ const tauri = JSON.parse(read("src-tauri/tauri.conf.json"));
 const cargo = read("src-tauri/Cargo.toml");
 const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 
-assert.equal(pkg.version, "1.0.0");
+assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
 assert.equal(lock.version, pkg.version);
 assert.equal(lock.packages[""].version, pkg.version);
 assert.equal(tauri.version, pkg.version);

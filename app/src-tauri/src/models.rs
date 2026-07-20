@@ -32,9 +32,22 @@ pub struct Character {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MessageAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    /// Relative path under data/attachments/
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
 }
@@ -98,6 +111,8 @@ pub struct GroupMessage {
     pub sender_id: Option<String>,
     pub sender_name: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
 }
