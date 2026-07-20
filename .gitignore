@@ -7,9 +7,10 @@ Desktop.ini
 .vscode/*
 !.vscode/extensions.json
 
-# Local logs / agent temp
+# Local logs / agent temp / patch scripts
 *.log
 *.pid
+*.bak
 *-out.txt
 *-err.txt
 release-build-*.txt
@@ -19,19 +20,16 @@ _*.cjs
 _*.mjs
 _*.ps1
 
-# Cargo / Tauri build noise that may appear at repo root
+# Cargo / Tauri build noise
 cargo-build-release.*
 **/target/
 **/gen/schemas/
 
-# Node (also covered under app/)
+# Node
 node_modules/
 dist/
 dist-ssr/
 *.local
 
-# Personal desktop shortcuts
+# Personal shortcuts
 Peter Chat.lnk
-
-*.bak
-

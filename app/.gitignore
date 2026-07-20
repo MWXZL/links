@@ -23,7 +23,8 @@ dist-ssr
 *.sln
 *.sw?
 
-# Local agent / smoke leftovers
+# Local leftovers
 *.pid
+*.bak
 *-out.txt
 *-err.txt
