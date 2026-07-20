@@ -1,35 +1,36 @@
 # 角色剧场
 
-角色剧场 v1.0 是一个本地桌面 AI 角色聊天应用：角色档案决定“演谁、怎么说话”，每个角色可以选择不同的 AI 接口和模型；既能单聊，也能把多个角色拉进群聊，让角色回应人类并彼此对话。
+本地桌面 AI 角色聊天应用：多接口、单聊/群聊、记忆与本地 RAG。
 
-## 当前能力
+当前代码基线：**v1.1.0 安装包已产出**；工作区含 **v1.2 上手与聊天手感**（尚未打版本号）。
 
-- 多 AI 接口配置：DeepSeek、OpenAI、Gemini 兼容接口、Kimi / Moonshot、通义千问、SiliconFlow、自定义 OpenAI-compatible 接口
-- 每个角色独立选择接口、模型和温度，修改后下一条消息生效
-- 单聊流式回复、历史保存、重新生成、删除、清空和导出
-- 群聊成员管理、顺序发言、自动轮次和“继续一轮”
-- 群聊中的后发言角色能看到其他角色刚才说的话
+## 目录怎么读
 
-## 示例角色
+```text
+未命名/                      # 仓库根
+├── README.md                # 你正在看的入口
+├── 产品计划书.md            # 唯一产品/版本路线图（权威）
+├── 启动角色剧场.bat         # 开发版一键启动（进入 app/ 跑 tauri dev）
+└── app/                     # 实际工程（前端 + Tauri/Rust）
+    ├── README.md            # 开发说明（简版，细节以本文件+计划书为准）
+    ├── CHANGELOG.md         # 版本变更
+    ├── RELEASE.md           # 发布检查清单
+    ├── src/                 # 前端
+    ├── src-tauri/           # Rust 后端
+    ├── characters/          # 示例角色种子
+    ├── evaluation/          # 人格评测夹具
+    └── scripts/             # verify / e2e / release 脚本
+```
 
-首次运行会导入 5 个 Family Guy 示例角色：
+## 启动（开发）
 
-- Peter Griffin
-- Joe Swanson
-- Glenn Quagmire
-- Cleveland Brown
-- Brian Griffin
+前提：Node.js、Rust、Cargo。
 
-规则：
+```bat
+启动角色剧场.bat
+```
 
-- 首次运行或从旧版本升级时最多导入一次
-- 与普通角色一样可以编辑、换模型、复制和删除
-- 删除后不会自动重新出现
-- 旧版示例角色赵铁嘴、小满会在升级到当前示例种子时移除
-
-## 启动
-
-前提：安装 Node.js、Rust 和 Cargo。
+或：
 
 ```bash
 cd app
@@ -37,42 +38,24 @@ npm install
 npm run tauri dev
 ```
 
-首次启动后打开“AI 接口”，为至少一个接口填写请求地址、API Key 和默认模型；然后在角色编辑器中选择该接口和实际模型 ID。
+首次请在「AI 接口」配置 Key 并「测试连接」。
 
-## 数据
-
-安装版数据保存在系统应用数据目录的 `CharacterTheater/data`。在 exe 同级放置 `portable.txt`，或使用已有 `data` 目录时，程序进入便携模式并把数据保存在 exe 同级：
-
-```text
-data/
-├── ai_providers.json
-├── characters.json
-├── conversations.json
-├── groups.json
-├── group_conversations.json
-└── exports/
-```
-
-安装模式下 API Key 保存在操作系统凭据管理器，不写入 `ai_providers.json`。便携模式无法使用与安装目录绑定的系统凭据，因此 Key 保存在本地混淆文件 `data/secrets.dat`。旧版 `deepseek_key.txt` 会在启动时自动迁移并删除。
-
-## 群聊工作方式
-
-1. 用户在群聊中发送消息。
-2. 成员按群聊设置中的顺序逐个回复。
-3. 每个角色使用自己的接口、模型、温度和人设。
-4. 后发言角色会看到完整的近期群聊记录，所以可以直接回应其他角色。
-5. 点击标题栏的继续按钮可以让角色在没有新的人类消息时继续一轮。
-6. 自动轮数限制为 1—3，防止无限循环。
-
-## 构建
+## 验证与发布
 
 ```bash
-npm run build
+cd app
 npm run verify:all
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run release:build
 ```
 
-前端产物位于 `dist/`，Tauri/Rust 产物位于 `src-tauri/target/`。
+- 路线图与优先级：`产品计划书.md`
+- 变更记录：`app/CHANGELOG.md`
+- 发布人工清单：`app/RELEASE.md`
 
-发布前人工验收项目见 `app/RELEASE.md`，版本变更见 `app/CHANGELOG.md`，完整路线图见根目录的《产品计划书.md》。
+## 数据
+
+- 安装版：系统应用数据目录 `CharacterTheater/data`
+- 便携：exe 同级 `portable.txt` 或已有 `data/` → 数据在 exe 旁 `data/`
+- Key：安装模式进系统凭据；便携模式进 `data/secrets.dat`
+- 聊天图片：`data/attachments/`
