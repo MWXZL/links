@@ -183,3 +183,33 @@ export function filterMembersByQuery<T extends { name: string }>(members: T[], q
 export function isPinnedToBottom(el: { scrollTop: number; scrollHeight: number; clientHeight: number }, threshold = 48): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
 }
+
+/** One-line sidebar / list preview from free text. */
+export function previewText(text: string, max = 28): string {
+  const t = (text || "").replace(/\s+/g, " ").trim();
+  if (!t) return "";
+  return t.length > max ? t.slice(0, max - 1) + "…" : t;
+}
+
+/** Humanize relative session time for list sublines. */
+export function formatSessionTime(ts?: number): string {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) {
+    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  }
+  const yday = new Date(now);
+  yday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yday.toDateString()) return "昨天";
+  return d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+/** Whether to show a centered time separator between two messages. */
+export function shouldShowTimeSep(prevTs?: number, nextTs?: number, gapSec = 300): boolean {
+  if (!nextTs) return false;
+  if (!prevTs) return true;
+  return nextTs - prevTs >= gapSec;
+}
+

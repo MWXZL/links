@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  BUILTIN_EMOJIS,
+import { BUILTIN_EMOJIS,
   containsBuiltinEmoji,
   expandBuiltinEmojis,
   filterMembersByQuery,
@@ -12,8 +11,7 @@ import {
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite,
-} from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -119,5 +117,22 @@ describe("v1.2 session and mention helpers", () => {
   it("detects pinned scroll position", () => {
     expect(isPinnedToBottom({ scrollTop: 952, scrollHeight: 1000, clientHeight: 40 })).toBe(true);
     expect(isPinnedToBottom({ scrollTop: 100, scrollHeight: 1000, clientHeight: 40 })).toBe(false);
+  });
+});
+
+
+describe("session preview helpers", () => {
+  it("previews and truncates", () => {
+    expect(previewText("  hello   world  ")).toBe("hello world");
+    expect(previewText("x" + "y".repeat(40)).endsWith("…")).toBe(true);
+  });
+  it("time sep by gap", () => {
+    expect(shouldShowTimeSep(100, 200)).toBe(false);
+    expect(shouldShowTimeSep(100, 500)).toBe(true);
+    expect(shouldShowTimeSep(undefined, 10)).toBe(true);
+  });
+  it("formats session time", () => {
+    const now = Math.floor(Date.now() / 1000);
+    expect(formatSessionTime(now)).toMatch(/\d/);
   });
 });

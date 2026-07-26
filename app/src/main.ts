@@ -2,13 +2,22 @@ import "./styles.css";
 import { invoke, streamCommand } from "./api";
 import type { AiProvider, Character, ChatMessage, ChatMode, DataLocation, GroupChat, GroupMessage, KnowledgeDocument, Memory, MessageAttachment, ProviderTestResult, RetrievalHit } from "./types";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { BUILTIN_EMOJIS, filterMembersByQuery, groupModeName, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, renderMarkdownLite, sourceType, supportsVision } from "./domain";
+import { BUILTIN_EMOJIS, filterMembersByQuery, formatSessionTime, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, previewText, renderMarkdownLite, shouldShowTimeSep, sourceType, supportsVision } from "./domain";
 import { $, esc, id, time, now, insertAtCursor, resizeTextarea } from "./ui/dom";
 
-let providers:AiProvider[]=[];let characters:Character[]=[];let groups:GroupChat[]=[];let mode:ChatMode=null;let character:Character|null=null;let group:GroupChat|null=null;let direct:ChatMessage[]=[];let groupHistory:GroupMessage[]=[];let busy=false;let activeRequestId:string|null=null;let abortGroup=false;let editingCharacterId:string|null=null;let editingGroupId:string|null=null;let confirmResolve:((v:boolean)=>void)|null=null;let filter="";let editingMemberOrder:string[]=[];let pendingAttachments:MessageAttachment[]=[];const attachmentUrlCache=new Map<string,string>();let typingName:string|null=null;let streamPatchTimer:number|null=null;let stickToBottom=true;let providerReady=true;let mentionActive=false;let mentionIndex=0;let mentionCandidates:{id:string;name:string;avatar:string}[]=[];let mentionStart=-1;
+let providers:AiProvider[]=[];let characters:Character[]=[];let groups:GroupChat[]=[];let mode:ChatMode=null;let character:Character|null=null;let group:GroupChat|null=null;let direct:ChatMessage[]=[];let groupHistory:GroupMessage[]=[];let busy=false;let activeRequestId:string|null=null;let abortGroup=false;let editingCharacterId:string|null=null;let editingGroupId:string|null=null;let confirmResolve:((v:boolean)=>void)|null=null;let filter="";let editingMemberOrder:string[]=[];let pendingAttachments:MessageAttachment[]=[];const attachmentUrlCache=new Map<string,string>();let typingName:string|null=null;let streamPatchTimer:number|null=null;let stickToBottom=true;let providerReady=true;let mentionActive=false;let mentionIndex=0;let mentionCandidates:{id:string;name:string;avatar:string}[]=[];let mentionStart=-1;const directPreviews=new Map<string,{text:string;ts?:number}>();const groupPreviews=new Map<string,{text:string;ts?:number}>();
 
-const charList=$("#char-list"),groupList=$("#group-list"),messages=$("#messages"),input=$<HTMLTextAreaElement>("#input"),sendBtn=$<HTMLButtonElement>("#send"),headerAvatar=$("#header-avatar"),headerName=$("#header-name"),headerStatus=$("#header-status"),continueBtn=$("#continue-group"),knowledgeBtn=$<HTMLButtonElement>("#knowledge-btn"),composerHint=$("#composer-hint"),emojiBtn=$<HTMLButtonElement>("#emoji-btn"),emojiPanel=$("#emoji-panel"),imageBtn=$<HTMLButtonElement>("#image-btn"),imageInput=$<HTMLInputElement>("#image-input"),pendingBox=$("#pending-attachments"),toastRoot=$("#toast-root"),lightbox=$("#lightbox"),lightboxImg=$<HTMLImageElement>("#lightbox-img"),setupBanner=$("#setup-banner"),setupBannerText=$("#setup-banner-text"),setupBannerBtn=$<HTMLButtonElement>("#setup-banner-btn"),mentionMenu=$("#mention-menu");
+const charList=$("#char-list"),groupList=$("#group-list"),messages=$("#messages"),input=$<HTMLTextAreaElement>("#input"),sendBtn=$<HTMLButtonElement>("#send"),headerAvatar=$("#header-avatar"),headerName=$("#header-name"),headerStatus=$("#header-status"),continueBtn=$("#continue-group"),knowledgeBtn=$<HTMLButtonElement>("#knowledge-btn"),composerHint=$("#composer-hint"),emojiBtn=$<HTMLButtonElement>("#emoji-btn"),emojiPanel=$("#emoji-panel"),imageBtn=$<HTMLButtonElement>("#image-btn"),imageInput=$<HTMLInputElement>("#image-input"),pendingBox=$("#pending-attachments"),toastRoot=$("#toast-root"),lightbox=$("#lightbox"),lightboxImg=$<HTMLImageElement>("#lightbox-img"),setupBanner=$("#setup-banner"),setupBannerText=$("#setup-banner-text"),setupBannerBtn=$<HTMLButtonElement>("#setup-banner-btn"),mentionMenu=$("#mention-menu"),headerMoreBtn=$<HTMLButtonElement>("#header-more"),headerMenuPanel=$("#header-menu-panel");
 const charById=(x?:string)=>characters.find(c=>c.id===x);const providerById=(x:string)=>providers.find(p=>p.id===x);
+function providerConfigured(p?:AiProvider|null){if(!p||!p.enabled||!p.api_url)return false;if(p.has_api_key)return true;return /localhost|127\.0\.0\.1/.test(p.api_url);}
+function characterNeedsSetup(c:Character){return !providerConfigured(providerById(c.provider_id));}
+function rememberDirectPreview(characterId:string,history:ChatMessage[]){const last=[...history].reverse().find(m=>(m.content||"").trim()||(m.attachments&&m.attachments.length));if(!last){directPreviews.delete(characterId);return;}const text=last.role==="user"?`我：${previewText(last.content||"【图片】")}`:previewText(last.content||"【图片】");directPreviews.set(characterId,{text,ts:last.ts});}
+function rememberGroupPreview(groupId:string,history:GroupMessage[]){const last=[...history].reverse().find(m=>(m.content||"").trim()&&m.content!=="（保持沉默）"&&m.content!=="（未发言）");if(!last){groupPreviews.delete(groupId);return;}const body=previewText(last.content||"");const text=last.sender_type==="user"?`我：${body}`:`${last.sender_name}：${body}`;groupPreviews.set(groupId,{text,ts:last.ts});}
+async function warmSidebarPreviews(){await Promise.all([
+  ...characters.map(async c=>{try{const h=await invoke<ChatMessage[]>("load_conversation",{characterId:c.id});rememberDirectPreview(c.id,h);}catch{/* ignore */}}),
+  ...groups.map(async g=>{try{const h=await invoke<GroupMessage[]>("load_group_conversation",{groupId:g.id});rememberGroupPreview(g.id,h);}catch{/* ignore */}}),
+]);}
+
 const resize = () => resizeTextarea(input);
 function renderEmojiPanel(){emojiPanel.innerHTML=BUILTIN_EMOJIS.map(e=>`<button type="button" data-emoji="${esc(e.emoji)}" title="${esc(e.name)}">${e.emoji}</button>`).join("");}
 function toggleEmojiPanel(force?:boolean){const open=force??emojiPanel.classList.contains("hidden");emojiPanel.classList.toggle("hidden",!open);if(open)emojiBtn.setAttribute("aria-expanded","true");else emojiBtn.setAttribute("aria-expanded","false");}
@@ -16,7 +25,7 @@ function closeEmojiPanel(){emojiPanel.classList.add("hidden");emojiBtn.setAttrib
 
 
 // --- feedback / media ---
-function toast(msg:string,kind:"ok"|"error"|"info"="info"){const el=document.createElement("div");el.className=("toast "+(kind==="info"?"":kind)).trim();el.textContent=msg;toastRoot.appendChild(el);setTimeout(()=>{el.style.opacity="0";el.style.transition="opacity .2s";setTimeout(()=>el.remove(),220);},3200);}
+function toast(msg:string,kind:"ok"|"error"|"info"="info"){const el=document.createElement("div");el.className=("toast "+(kind==="info"?"":kind)).trim();el.textContent=msg;toastRoot.appendChild(el);setTimeout(()=>{el.classList.add("leaving");setTimeout(()=>el.remove(),220);},3200);}
 function openLightbox(src:string){if(!src)return;lightboxImg.src=src;lightbox.classList.remove("hidden");}
 function closeLightbox(){lightbox.classList.add("hidden");lightboxImg.removeAttribute("src");}
 
@@ -25,7 +34,9 @@ function saveLastSession(){if(mode==="direct"&&character)localStorage.setItem(LA
 function noteScrollPin(){stickToBottom=isPinnedToBottom(messages);}
 function scrollMessagesIfPinned(force=false){if(force||stickToBottom)messages.scrollTop=messages.scrollHeight;}
 async function refreshProviderReady(){try{providerReady=await invoke<boolean>("has_any_provider");}catch{providerReady=providers.some(p=>p.enabled&&p.api_url&&(p.has_api_key||/localhost|127\.0\.0\.1/.test(p.api_url)));}renderSetupBanner();}
-function renderSetupBanner(){if(providerReady){setupBanner.classList.add("hidden");return;}setupBanner.classList.remove("hidden");setupBannerText.textContent="还没有可用的 AI 接口。先配置并测试连接，再开始聊天。";}
+function renderSetupBanner(){if(providerReady){setupBanner.classList.add("hidden");return;}setupBanner.classList.remove("hidden");setupBannerText.textContent="先连接一个模型，才能开口";}
+function closeHeaderMenu(){headerMenuPanel.classList.add("hidden");headerMoreBtn.setAttribute("aria-expanded","false");}
+function toggleHeaderMenu(){const open=headerMenuPanel.classList.contains("hidden");headerMenuPanel.classList.toggle("hidden",!open);headerMoreBtn.setAttribute("aria-expanded",open?"true":"false");}
 function openSettings(){renderProviders();void showDataLocation();settings.classList.remove("hidden");}
 function currentGroupMembers(){if(!group)return [] as {id:string;name:string;avatar:string}[];return group.member_ids.map(id=>{const c=charById(id);return c?{id:c.id,name:c.name,avatar:c.avatar||"🎭"}:null;}).filter((x):x is {id:string;name:string;avatar:string}=>!!x);}
 function closeMentionMenu(){mentionActive=false;mentionCandidates=[];mentionIndex=0;mentionStart=-1;mentionMenu.classList.add("hidden");mentionMenu.innerHTML="";}
@@ -33,7 +44,7 @@ function renderMentionMenu(){if(!mentionActive||!mentionCandidates.length){menti
 function updateMentionFromInput(){if(mode!=="group"||!group){closeMentionMenu();return;}const cursor=input.selectionStart??input.value.length;const hit=mentionQueryAt(input.value,cursor);if(!hit){closeMentionMenu();return;}mentionStart=hit.start;mentionCandidates=filterMembersByQuery(currentGroupMembers(),hit.query);mentionActive=mentionCandidates.length>0;if(!mentionActive){mentionMenu.classList.add("hidden");mentionMenu.innerHTML="";return;}if(mentionIndex>=mentionCandidates.length)mentionIndex=0;renderMentionMenu();}
 function applyMention(i=mentionIndex){const m=mentionCandidates[i];if(!m||mentionStart<0)return;const cursor=input.selectionStart??input.value.length;const before=input.value.slice(0,mentionStart);const after=input.value.slice(cursor);const insert="@"+m.name+" ";input.value=before+insert+after;const pos=before.length+insert.length;input.setSelectionRange(pos,pos);closeMentionMenu();resize();input.focus();}
 
-function setTyping(name:string|null){typingName=name;if(!mode)return;if(name){headerStatus.innerHTML='<span class="dot"></span><span class="typing-label">'+esc(name)+' 正在输入…</span>';}else if(mode==="direct"&&character){headerStatus.innerHTML='<span class="dot"></span>'+esc(providerById(character.provider_id)?.name??character.provider_id)+' · '+esc(character.model);}else if(mode==="group"&&group){headerStatus.innerHTML='<span class="dot"></span>'+group.member_ids.length+' 位角色 · '+groupModeName(group.speaking_mode);}}
+function setTyping(name:string|null){typingName=name;if(!mode)return;if(name){headerStatus.innerHTML='<span class="dot"></span><span class="typing-label">'+esc(name)+' 正在输入…</span>';}else if(mode==="direct"&&character){const need=characterNeedsSetup(character);headerStatus.innerHTML=need?'<span class="dot warn"></span>需要配置接口':'<span class="dot"></span>单聊';}else if(mode==="group"&&group){headerStatus.innerHTML='<span class="dot"></span>'+group.member_ids.length+' 位角色';}}
 function formatBubbleHtml(content:string){return content?renderMarkdownLite(content):"";}
 function typingBubbleHtml(name:string,avatar:string){return '<article class="message-row assistant typing-row" data-typing="1"><div class="avatar">'+esc(avatar)+'</div><div class="message-content"><div class="message-author">'+esc(name)+'</div><div class="bubble"><span></span><span></span><span></span></div></div></article>';}
 function patchStreamingBubble(kind:"direct"|"group"){const rows=[...messages.querySelectorAll(".message-row")];const filtered=rows.filter(r=>!r.hasAttribute("data-typing"));const last=filtered[filtered.length-1] as HTMLElement|undefined;if(!last||!last.classList.contains("assistant")){renderHistory();return;}const content=kind==="direct"?(direct[direct.length-1]?.content??""):(groupHistory[groupHistory.length-1]?.content??"");let textEl=last.querySelector(".bubble-text") as HTMLElement|null;if(!textEl){const bubble=last.querySelector(".bubble");if(!bubble){renderHistory();return;}textEl=document.createElement("div");textEl.className="bubble-text";bubble.appendChild(textEl);}textEl.innerHTML=formatBubbleHtml(content);scrollMessagesIfPinned();}
@@ -51,35 +62,96 @@ function clearPending(){pendingAttachments=[];renderPending();}
 // --- chat chrome ---
 function setBusy(value:boolean){busy=value;/* keep input/emoji/image usable while generating */if(value)closeEmojiPanel();const canSend=!!mode;sendBtn.disabled=!canSend;sendBtn.classList.toggle("stop",value);sendBtn.innerHTML=value?"■":'<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39 1.02l1.1 6.6a1 1 0 0 0 .85.83l9.14 1.35-9.14 1.35a1 1 0 0 0-.85.83l-1.1 6.6a1 1 0 0 0 1.39 1.02z"/></svg>';sendBtn.title=value?"停止生成":"发送（Enter）";}
 async function hydrateBubbleImages(){const imgs=[...messages.querySelectorAll<HTMLImageElement>("img[data-att-path]")];await Promise.all(imgs.map(async(img)=>{const path=img.dataset.attPath;if(!path)return;if((img.getAttribute("src")||"").startsWith("data:"))return;try{img.src=await attachmentUrl(path);}catch{img.alt="(图片加载失败)";}}));}
-function empty(title="选择一个角色或群聊",subtitle="在左侧开始，或新建角色与群聊",avatar="🎭"){messages.innerHTML=`<div class="empty-state"><div class="empty-avatar">${esc(avatar)}</div><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div>`;}
+function empty(title="今晚想和谁聊？",subtitle="在左侧点一个角色或群，舞台就亮了",avatar="🎭"){messages.innerHTML=`<div class="empty-state"><div class="empty-avatar">${esc(avatar)}</div><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div>`;}
 function renderSidebar(){
   const q=filter.trim().toLowerCase();
-  charList.innerHTML=characters.filter(c=>!q||c.name.toLowerCase().includes(q)).map(c=>{
+  const chars=characters.filter(c=>!q||c.name.toLowerCase().includes(q));
+  charList.innerHTML=chars.length?chars.map(c=>{
     const active=mode==="direct"&&character?.id===c.id?" active":"";
-    const sub=esc((providerById(c.provider_id)?.name??c.provider_id)+" · "+c.model);
+    const prev=directPreviews.get(c.id);
+    const need=characterNeedsSetup(c);
+    const sub=need?"需要配置接口":(prev?.text||c.greeting&&previewText(c.greeting)||"打个招呼吧");
+    const subCls=need?" c-sub need-setup":" c-sub";
     return `<div class="char-item${active}">`+
       `<button type="button" class="char-pick" data-char="${esc(c.id)}">`+
       `<span class="avatar">${esc(c.avatar||"🎭")}</span>`+
-      `<span class="meta"><span class="c-name">${esc(c.name)}</span><span class="c-sub">${sub}</span></span>`+
+      `<span class="meta"><span class="c-name">${esc(c.name)}</span><span class="${subCls.trim()}">${esc(sub)}</span></span>`+
       `</button>`+
       `<span class="char-acts"><button type="button" class="char-edit" data-edit-char="${esc(c.id)}" title="编辑角色">⋯</button></span>`+
       `</div>`;
-  }).join("");
-  groupList.innerHTML=groups.map(g=>{
+  }).join(""):`<div class="char-list-empty">${q?"没有匹配的角色":"还没有角色，点 ＋ 新建"}</div>`;
+  const gs=groups.filter(g=>!q||g.name.toLowerCase().includes(q));
+  groupList.innerHTML=gs.length?gs.map(g=>{
     const active=mode==="group"&&group?.id===g.id?" active":"";
-    const sub=esc(g.member_ids.length+" 位角色 · "+groupModeName(g.speaking_mode));
+    const prev=groupPreviews.get(g.id);
+    const sub=prev?.text||`${g.member_ids.length} 位角色`;
     return `<div class="char-item${active}">`+
       `<button type="button" class="char-pick" data-group="${esc(g.id)}">`+
       `<span class="avatar">${esc(g.avatar||"👥")}</span>`+
-      `<span class="meta"><span class="c-name">${esc(g.name)}</span><span class="c-sub">${sub}</span></span>`+
+      `<span class="meta"><span class="c-name">${esc(g.name)}</span><span class="c-sub">${esc(sub)}</span></span>`+
       `</button>`+
       `<span class="char-acts"><button type="button" class="char-edit" data-edit-group="${esc(g.id)}" title="编辑群聊">⋯</button></span>`+
       `</div>`;
-  }).join("");
+  }).join(""):`<div class="char-list-empty">${q?"没有匹配的群聊":"还没有群聊，点 ＋ 新建"}</div>`;
 }
-function bubble(content:string,who:string,avatar:string,isUser:boolean,index:number,kind:"direct"|"group",attachments:MessageAttachment[]=[],opts?:{error?:boolean}){const actions='<div class="bubble-actions"><button data-copy="'+kind+':'+index+'" title="复制">复制</button>'+(isUser?"":(kind==="direct"?(opts?.error?'<button data-retry="'+index+'" title="重试">重试</button>':'<button data-regen="'+index+'" title="重新生成">↻</button>'):"")+'<button data-del-'+kind+'="'+index+'" title="删除">✕</button>')+'</div>';const imgs=(attachments||[]).filter(a=>(a.mime||"").startsWith("image/"));const imgHtml=imgs.length?'<div class="bubble-images">'+imgs.map(a=>'<img data-att-path="'+esc(a.path)+'" alt="'+esc(a.name)+'" title="'+esc(a.name)+'" src="'+esc(attachmentUrlCache.get(a.path)??"")+'" />').join("")+'</div>':"";const textHtml=(content||!imgHtml)?'<div class="bubble-text">'+formatBubbleHtml(content)+'</div>':"";const errCls=opts?.error?" error":"";return '<article class="message-row '+(isUser?"user":"assistant")+'"><div class="avatar">'+esc(avatar)+'</div><div class="message-content"><div class="message-author">'+esc(who)+' <span>'+time(kind==="direct"?direct[index]?.ts:groupHistory[index]?.ts)+'</span></div><div class="bubble'+errCls+'">'+imgHtml+textHtml+actions+'</div></div></article>';}
-function renderHistory(){if(!mode){empty();return}if(mode==="direct"&&character){headerAvatar.textContent=character.avatar;headerName.textContent=character.name;headerStatus.innerHTML=`<span class="dot"></span>${esc(providerById(character.provider_id)?.name??character.provider_id)} · ${esc(character.model)}`;continueBtn.classList.add("hidden");knowledgeBtn.classList.remove("hidden");messages.innerHTML=(direct.length?direct:[{role:"assistant",content:character.greeting||"你好！",ts:now()} as ChatMessage]).map((m,i)=>bubble(m.content,m.role==="user"?"我":character!.name,m.role==="user"?"🙂":character!.avatar,m.role==="user",i,"direct",m.attachments||[],{error:m.role==="assistant"&&m.content.startsWith("发送失败：")})).join("");}
-if(mode==="group"&&group){headerAvatar.textContent=group.avatar;headerName.textContent=group.name;headerStatus.innerHTML=`<span class="dot"></span>${group.member_ids.length} 位角色 · ${groupModeName(group.speaking_mode)}`;continueBtn.classList.remove("hidden");knowledgeBtn.classList.add("hidden");messages.innerHTML=groupHistory.length?groupHistory.map((m,i)=>{if(m.sender_type==="character"&&(!m.content||m.content==="（保持沉默）"||m.content==="（未发言）"))return "";return bubble(m.content,m.sender_name,m.sender_type==="user"?"🙂":charById(m.sender_id)?.avatar??"🎭",m.sender_type==="user",i,"group",m.attachments||[]);}).join(""):"<div class='empty-state'><div class='empty-avatar'>👥</div><h2>群聊已就绪</h2><p>发送消息后，角色会按发言策略回应并读取彼此的消息。</p></div>";}if(typingName){const av=mode==="direct"?(character?.avatar??"🎭"):(characters.find(x=>x.name===typingName)?.avatar??"🎭");messages.insertAdjacentHTML("beforeend",typingBubbleHtml(typingName,av));}void hydrateBubbleImages();scrollMessagesIfPinned(true);setBusy(busy);updateVisionHint();renderSetupBanner();input.placeholder=mode==="group"?"发消息给群聊，可用 @角色名 点名…":"发送消息…";saveLastSession();}
+function bubble(content:string,who:string,avatar:string,isUser:boolean,index:number,kind:"direct"|"group",attachments:MessageAttachment[]=[],opts?:{error?:boolean;ts?:number;showAuthor?:boolean}){const actions='<div class="bubble-actions"><button data-copy="'+kind+':'+index+'" title="复制">复制</button>'+(isUser?"":(kind==="direct"?(opts?.error?'<button data-retry="'+index+'" title="重试">重试</button>':'<button data-regen="'+index+'" title="重新生成">↻</button>'):"")+'<button data-del-'+kind+'="'+index+'" title="删除">✕</button>')+'</div>';const imgs=(attachments||[]).filter(a=>(a.mime||"").startsWith("image/"));const imgHtml=imgs.length?'<div class="bubble-images">'+imgs.map(a=>'<img data-att-path="'+esc(a.path)+'" alt="'+esc(a.name)+'" title="'+esc(a.name)+'" src="'+esc(attachmentUrlCache.get(a.path)??"")+'" />').join("")+'</div>':"";const textHtml=(content||!imgHtml)?'<div class="bubble-text">'+formatBubbleHtml(content)+'</div>':"";const errCls=opts?.error?" error":"";const showAuthor=opts?.showAuthor!==false;const author=showAuthor?('<div class="message-author">'+(isUser?esc(who):('<span class="role-tag">'+esc(who)+'</span>'))+' <span class="msg-time">'+time(opts?.ts)+'</span></div>'):"";const av=isUser?"":('<div class="avatar">'+esc(avatar)+'</div>');return '<article class="message-row '+(isUser?"user":"assistant")+'">'+av+'<div class="message-content">'+author+'<div class="bubble'+errCls+'">'+imgHtml+textHtml+actions+'</div></div></article>';}
+function renderHistory(){
+  if(!mode){empty();return}
+  if(mode==="direct"&&character){
+    headerAvatar.textContent=character.avatar;
+    headerName.textContent=character.name;
+    const need=characterNeedsSetup(character);
+    headerStatus.innerHTML=need?'<span class="dot warn"></span>需要配置接口':'<span class="dot"></span>单聊';
+    continueBtn.classList.add("hidden");
+    knowledgeBtn.classList.remove("hidden");
+    const rows=direct.length?direct:[{role:"assistant",content:character.greeting||"你好！",ts:now()} as ChatMessage];
+    let html="";
+    let prevTs:number|undefined;
+    rows.forEach((m,i)=>{
+      if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
+      const showAuthor=m.role!=="user";
+      html+=bubble(m.content,m.role==="user"?"我":character!.name,m.role==="user"?"🙂":character!.avatar,m.role==="user",i,"direct",m.attachments||[],{error:m.role==="assistant"&&m.content.startsWith("发送失败："),ts:m.ts,showAuthor});
+      prevTs=m.ts;
+    });
+    messages.innerHTML=html;
+    rememberDirectPreview(character.id,direct);
+  }
+  if(mode==="group"&&group){
+    headerAvatar.textContent=group.avatar;
+    headerName.textContent=group.name;
+    headerStatus.innerHTML=`<span class="dot"></span>${group.member_ids.length} 位角色`;
+    continueBtn.classList.remove("hidden");
+    knowledgeBtn.classList.add("hidden");
+    if(!groupHistory.length){
+      messages.innerHTML="<div class='empty-state'><div class='empty-avatar'>👥</div><h2>群已就绪</h2><p>发一句，让他们自然接话。可用 @ 点名。</p></div>";
+    }else{
+      let html=""; let prevTs:number|undefined; let prevSender="";
+      groupHistory.forEach((m,i)=>{
+        if(m.sender_type==="character"&&(!m.content||m.content==="（保持沉默）"||m.content==="（未发言）"))return;
+        if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
+        const isUser=m.sender_type==="user";
+        const senderKey=isUser?"user":(m.sender_id||m.sender_name);
+        const showAuthor=!isUser && senderKey!==prevSender;
+        html+=bubble(m.content,m.sender_name,isUser?"🙂":charById(m.sender_id)?.avatar??"🎭",isUser,i,"group",m.attachments||[],{ts:m.ts,showAuthor:isUser?false:showAuthor});
+        prevTs=m.ts; prevSender=senderKey;
+      });
+      messages.innerHTML=html;
+    }
+    rememberGroupPreview(group.id,groupHistory);
+  }
+  if(typingName){
+    const av=mode==="direct"?(character?.avatar??"🎭"):(characters.find(x=>x.name===typingName)?.avatar??"🎭");
+    messages.insertAdjacentHTML("beforeend",typingBubbleHtml(typingName,av));
+  }
+  void hydrateBubbleImages();
+  scrollMessagesIfPinned(true);
+  setBusy(busy);
+  updateVisionHint();
+  renderSetupBanner();
+  input.placeholder=mode==="group"?"发消息给群聊，可用 @ 点名…":(character?`和 ${character.name} 说点什么…`:"说点什么…");
+  saveLastSession();
+  renderSidebar();
+}
 async function selectCharacter(cid:string){clearPending();closeMentionMenu();if(busy)return;character=characters.find(c=>c.id===cid)??null;group=null;mode=character?"direct":null;direct=character?await invoke("load_conversation",{characterId:cid}):[];renderSidebar();renderHistory();}
 async function selectGroup(gid:string){clearPending();closeMentionMenu();if(busy)return;group=groups.find(g=>g.id===gid)??null;character=null;mode=group?"group":null;groupHistory=group?await invoke("load_group_conversation",{groupId:gid}):[];renderSidebar();renderHistory();}
 async function persistDirect(){if(character)await invoke("save_conversation",{characterId:character.id,history:direct})}async function persistGroup(){if(group)await invoke("save_group_conversation",{groupId:group.id,history:groupHistory})}
@@ -88,7 +160,7 @@ async function stop(){abortGroup=true;if(activeRequestId)await invoke("cancel_re
 // --- messaging ---
 async function sendDirect(text:string,attachments:MessageAttachment[]=[]){if(!character)return;direct.push({role:"user",content:text,attachments:attachments.length?attachments:undefined,ts:now()});const reply:ChatMessage={role:"assistant",content:"",ts:now()};direct.push(reply);setTyping(character.name);stickToBottom=true;renderHistory();setBusy(true);activeRequestId=id("direct");try{await streamCommand("send_message",{characterId:character.id,history:direct.slice(0,-1),requestId:activeRequestId},d=>{reply.content+=d;scheduleStreamPatch("direct")});if(!reply.content)reply.content="（已停止）";await persistDirect();}catch(e){if(!reply.content){reply.content="发送失败："+String(e);(reply as ChatMessage & {error?:boolean}).error=true as never;}toast(String(e),"error");await persistDirect();}finally{activeRequestId=null;setTyping(null);setBusy(false);renderHistory();}}
 async function runGroup(text?:string,attachments:MessageAttachment[]=[]){if(!group)return;stickToBottom=true;if(text!==undefined||attachments.length){groupHistory.push({id:id("msg"),sender_type:"user",sender_name:"我",content:text||"",attachments:attachments.length?attachments:undefined,ts:now()});await persistGroup();}abortGroup=false;setBusy(true);let planned=await invoke<string[]>("plan_group_speakers",{groupId:group.id,history:groupHistory,rounds:group.auto_rounds});const max=planned.length;try{for(let turn=0;turn<max&&!abortGroup;turn++){const speaker=charById(planned[turn]);if(!speaker)continue;const reply:GroupMessage={id:id("gmsg"),sender_type:"character",sender_id:speaker.id,sender_name:speaker.name,content:"",ts:now()};groupHistory.push(reply);setTyping(speaker.name);renderHistory();setBusy(true);activeRequestId=id("group");await streamCommand("send_group_message",{groupId:group.id,speakerId:speaker.id,history:groupHistory.slice(0,-1),requestId:activeRequestId},d=>{reply.content+=d;scheduleStreamPatch("group")},cancelled=>{if(cancelled)abortGroup=true});if(!reply.content){groupHistory.pop();await persistGroup();continue;}await persistGroup();}}catch(e){const last=groupHistory[groupHistory.length-1];if(last?.sender_type==="character"&&!last.content)groupHistory.pop();toast(String(e),"error");}finally{activeRequestId=null;setTyping(null);setBusy(false);renderHistory();}}
-async function send(fromButton=false){if(busy){if(!fromButton&&(input.value.trim()||pendingAttachments.length))return;await stop();return;}if(!providerReady){renderSetupBanner();toast("请先配置并测试 AI 接口","error");return;}const text=input.value.trim();const atts=[...pendingAttachments];if((!text&&!atts.length)||!mode)return;input.value="";resize();clearPending();closeMentionMenu();stickToBottom=true;if(mode==="direct")await sendDirect(text,atts);else await runGroup(text,atts)}
+async function send(fromButton=false){if(busy){if(!fromButton&&(input.value.trim()||pendingAttachments.length))return;await stop();return;}if(!providerReady){renderSetupBanner();toast("先连接一个模型，才能发送","error");return;}const text=input.value.trim();const atts=[...pendingAttachments];if((!text&&!atts.length)||!mode)return;input.value="";resize();clearPending();closeMentionMenu();stickToBottom=true;if(mode==="direct")await sendDirect(text,atts);else await runGroup(text,atts)}
 async function regenerate(i:number){if(busy||!character)return;let user=i-1;while(user>=0&&direct[user].role!=="user")user--;if(user<0)return;direct=direct.slice(0,user+1);const last=direct.pop()!;await sendDirect(last.content,last.attachments||[])}
 async function clearChat(){if(!mode||!(await confirmBox("清空对话","此操作会清空当前全部聊天记录。")))return;if(mode==="direct"&&character){direct=[];await invoke("clear_conversation",{characterId:character.id})}else if(group){groupHistory=[];await invoke("clear_group_conversation",{groupId:group.id})}renderHistory()}
 async function exportChat(){try{let p="";if(mode==="direct"&&character)p=await invoke<string>("export_conversation",{characterId:character.id,characterName:character.name,history:direct});else if(group)p=await invoke<string>("export_group_conversation",{groupName:group.name,history:groupHistory});else return;toast("已导出到："+p,"ok");try{await revealItemInDir(p);}catch{/* keep path toast */}}catch(e){toast(String(e),"error");}}
@@ -97,7 +169,7 @@ async function exportChat(){try{let p="";if(mode==="direct"&&character)p=await i
 // --- providers / character / group editors ---
 const settings=$("#settings-overlay"),providerList=$("#provider-list"),providerError=$("#key-error");
 function providerPayload(card:Element,p:AiProvider){return{id:p.id,name:(card.querySelector("[data-p-name]")as HTMLInputElement).value,api_url:(card.querySelector("[data-p-url]")as HTMLInputElement).value,default_model:(card.querySelector("[data-p-model]")as HTMLInputElement).value,api_key:(card.querySelector("[data-p-key]")as HTMLInputElement).value,clear_api_key:(card.querySelector("[data-p-clear]")as HTMLInputElement).checked,enabled:(card.querySelector("[data-p-enabled]")as HTMLInputElement).checked}}
-function renderProviders(){providerList.innerHTML=providers.map((p,i)=>`<section class="provider-card" data-provider-index="${i}"><div class="provider-card-head"><input data-p-name value="${esc(p.name)}"><label><input data-p-enabled type="checkbox" ${p.enabled?"checked":""}> 启用</label></div><label>请求地址<input data-p-url value="${esc(p.api_url)}"></label><div class="provider-row"><label>默认模型<input data-p-model value="${esc(p.default_model)}"></label><label>API Key<input data-p-key type="password" placeholder="${p.has_api_key?"已保存；留空不修改":"输入 API Key"}"></label></div><div class="provider-card-foot"><label><input data-p-clear type="checkbox"> 清除已保存 Key</label><button class="btn ghost small" data-test-provider="${i}">测试连接</button><span class="provider-test" data-test-result></span></div></section>`).join("")}
+function renderProviders(){providerList.innerHTML=providers.map((p,i)=>`<section class="provider-card" data-provider-index="${i}"><div class="provider-card-head"><input data-p-name value="${esc(p.name)}"><label class="switch" title="启用"><input data-p-enabled type="checkbox" ${p.enabled?"checked":""}><span class="track"></span><span>启用</span></label></div><label>请求地址<input data-p-url value="${esc(p.api_url)}"></label><div class="provider-row"><label>默认模型<input data-p-model value="${esc(p.default_model)}"></label><label>API Key<input data-p-key type="password" placeholder="${p.has_api_key?"已保存；留空不修改":"输入 API Key"}"></label></div><div class="provider-card-foot"><label class="switch" title="清除已保存 Key"><input data-p-clear type="checkbox"><span class="track"></span><span>清除已保存 Key</span></label><button class="btn ghost small" data-test-provider="${i}">测试连接</button><span class="provider-test" data-test-result></span></div></section>`).join("")}
 async function saveProviders(){providerError.textContent="";const updates=[...providerList.querySelectorAll(".provider-card")].map((card,i)=>providerPayload(card,providers[i]));try{providers=await invoke("save_providers",{providers:updates});settings.classList.add("hidden");renderSidebar();await refreshProviderReady();if(providerReady)toast("接口已保存","ok");}catch(e){providerError.textContent=String(e)}}
 async function showDataLocation(){const el=document.querySelector("#data-location");if(!el)return;try{const loc=await invoke<DataLocation>("data_location");el.textContent=`数据目录：${loc.dir}（${loc.portable?"便携模式":"已安装模式"}）`}catch{el.textContent=""}}
 async function testProvider(i:number){const card=providerList.querySelectorAll(".provider-card")[i];const result=card.querySelector("[data-test-result]")!;result.textContent="测试中…";try{const r=await invoke<ProviderTestResult>("test_provider",{provider:providerPayload(card,providers[i])});result.textContent=`✅ ${r.message} · ${r.latency_ms}ms`}catch(e){result.textContent=`❌ ${String(e)}`}}
@@ -139,9 +211,13 @@ $("#char-close").addEventListener("click",()=>charOverlay.classList.add("hidden"
 $("#group-close").addEventListener("click",()=>groupOverlay.classList.add("hidden"));$("#group-cancel").addEventListener("click",()=>groupOverlay.classList.add("hidden"));$("#group-save").addEventListener("click",()=>void saveGroup());$("#group-delete").addEventListener("click",()=>void deleteGroup());memberPicker.addEventListener("change",()=>{const checked=[...memberPicker.querySelectorAll<HTMLInputElement>('input:checked')].map(x=>x.value);editingMemberOrder=normalizeMemberOrder(editingMemberOrder,checked);renderMembers(editingMemberOrder)});
 $("#memory-btn").addEventListener("click",()=>void openMemories());$("#memory-close").addEventListener("click",()=>memoryOverlay.classList.add("hidden"));$("#memory-add").addEventListener("click",()=>void addMemory());knowledgeBtn.addEventListener("click",()=>void openKnowledge());$("#knowledge-close").addEventListener("click",()=>knowledgeOverlay.classList.add("hidden"));$("#knowledge-import").addEventListener("click",()=>void importKnowledge());$("#retrieval-run").addEventListener("click",()=>void debugRetrieval());
 $("#confirm-ok").addEventListener("click",()=>settle(true));$("#confirm-cancel").addEventListener("click",()=>settle(false));
-const PRIVACY_KEY="privacy-notice-ack-v1";function maybeShowPrivacy(){if(!localStorage.getItem(PRIVACY_KEY))$("#privacy-overlay").classList.remove("hidden")}$("#privacy-ok").addEventListener("click",()=>{localStorage.setItem(PRIVACY_KEY,"1");$("#privacy-overlay").classList.add("hidden");if(!providerReady)openSettings();});$("#clear-chat").addEventListener("click",()=>void clearChat());$("#export-chat").addEventListener("click",()=>void exportChat());continueBtn.addEventListener("click",()=>void runGroup());$("#edit-current").addEventListener("click",()=>mode==="direct"&&character?openCharacterEditor(character.id):group&&openGroupEditor(group.id));
+const PRIVACY_KEY="privacy-notice-ack-v1";function maybeShowPrivacy(){if(!localStorage.getItem(PRIVACY_KEY))$("#privacy-overlay").classList.remove("hidden")}$("#privacy-ok").addEventListener("click",()=>{localStorage.setItem(PRIVACY_KEY,"1");$("#privacy-overlay").classList.add("hidden");if(!providerReady)openSettings();});$("#clear-chat").addEventListener("click",()=>{closeHeaderMenu();void clearChat();});$("#export-chat").addEventListener("click",()=>{closeHeaderMenu();void exportChat();});continueBtn.addEventListener("click",()=>void runGroup());$("#edit-current").addEventListener("click",()=>{closeHeaderMenu();mode==="direct"&&character?openCharacterEditor(character.id):group&&openGroupEditor(group.id);});
+headerMoreBtn.addEventListener("click",(e)=>{e.stopPropagation();toggleHeaderMenu();});
+document.addEventListener("click",(e)=>{if(!(e.target as HTMLElement).closest(".header-menu"))closeHeaderMenu();});
+$("#memory-btn").addEventListener("click",()=>closeHeaderMenu());
+knowledgeBtn.addEventListener("click",()=>closeHeaderMenu());
 $<HTMLInputElement>("#char-search").addEventListener("input",e=>{filter=(e.target as HTMLInputElement).value;renderSidebar()});input.addEventListener("keydown",e=>{if(mentionActive){if(e.key==="ArrowDown"){e.preventDefault();mentionIndex=(mentionIndex+1)%mentionCandidates.length;renderMentionMenu();return;}if(e.key==="ArrowUp"){e.preventDefault();mentionIndex=(mentionIndex-1+mentionCandidates.length)%mentionCandidates.length;renderMentionMenu();return;}if(e.key==="Tab"||(e.key==="Enter"&&!e.shiftKey)){e.preventDefault();applyMention();return;}if(e.key==="Escape"){e.preventDefault();closeMentionMenu();return;}}if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();void send()}});input.addEventListener("input",()=>{resize();if(mode==="group")updateMentionFromInput();});input.addEventListener("click",()=>{if(mode==="group")updateMentionFromInput();});messages.addEventListener("scroll",()=>noteScrollPin(),{passive:true});mentionMenu.addEventListener("mousedown",e=>{e.preventDefault();const btn=(e.target as HTMLElement).closest("[data-mention-i]") as HTMLElement|null;if(!btn)return;applyMention(Number(btn.getAttribute("data-mention-i")));});sendBtn.addEventListener("click",()=>void send(true));
-renderEmojiPanel();emojiBtn.addEventListener("click",(e)=>{e.stopPropagation();toggleEmojiPanel();});emojiPanel.addEventListener("click",(e)=>{const btn=(e.target as HTMLElement).closest("button[data-emoji]") as HTMLButtonElement|null;if(!btn)return;insertAtCursor(input,btn.dataset.emoji??"");closeEmojiPanel();});document.addEventListener("click",(e)=>{if(!(e.target as HTMLElement).closest(".emoji-wrap"))closeEmojiPanel();});document.addEventListener("keydown",(e)=>{if(e.key==="Escape"){closeEmojiPanel();closeLightbox();closeMentionMenu();}});
+renderEmojiPanel();emojiBtn.addEventListener("click",(e)=>{e.stopPropagation();toggleEmojiPanel();});emojiPanel.addEventListener("click",(e)=>{const btn=(e.target as HTMLElement).closest("button[data-emoji]") as HTMLButtonElement|null;if(!btn)return;insertAtCursor(input,btn.dataset.emoji??"");closeEmojiPanel();});document.addEventListener("click",(e)=>{if(!(e.target as HTMLElement).closest(".emoji-wrap"))closeEmojiPanel();});document.addEventListener("keydown",(e)=>{if(e.key==="Escape"){closeEmojiPanel();closeLightbox();closeMentionMenu();closeHeaderMenu();}});
 imageBtn.addEventListener("click",()=>{if(!mode||busy)return;imageInput.click();});
 imageInput.addEventListener("change",()=>{if(imageInput.files?.length)void addImageFiles(imageInput.files);imageInput.value="";});
 pendingBox.addEventListener("click",(e)=>{const btn=(e.target as HTMLElement).closest("[data-remove-pending]") as HTMLElement|null;if(!btn)return;const i=Number(btn.getAttribute("data-remove-pending"));pendingAttachments.splice(i,1);renderPending();});
@@ -166,7 +242,7 @@ if(composerEl){
 
 
 // --- boot ---
-async function boot(){[providers,characters,groups]=await Promise.all([invoke<AiProvider[]>("list_providers"),invoke<Character[]>("list_characters"),invoke<GroupChat[]>("list_groups")]);await refreshProviderReady();renderSidebar();const last=parseLastSession(localStorage.getItem(LAST_SESSION_KEY));let restored=false;if(last?.type==="group"&&groups.some(g=>g.id===last.id)){await selectGroup(last.id);restored=true;}else if(last?.type==="direct"&&characters.some(c=>c.id===last.id)){await selectCharacter(last.id);restored=true;}else if(characters.length){await selectCharacter(characters[0].id);restored=true;}if(!restored){empty();setBusy(false);}maybeShowPrivacy();if(!providerReady&&localStorage.getItem(PRIVACY_KEY))openSettings();input.focus();}void boot().catch(e=>empty("启动失败",String(e),"😵"));
+async function boot(){[providers,characters,groups]=await Promise.all([invoke<AiProvider[]>("list_providers"),invoke<Character[]>("list_characters"),invoke<GroupChat[]>("list_groups")]);await refreshProviderReady();await warmSidebarPreviews();renderSidebar();const last=parseLastSession(localStorage.getItem(LAST_SESSION_KEY));let restored=false;if(last?.type==="group"&&groups.some(g=>g.id===last.id)){await selectGroup(last.id);restored=true;}else if(last?.type==="direct"&&characters.some(c=>c.id===last.id)){await selectCharacter(last.id);restored=true;}else if(characters.length){await selectCharacter(characters[0].id);restored=true;}if(!restored){empty();setBusy(false);}maybeShowPrivacy();if(!providerReady&&localStorage.getItem(PRIVACY_KEY))openSettings();input.focus();}void boot().catch(e=>empty("启动失败",String(e),"😵"));
 
 
 

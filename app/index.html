@@ -14,12 +14,14 @@
           <div class="brand"><span class="brand-mark">🎭</span><span class="brand-text">角色剧场</span></div>
         </div>
 
-        <div class="sidebar-label"><span>单聊角色</span><button id="new-char" class="add-char-btn" title="新建角色">＋</button></div>
-        <div class="char-search"><input id="char-search" type="text" placeholder="搜索角色…" autocomplete="off" spellcheck="false" /></div>
-        <nav id="char-list" class="char-list"></nav>
+        <div class="char-search"><input id="char-search" type="text" placeholder="搜索角色或群" autocomplete="off" spellcheck="false" /></div>
+        <div class="sidebar-scroll">
+          <div class="sidebar-label"><span>角色</span><button id="new-char" class="add-char-btn" title="新建角色" type="button">＋</button></div>
+          <nav id="char-list" class="char-list"></nav>
 
-        <div class="sidebar-label group-label"><span>群聊</span><button id="new-group" class="add-char-btn" title="新建群聊">＋</button></div>
-        <nav id="group-list" class="char-list group-list"></nav>
+          <div class="sidebar-label group-label"><span>群聊</span><button id="new-group" class="add-char-btn" title="新建群聊" type="button">＋</button></div>
+          <nav id="group-list" class="char-list group-list"></nav>
+        </div>
 
         <div class="sidebar-foot">
           <button id="open-settings" class="foot-btn" title="AI 接口设置"><span class="foot-ico">⚙️</span><span>AI 接口</span></button>
@@ -31,38 +33,47 @@
           <div id="header-avatar" class="avatar avatar-lg">🎭</div>
           <div class="header-who">
             <div id="header-name" class="header-name">选择一个角色或群聊</div>
-            <div id="header-status" class="header-status"><span class="dot"></span>等待开始</div>
+            <div id="header-status" class="header-status"><span class="dot"></span>今晚想和谁聊？</div>
           </div>
           <div class="header-spacer"></div>
-          <button id="continue-group" class="icon-btn hidden" title="继续聊">🔄</button>
-          <button id="memory-btn" class="icon-btn" title="长期记忆">🧠</button>
-          <button id="knowledge-btn" class="icon-btn" title="角色资料库">📚</button>
-          <button id="edit-current" class="icon-btn" title="编辑当前角色或群聊">✎</button>
-          <button id="export-chat" class="icon-btn" title="导出对话">📤</button>
-          <button id="clear-chat" class="icon-btn" title="清空对话">🧹</button>
+          <button id="continue-group" class="icon-btn text-btn hidden" type="button" title="继续聊">继续聊</button>
+          <div class="header-menu">
+            <button id="header-more" class="icon-btn" type="button" title="更多" aria-haspopup="menu" aria-expanded="false">⋯</button>
+            <div id="header-menu-panel" class="header-menu-panel hidden" role="menu">
+              <button id="memory-btn" type="button" role="menuitem">🧠 长期记忆</button>
+              <button id="knowledge-btn" type="button" role="menuitem">📚 角色资料库</button>
+              <button id="edit-current" type="button" role="menuitem">✎ 编辑当前</button>
+              <button id="export-chat" type="button" role="menuitem">📤 导出对话</button>
+              <button id="clear-chat" type="button" role="menuitem" class="danger">🧹 清空对话</button>
+            </div>
+          </div>
         </header>
 
         <main id="messages" class="messages"></main>
         <footer class="composer">
-          <div id="setup-banner" class="setup-banner hidden" role="status">
-            <span id="setup-banner-text">还没有可用的 AI 接口。先配置并测试连接，再开始聊天。</span>
-            <button type="button" id="setup-banner-btn" class="btn primary small">去配置</button>
-          </div>
-          <div id="pending-attachments" class="pending-attachments hidden"></div>
-          <div class="composer-inner">
-            <div id="mention-menu" class="mention-menu hidden" role="listbox" aria-label="提及角色"></div>
-            <div class="emoji-wrap">
-              <button type="button" id="emoji-btn" class="emoji-btn" title="插入表情" aria-label="插入表情">😊</button>
-              <div id="emoji-panel" class="emoji-panel hidden" role="listbox" aria-label="内置表情"></div>
+          <div class="composer-shell">
+            <div id="setup-banner" class="setup-banner hidden" role="status">
+              <span id="setup-banner-text">先连接一个模型，才能开口</span>
+              <button type="button" id="setup-banner-btn" class="btn primary small">去配置</button>
             </div>
-            <button type="button" id="image-btn" class="emoji-btn" title="发送图片" aria-label="发送图片">🖼️</button>
-            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif" multiple class="hidden" />
-            <textarea id="input" rows="1" placeholder="选择角色或群聊后开始…"></textarea>
-            <button id="send" class="send-btn" title="发送（Enter）">
-              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39 1.02l1.1 6.6a1 1 0 0 0 .85.83l9.14 1.35-9.14 1.35a1 1 0 0 0-.85.83l-1.1 6.6a1 1 0 0 0 1.39 1.02z" /></svg>
-            </button>
+            <div id="pending-attachments" class="pending-attachments hidden"></div>
+            <div class="composer-inner">
+              <div id="mention-menu" class="mention-menu hidden" role="listbox" aria-label="提及角色"></div>
+              <div class="composer-tools">
+                <div class="emoji-wrap">
+                  <button type="button" id="emoji-btn" class="emoji-btn" title="插入表情" aria-label="插入表情">😊</button>
+                  <div id="emoji-panel" class="emoji-panel hidden" role="listbox" aria-label="内置表情"></div>
+                </div>
+                <button type="button" id="image-btn" class="emoji-btn" title="发送图片" aria-label="发送图片">🖼️</button>
+              </div>
+              <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif" multiple class="hidden" />
+              <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+              <button id="send" class="send-btn" type="button" title="发送（Enter）">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39 1.02l1.1 6.6a1 1 0 0 0 .85.83l9.14 1.35-9.14 1.35a1 1 0 0 0-.85.83l-1.1 6.6a1 1 0 0 0 1.39 1.02z" /></svg>
+              </button>
+            </div>
+            <div id="composer-hint" class="composer-hint">Enter 发送 · Shift+Enter 换行</div>
           </div>
-          <div id="composer-hint" class="composer-hint">Enter 发送 · Shift+Enter 换行 · 表情转文字 · 无视觉模型收图片说明</div>
         </footer>
       </section>
     </div>
@@ -71,11 +82,11 @@
       <div class="modal modal-provider">
         <button id="modal-close" class="modal-close" title="关闭">✕</button>
         <h2>AI 接口</h2>
-        <p class="modal-desc">配置常用的 OpenAI-compatible Chat Completions 接口。Key 只保存在本机；角色可以分别选择接口和模型。</p>
-        <div class="notice notice-cost">
-          <span class="notice-ico">💡</span>
-          <div><b>关于隐私与费用</b><br />API Key 保存在系统凭据管理器（不落明文），聊天记录仅保存在本机数据目录，都不会上传到本软件的任何服务器。你的消息会直接发送给你所选的 AI 接口提供商，并按其定价<b>由你自行付费</b>。请以各提供商的官网计费说明为准。</div>
-        </div>
+        <p class="modal-desc">选一个接口，粘贴 Key，测试通过后即可开始聊天。角色可分别绑定不同接口与模型。</p>
+        <details class="notice notice-cost notice-collapsible">
+          <summary><span class="notice-ico">💡</span><span>Key 仅本机 · 费用自理（详情）</span></summary>
+          <div class="notice-body">API Key 保存在系统凭据管理器（不落明文），聊天记录仅保存在本机数据目录，都不会上传到本软件的任何服务器。你的消息会直接发送给你所选的 AI 接口提供商，并按其定价<span class="strong">由你自行付费</span>。请以各提供商的官网计费说明为准。</div>
+        </details>
         <div id="data-location" class="data-loc"></div>
         <div id="provider-list" class="provider-list"></div>
         <button id="add-provider" class="btn ghost provider-add">＋ 添加自定义接口</button>
@@ -160,15 +171,15 @@
     <div id="privacy-overlay" class="overlay hidden">
       <div class="modal">
         <div class="modal-emoji">🎭</div>
-        <h2>欢迎使用角色剧场</h2>
-        <p class="modal-desc">开始前，有几件事想先告诉你：</p>
+        <h2>欢迎来到角色剧场</h2>
+        <p class="modal-desc">开演前，有几件小事想先说明：</p>
         <ul class="privacy-points">
           <li><b>数据留在本机。</b>角色、对话、记忆和资料都以文件形式保存在你自己的电脑上，不会上传到我们的服务器（我们也没有服务器）。</li>
           <li><b>API Key 由你掌管。</b>你填写的接口 Key 只保存在本机，仅在向你选择的 AI 提供商发起请求时使用。</li>
           <li><b>对话会发给第三方模型。</b>你发送的消息、人设和检索到的资料会传给你所选的 AI 提供商（如 DeepSeek、OpenAI 等），并按其定价计费、受其隐私政策约束。</li>
           <li><b>费用自负。</b>每次单聊和群聊的每一轮都会产生模型调用费用，请留意上下文预算与自动轮数。</li>
         </ul>
-        <div class="modal-actions"><button id="privacy-ok" class="btn primary">我已了解，开始使用</button></div>
+        <div class="modal-actions"><button id="privacy-ok" class="btn primary">我已了解，开始</button></div>
       </div>
     </div>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
