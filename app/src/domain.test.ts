@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -134,5 +134,11 @@ describe("session preview helpers", () => {
   it("formats session time", () => {
     const now = Math.floor(Date.now() / 1000);
     expect(formatSessionTime(now)).toMatch(/\d/);
+  });
+  it("context note only when summary used", () => {
+    expect(contextNote({ summary_used: true })).toBe("较早内容已摘要");
+    expect(contextNote({ summary_used: false })).toBe("");
+    expect(contextNote(null)).toBe("");
+    expect(contextNote()).toBe("");
   });
 });

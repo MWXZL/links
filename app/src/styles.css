@@ -90,6 +90,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .header-status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(34,160,107,.14); flex: 0 0 auto; }
 .header-status .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(217,154,43,.16); }
 .header-status .typing-label { color: var(--accent); }
+.header-status .ctx-note { color: var(--text-dim); opacity: .72; font-size: 11px; }
+.header-status .ctx-note::before { content: "·"; margin: 0 6px 0 2px; opacity: .6; }
 .header-spacer { flex: 1; }
 .icon-btn { width: 36px; height: 36px; border: none; border-radius: 10px; background: transparent; color: var(--text-dim); cursor: pointer; display: grid; place-items: center; font-size: 17px; }
 .icon-btn:hover { background: var(--bg-4); color: var(--text); }

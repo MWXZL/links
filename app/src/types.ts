@@ -10,5 +10,6 @@ export interface RetrievalHit { chunk_id:string; document_id:string; document_na
 export interface StreamChunk { request_id:string; delta:string }
 export interface StreamDone { request_id:string; cancelled:boolean }
 export interface ProviderTestResult { ok:boolean; message:string; latency_ms:number; model:string }
+export interface ContextPreview { estimated_tokens:number; budget:number; summary_used:boolean; kept_messages:number }
 export interface DataLocation { dir:string; portable:boolean }
 export type ChatMode="direct"|"group"|null;

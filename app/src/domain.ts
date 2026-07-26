@@ -213,3 +213,12 @@ export function shouldShowTimeSep(prevTs?: number, nextTs?: number, gapSec = 300
   return nextTs - prevTs >= gapSec;
 }
 
+/**
+ * Low-key, non-intrusive header note derived from a context preview.
+ * Returns "" when there is nothing worth surfacing (the default, quiet case).
+ */
+export function contextNote(preview?: { summary_used?: boolean } | null): string {
+  if (!preview) return "";
+  return preview.summary_used ? "较早内容已摘要" : "";
+}
+
