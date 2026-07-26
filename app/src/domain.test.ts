@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -191,5 +191,13 @@ describe("session preview helpers", () => {
     expect(clampFontScale("huge")).toBe("medium");
     expect(clampFontScale(null)).toBe("medium");
     expect(clampFontScale(undefined)).toBe("medium");
+  });
+  it("scales oversized images down within bounds, leaves small ones", () => {
+    expect(targetDimensions(800, 600)).toEqual({ w: 800, h: 600 });
+    expect(targetDimensions(1568, 1000)).toEqual({ w: 1568, h: 1000 });
+    const big = targetDimensions(3200, 1600);
+    expect(Math.max(big.w, big.h)).toBe(1568);
+    expect(big.w).toBe(2 * big.h);
+    expect(targetDimensions(0, 0)).toEqual({ w: 0, h: 0 });
   });
 });

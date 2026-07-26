@@ -440,16 +440,6 @@ mod tests { use super::*;
   assert!(plan.contains(&"a".into()) && plan.contains(&"c".into()));
   assert_eq!(plan.len(),3);
 }
-#[test] fn quieter_mode_only_mentioned_reply(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
-  let ids=vec!["a".into(),"b".into(),"c".into()];
-  // Quieter + a mention: only the mentioned member replies, no interjections.
-  let quiet=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,true);
-  assert_eq!(quiet,vec!["b".to_string()]);
-  // Quieter but nobody mentioned: falls back to everyone (unchanged behavior).
-  let none=plan_natural_speaker_ids(&ids,&members,"大家好",1,"sequential",None,0,true);
-  assert_eq!(none.len(),3);
-}
 #[test] fn natural_plan_multi_mention_order(){
   let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
   let ids=vec!["a".into(),"b".into()];

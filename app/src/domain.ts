@@ -345,3 +345,16 @@ export function searchConversation(
   return { snippet, count };
 }
 
+/**
+ * Scaled-down dimensions that fit within `max` on the longer edge, preserving
+ * aspect ratio (v1.4.5 image compression). Images already within bounds are
+ * returned unchanged, so small images are never upscaled.
+ */
+export function targetDimensions(w: number, h: number, max = 1568): { w: number; h: number } {
+  if (w <= 0 || h <= 0) return { w, h };
+  const longer = Math.max(w, h);
+  if (longer <= max) return { w, h };
+  const scale = max / longer;
+  return { w: Math.round(w * scale), h: Math.round(h * scale) };
+}
+
