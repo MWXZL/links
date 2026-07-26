@@ -205,6 +205,36 @@ pub fn retrieve(query:&str, character_id:&str, chunks:&[KnowledgeChunk], docs:&[
     hits.sort_by(|a,b|b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal)); hits.truncate(limit); hits
 }
 
+/// Persona/knowledge layer weights, each 0.0–1.0. The memory layer is driven by
+/// the character's existing `memory_strength`, so it lives outside this struct
+/// to avoid two sources of truth. Falls back to sensible defaults so legacy
+/// characters (weights == {} or missing) behave exactly as before.
+#[derive(Debug, Clone, Copy)]
+pub struct LayerWeights { pub persona: f32, pub knowledge: f32 }
+impl Default for LayerWeights { fn default() -> Self { LayerWeights { persona: 0.6, knowledge: 0.6 } } }
+
+/// Parse a character's `weights` JSON into typed, clamped layer weights.
+/// Unknown / missing keys keep the default so nothing regresses for old data.
+pub fn layer_weights(weights: &serde_json::Value) -> LayerWeights {
+    let d = LayerWeights::default();
+    let get = |k: &str, fb: f32| weights.get(k).and_then(|v| v.as_f64()).map(|x| (x as f32).clamp(0.0, 1.0)).unwrap_or(fb);
+    LayerWeights { persona: get("persona", d.persona), knowledge: get("knowledge", d.knowledge) }
+}
+
+/// How many RAG chunks to retrieve given the knowledge-layer weight.
+/// 0 disables retrieval; higher weights pull in more supporting material.
+pub fn rag_limit_for_weight(knowledge: f32) -> usize {
+    if knowledge <= 0.0 { 0 } else { (1.0 + knowledge * 5.0).round() as usize } // 1..=6
+}
+
+/// Optional one-line persona-emphasis appended to the system prompt.
+/// Empty for mid/low weights so we don't nag; only strong personas get a nudge.
+pub fn persona_emphasis(persona: f32) -> &'static str {
+    if persona >= 0.8 {
+        "\n\n【人设优先】严格保持上面的人设、语气和口头禅，即使资料或记忆与人设冲突，也优先照人设的方式表达。"
+    } else { "" }
+}
+
 #[allow(dead_code)]
 pub fn mentioned_member(text:&str, members:&[(String,String)])->Option<String>{ mentioned_members(text, members).into_iter().next() }
 
@@ -377,7 +407,7 @@ pub fn attachment_summary(attachments: &[crate::models::MessageAttachment]) -> S
 
 #[cfg(test)]
 mod tests { use super::*;
- #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),attachments:vec![],ts:None}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
+ #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),attachments:vec![],ts:None,meta:None}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
  #[test] fn memory_extract_and_dedupe(){let c=extract_memory_candidates("我喜欢红茶");assert_eq!(c[0].0,"preference");}
  #[test] fn local_embedding_retrieves_relevant_chunk(){let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:1}];let chunks=vec![KnowledgeChunk{id:"x".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶")}];assert_eq!(retrieve("红茶", "c", &chunks,&docs,3).len(),1);}
  #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
@@ -390,6 +420,14 @@ mod tests { use super::*;
  #[test] fn unknown_emoji_stay(){assert_eq!(expand_builtin_emojis("hello 🐸"),"hello 🐸");assert_eq!(expand_builtin_emojis("纯文字"),"纯文字");}
  #[test] fn heart_with_or_without_vs16(){assert_eq!(expand_builtin_emojis("我❤️你"),"我[表情:爱心]你");assert_eq!(expand_builtin_emojis("我❤你"),"我[表情:爱心]你");}
  #[test] fn group_transcript_expands_emoji(){let history=vec![GroupMessage{id:"1".into(),sender_type:"user".into(),sender_id:None,sender_name:"我".into(),content:"你好😊".into(),attachments:vec![],ts:None}];let t=group_transcript(&history,500);assert!(t.contains("[表情:笑脸]"));assert!(!t.contains("😊"));}
+ #[test] fn layer_weights_parse_and_fallback(){
+  let w=layer_weights(&serde_json::json!({"persona":0.9,"knowledge":0.0}));
+  assert_eq!(w.persona,0.9);assert_eq!(w.knowledge,0.0);
+  let d=layer_weights(&serde_json::json!({}));assert_eq!(d.persona,0.6);assert_eq!(d.knowledge,0.6);
+  let clamp=layer_weights(&serde_json::json!({"persona":5.0,"knowledge":-1.0}));assert_eq!(clamp.persona,1.0);assert_eq!(clamp.knowledge,0.0);
+ }
+ #[test] fn rag_limit_scales_with_weight(){assert_eq!(rag_limit_for_weight(0.0),0);assert_eq!(rag_limit_for_weight(0.6),4);assert_eq!(rag_limit_for_weight(1.0),6);}
+ #[test] fn persona_emphasis_only_when_strong(){assert!(persona_emphasis(0.9).contains("人设优先"));assert_eq!(persona_emphasis(0.6),"");assert_eq!(persona_emphasis(0.0),"");}
  #[test] fn natural_plan_puts_mention_first_and_keeps_others(){
   let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
   let ids=vec!["a".into(),"b".into(),"c".into()];

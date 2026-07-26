@@ -50,6 +50,10 @@ pub struct ChatMessage {
     pub attachments: Vec<MessageAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
+    /// Opaque UI-only metadata (e.g. v1.3.3 context source hits). The backend
+    /// never reads it; it is stored verbatim so it survives a save/load roundtrip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,4 +200,8 @@ pub struct ContextPreview {
     pub budget: usize,
     pub summary_used: bool,
     pub kept_messages: usize,
+    /// How many long-term memories were injected this turn (v1.3.3).
+    pub memory_hits: usize,
+    /// How many RAG chunks were retrieved this turn (v1.3.3).
+    pub knowledge_hits: usize,
 }

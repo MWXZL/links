@@ -67,7 +67,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .char-pick .avatar, .message-row .avatar, .avatar, .mention-item .avatar, .avatar-lg { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-4); flex: 0 0 auto; font-size: 18px; line-height: 1; border: 1px solid var(--border); box-shadow: var(--shadow-sm); }
 .char-item.active .avatar { border-color: rgba(91,124,250,.28); background: rgba(91,124,250,.12); }
 .char-pick .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
-.char-pick .c-name { font-weight: 600; font-size: 14px; line-height: 1.25; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.char-pick .c-name { font-weight: 600; font-size: 14px; line-height: 1.25; color: var(--text); display: flex; align-items: center; gap: 6px; min-width: 0; }
+.char-pick .c-name-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-dots { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+.status-dot.setup { background: var(--warn); }
+.status-dot.vision { background: var(--text-faint); }
+.status-dot.memory { background: var(--accent); }
 .char-pick .c-sub { font-size: 12px; line-height: 1.25; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .char-item.active .c-sub { color: var(--text-dim); }
 .char-pick .c-sub.need-setup { color: #d96b6b; }
@@ -126,6 +132,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .bubble-actions button { border: none; background: transparent; color: var(--text-dim); font: inherit; font-size: 11px; padding: 4px 7px; border-radius: 999px; cursor: pointer; }
 .bubble-actions button:hover { background: var(--bg-2); color: var(--text); }
 .bubble-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.ctx-sources { margin: 4px 0 0 4px; font-size: 11px; color: var(--text-faint); }
+.ctx-sources summary { cursor: pointer; list-style: none; opacity: .7; user-select: none; }
+.ctx-sources summary:hover { opacity: 1; color: var(--text-dim); }
+.ctx-sources summary::-webkit-details-marker { display: none; }
+.ctx-sources > div { margin-top: 3px; color: var(--text-dim); }
 .bubble-images img { max-width: 220px; max-height: 180px; border-radius: 12px; object-fit: cover; display: block; border: 1px solid var(--border); cursor: zoom-in; }
 .bubble-text { white-space: normal; user-select: text; }
 .bubble-text .md-p { margin: 0 0 .35em; }
@@ -214,6 +225,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .field textarea:focus {
   background: #fff; border-color: rgba(91,124,250,.35); box-shadow: 0 0 0 4px var(--accent-soft);
 }
+.model-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.model-chip { border: 1px solid var(--border); background: var(--bg-2); color: var(--text-dim); font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; cursor: pointer; }
+.model-chip:hover { color: var(--text); border-color: rgba(91,124,250,.35); }
+.model-chip.active { background: var(--accent-soft); color: var(--accent-strong); border-color: rgba(91,124,250,.4); }
 .key-error { color: var(--danger); font-size: 12.5px; min-height: 18px; margin: 6px 0; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .btn { border: none; border-radius: 12px; padding: 9px 14px; font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }

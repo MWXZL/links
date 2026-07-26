@@ -222,3 +222,74 @@ export function contextNote(preview?: { summary_used?: boolean } | null): string
   return preview.summary_used ? "较早内容已摘要" : "";
 }
 
+/** A small sidebar status marker for a character. */
+export interface CharacterStatusDot {
+  kind: "setup" | "vision" | "memory";
+  label: string;
+}
+
+/**
+ * Compute the low-key status dots shown next to a character in the sidebar.
+ * - `setup`: the bound provider is not usable yet (highest priority, warns).
+ * - `vision`: the model cannot see images.
+ * - `memory`: long-term memory is on.
+ * Order is deliberate: a setup problem crowds out the informational dots.
+ */
+export function characterStatusDots(state: {
+  configured: boolean;
+  vision: boolean;
+  memoryEnabled: boolean;
+}): CharacterStatusDot[] {
+  if (!state.configured) return [{ kind: "setup", label: "需要配置接口" }];
+  const dots: CharacterStatusDot[] = [];
+  if (!state.vision) dots.push({ kind: "vision", label: "看不了图" });
+  if (state.memoryEnabled) dots.push({ kind: "memory", label: "记忆开启" });
+  return dots;
+}
+
+/**
+ * One-line summary of which context sources fed a reply (v1.3.3).
+ * Returns "" when nothing was used, so the collapsible detail stays hidden
+ * by default and only appears when there's something worth showing.
+ */
+export function contextSourceSummary(hits?: { memory_hits?: number; knowledge_hits?: number } | null): string {
+  if (!hits) return "";
+  const parts: string[] = [];
+  if (hits.memory_hits && hits.memory_hits > 0) parts.push(`记忆 ${hits.memory_hits} 条`);
+  if (hits.knowledge_hits && hits.knowledge_hits > 0) parts.push(`资料 ${hits.knowledge_hits} 段`);
+  return parts.join(" · ");
+}
+
+/**
+ * Build a quote prefix from an existing message, to prepend in the composer
+ * when the user replies to a specific line (v1.3.4). One condensed line, so
+ * long or multi-line messages don't flood the input.
+ */
+export function buildQuotePrefix(who: string, text: string, max = 40): string {
+  const body = previewText(text || "【图片】", max);
+  return `> ${who}：${body}\n`;
+}
+
+/** Common model-id suggestions per provider, shown as one-tap chips (v1.3.1). */
+const COMMON_MODELS: Record<string, string[]> = {
+  deepseek: ["deepseek-chat", "deepseek-reasoner"],
+  openai: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o3-mini"],
+  gemini: ["gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"],
+  moonshot: ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
+  qwen: ["qwen-plus", "qwen-max", "qwen-vl-max"],
+  siliconflow: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"],
+};
+
+/**
+ * Suggested model ids for a provider, as chips in the character editor.
+ * Falls back to the provider's own default model when we have no preset,
+ * so custom providers still surface their configured model as one chip.
+ */
+export function commonModelsFor(providerId: string, defaultModel?: string): string[] {
+  const preset = COMMON_MODELS[providerId] ?? [];
+  const chips = [...preset];
+  const dm = (defaultModel || "").trim();
+  if (dm && !chips.includes(dm)) chips.unshift(dm);
+  return chips;
+}
+

@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -140,5 +140,28 @@ describe("session preview helpers", () => {
     expect(contextNote({ summary_used: false })).toBe("");
     expect(contextNote(null)).toBe("");
     expect(contextNote()).toBe("");
+  });
+  it("status dots: setup problem crowds out the rest", () =>
+    expect(characterStatusDots({ configured: false, vision: true, memoryEnabled: true }).map((d) => d.kind)).toEqual(["setup"]));
+  it("status dots: vision + memory when configured", () =>
+    expect(characterStatusDots({ configured: true, vision: false, memoryEnabled: true }).map((d) => d.kind)).toEqual(["vision", "memory"]));
+  it("status dots: none when configured, vision-capable, memory off", () =>
+    expect(characterStatusDots({ configured: true, vision: true, memoryEnabled: false })).toEqual([]));
+  it("context sources summary lists only non-zero hits", () => {
+    expect(contextSourceSummary({ memory_hits: 2, knowledge_hits: 3 })).toBe("记忆 2 条 · 资料 3 段");
+    expect(contextSourceSummary({ memory_hits: 0, knowledge_hits: 1 })).toBe("资料 1 段");
+    expect(contextSourceSummary({ memory_hits: 0, knowledge_hits: 0 })).toBe("");
+    expect(contextSourceSummary(null)).toBe("");
+  });
+  it("quote prefix condenses one line", () => {
+    expect(buildQuotePrefix("我", "你好世界")).toBe("> 我：你好世界\n");
+    expect(buildQuotePrefix("Brian", "").startsWith("> Brian：【图片】")).toBe(true);
+    expect(buildQuotePrefix("我", "x".repeat(60), 10).endsWith("…\n")).toBe(true);
+  });
+  it("common model chips: preset for known providers, default fallback for custom", () => {
+    expect(commonModelsFor("deepseek")).toContain("deepseek-chat");
+    expect(commonModelsFor("custom", "my-model")).toEqual(["my-model"]);
+    expect(commonModelsFor("openai", "gpt-4o-mini")[0]).toBe("gpt-4o-mini");
+    expect(commonModelsFor("unknown")).toEqual([]);
   });
 });

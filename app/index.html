@@ -108,9 +108,14 @@
           <div class="field"><label>人设 <span class="field-hint">决定角色是谁、怎么说话</span></label><textarea id="cf-system" rows="6" placeholder="你是……，说话风格是……"></textarea></div>
           <div class="field field-row">
             <div class="field-grow"><label>AI 接口</label><select id="cf-provider"></select></div>
-            <div class="field-grow"><label>模型 <span class="field-hint">可随时修改</span></label><input id="cf-model" autocomplete="off" spellcheck="false" placeholder="填写模型 ID" /></div>
+            <div class="field-grow"><label>模型 <span class="field-hint">可随时修改</span></label><input id="cf-model" autocomplete="off" spellcheck="false" placeholder="填写模型 ID" /><div id="cf-model-chips" class="model-chips"></div></div>
             <div class="field-narrow"><label>温度 <span id="cf-temp-val" class="field-hint">1.0</span></label><input id="cf-temp" type="range" min="0" max="2" step="0.1" value="1" /></div>
-          </div>          <div class="field field-row compact-settings">
+          </div>
+          <div class="field field-row compact-settings">
+            <div class="field-grow"><label>人设权重 <span id="cf-persona-val" class="field-hint">0.6</span> <span class="field-hint">越高越贴人设口吻</span></label><input id="cf-persona-weight" type="range" min="0" max="1" step="0.1" value="0.6" /></div>
+            <div class="field-grow"><label>资料权重 <span id="cf-knowledge-val" class="field-hint">0.6</span> <span class="field-hint">越高检索越多资料</span></label><input id="cf-knowledge-weight" type="range" min="0" max="1" step="0.1" value="0.6" /></div>
+          </div>
+          <div class="field field-row compact-settings">
             <label class="check-row"><input id="cf-memory-enabled" type="checkbox" checked /> 启用长期记忆</label>
             <div class="field-grow"><label>记忆强度 <span id="cf-memory-val" class="field-hint">0.7</span></label><input id="cf-memory-strength" type="range" min="0" max="1" step="0.1" value="0.7" /></div>
             <div class="field-grow"><label>上下文预算（token）</label><input id="cf-context-budget" type="number" min="1000" max="128000" step="500" value="6000" /></div>
