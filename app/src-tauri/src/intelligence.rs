@@ -265,6 +265,7 @@ pub fn plan_natural_speaker_ids(
     mode: &str,
     next_speaker_id: Option<&str>,
     seed: usize,
+    quieter: bool,
 ) -> Vec<String> {
     let waves = waves.clamp(1, 3);
     if member_ids.is_empty() {
@@ -293,7 +294,10 @@ pub fn plan_natural_speaker_ids(
         rest.rotate_left(seed % n);
     }
     let mut wave_order = priority;
-    wave_order.extend(rest);
+    // Quieter mode: when someone was @mentioned/picked, only they reply — others don't interject.
+    if !(quieter && !wave_order.is_empty()) {
+        wave_order.extend(rest);
+    }
     if wave_order.is_empty() {
         return member_ids.to_vec();
     }
@@ -431,17 +435,41 @@ mod tests { use super::*;
  #[test] fn natural_plan_puts_mention_first_and_keeps_others(){
   let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
   let ids=vec!["a".into(),"b".into(),"c".into()];
-  let plan=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0);
+  let plan=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,false);
   assert_eq!(plan[0],"b");
   assert!(plan.contains(&"a".into()) && plan.contains(&"c".into()));
   assert_eq!(plan.len(),3);
 }
+#[test] fn quieter_mode_only_mentioned_reply(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
+  let ids=vec!["a".into(),"b".into(),"c".into()];
+  // Quieter + a mention: only the mentioned member replies, no interjections.
+  let quiet=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,true);
+  assert_eq!(quiet,vec!["b".to_string()]);
+  // Quieter but nobody mentioned: falls back to everyone (unchanged behavior).
+  let none=plan_natural_speaker_ids(&ids,&members,"大家好",1,"sequential",None,0,true);
+  assert_eq!(none.len(),3);
+}
 #[test] fn natural_plan_multi_mention_order(){
   let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
   let ids=vec!["a".into(),"b".into()];
-  let plan=plan_natural_speaker_ids(&ids,&members,"先问 @Alice 再问 @Bob",1,"sequential",None,0);
+  let plan=plan_natural_speaker_ids(&ids,&members,"先问 @Alice 再问 @Bob",1,"sequential",None,0,false);
   assert_eq!(plan[0],"a");
   assert_eq!(plan[1],"b");
+}
+ #[test] fn quieter_mode_only_mentioned_reply(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
+  let ids=vec!["a".into(),"b".into(),"c".into()];
+  // Quieter + a mention: only the mentioned member replies, no interjections.
+  let quiet=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,true);
+  assert_eq!(quiet,vec!["b".to_string()]);
+  // Quieter but nobody mentioned: falls back to everyone (behavior unchanged).
+  let none=plan_natural_speaker_ids(&ids,&members,"大家好",1,"sequential",None,0,true);
+  assert_eq!(none.len(),3);
+  // Not quieter + a mention: others still interject (mentioned leads).
+  let loud=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,false);
+  assert_eq!(loud[0],"b");
+  assert_eq!(loud.len(),3);
 }#[test] fn vision_whitelist_and_deepseek_default(){assert!(!supports_vision("deepseek-chat"));assert!(!supports_vision("deepseek-reasoner"));assert!(supports_vision("gpt-4o-mini"));assert!(supports_vision("gemini-2.0-flash"));assert!(supports_vision("qwen-vl-max"));assert!(!supports_vision("qwen-plus"));}
  #[test] fn no_vision_hint_mentions_files(){let atts=vec![crate::models::MessageAttachment{id:"1".into(),name:"a.png".into(),mime:"image/png".into(),path:"x".into(),size:Some(1)}];let h=no_vision_image_hint(&atts,true);assert!(h.contains("a.png"));assert!(h.contains("没有视觉能力"));}
 }

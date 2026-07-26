@@ -3,7 +3,7 @@ export interface AiProvider { id:string; name:string; api_url:string; default_mo
 export interface MessageAttachment { id:string; name:string; mime:string; path:string; size?:number }
 export interface ReplyMeta { memory_hits?:number; knowledge_hits?:number }
 export interface ChatMessage { role:"user"|"assistant"; content:string; attachments?:MessageAttachment[]; ts?:number; meta?:ReplyMeta; error?:boolean }
-export interface GroupChat { id:string; name:string; avatar:string; member_ids:string[]; auto_rounds:number; speaking_mode:"sequential"|"random"|"user_selected"|"role_selected"|"moderator"; next_speaker_id?:string|null; shared_memory_enabled:boolean }
+export interface GroupChat { id:string; name:string; avatar:string; member_ids:string[]; auto_rounds:number; speaking_mode:"sequential"|"random"|"user_selected"|"role_selected"|"moderator"; next_speaker_id?:string|null; shared_memory_enabled:boolean; quieter?:boolean }
 export interface GroupMessage { id:string; sender_type:"user"|"character"; sender_id?:string; sender_name:string; content:string; attachments?:MessageAttachment[]; ts?:number }
 export interface Memory { id:string; scope:string; character_id?:string|null; group_id?:string|null; kind:string; content:string; confidence:number; importance:number; created_at:number; updated_at:number }
 export interface KnowledgeDocument { id:string; character_id:string; name:string; source_type:string; created_at:number; chunk_count:number }

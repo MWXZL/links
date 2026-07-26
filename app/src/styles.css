@@ -31,6 +31,7 @@
   --radius-pill: 999px;
   --sidebar-w: 300px;
   --chat-max: 720px;
+  --bubble-font: 15px;
   font-family: var(--font);
   font-size: 15px;
   line-height: 1.5;

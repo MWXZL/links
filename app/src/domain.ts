@@ -69,6 +69,19 @@ export function containsBuiltinEmoji(text: string): boolean {
   return expandBuiltinEmojis(text) !== text;
 }
 
+const NAME_EMOJI = new Map(BUILTIN_EMOJIS.map((item) => [item.name, item.emoji]));
+
+/**
+ * Reverse of expandBuiltinEmojis: turn `[表情:名称]` tags back into emoji for
+ * display (v1.4.2). A model reply that echoes the label form gets shown as the
+ * real emoji; unknown names are left untouched. Emoji are literal unicode with
+ * no HTML meaning, so this is safe to run on already-escaped bubble HTML.
+ */
+export function renderEmojiTags(text: string): string {
+  if (!text) return text;
+  return text.replace(/\[表情:([^\]]{1,12})\]/g, (whole, name: string) => NAME_EMOJI.get(name) ?? whole);
+}
+
 export function groupModeName(v: GroupChat["speaking_mode"]): string {
   return ({ sequential: "大家轮着说", random: "谁先开口", user_selected: "先听指定角色", role_selected: "先回 @ 的人", moderator: "有人带节奏" })[v];
 }
@@ -162,6 +175,16 @@ export function parseLastSession(raw: string | null): LastSession | null {
     /* ignore */
   }
   return null;
+}
+
+/** Persisted UI font size. Three fixed steps keep the layout safe at extremes (v1.4.3). */
+export const FONT_SCALE_KEY = "ct-font-scale-v1";
+export type FontScale = "small" | "medium" | "large";
+const FONT_SCALES: FontScale[] = ["small", "medium", "large"];
+
+/** Normalize any stored/incoming value to a known font-scale step, defaulting to medium. */
+export function clampFontScale(v: string | null | undefined): FontScale {
+  return FONT_SCALES.includes(v as FontScale) ? (v as FontScale) : "medium";
 }
 
 /** Detect incomplete @mention at cursor for autocomplete. */

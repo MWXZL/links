@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -178,5 +178,18 @@ describe("session preview helpers", () => {
     expect(r.snippet.startsWith("…")).toBe(true);
     expect(r.snippet.endsWith("…")).toBe(true);
     expect(r.snippet).toContain("命中");
+  });
+  it("emoji tags render back to emoji, unknown names untouched", () => {
+    expect(renderEmojiTags("今天[表情:笑脸]")).toBe("今天😊");
+    expect(renderEmojiTags("[表情:点赞]很好[表情:爱心]")).toBe("👍很好❤️");
+    expect(renderEmojiTags("[表情:不存在的]")).toBe("[表情:不存在的]");
+    expect(renderEmojiTags("纯文字")).toBe("纯文字");
+  });
+  it("font scale clamps to known steps, defaults to medium", () => {
+    expect(clampFontScale("small")).toBe("small");
+    expect(clampFontScale("large")).toBe("large");
+    expect(clampFontScale("huge")).toBe("medium");
+    expect(clampFontScale(null)).toBe("medium");
+    expect(clampFontScale(undefined)).toBe("medium");
   });
 });

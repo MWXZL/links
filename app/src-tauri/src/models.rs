@@ -105,6 +105,10 @@ pub struct GroupChat {
     pub next_speaker_id: Option<String>,
     #[serde(default = "default_true")]
     pub shared_memory_enabled: bool,
+    /// v1.4.4: when a message @-mentions someone, only the mentioned members
+    /// reply — non-mentioned members stay quiet. Off by default (old behavior).
+    #[serde(default)]
+    pub quieter: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

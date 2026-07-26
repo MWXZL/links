@@ -270,7 +270,7 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  if members.len()<2{return Err("群聊至少需要两个有效角色".into());}
  let last=history.iter().rev().find(|m|m.sender_type=="user").map(|m|m.content.as_str()).or_else(||history.last().map(|m|m.content.as_str())).unwrap_or("");
  let seed=now() as usize + history.len();
- Ok(plan_natural_speaker_ids(&g.member_ids,&members,last,rounds.clamp(1,3) as usize,&g.speaking_mode,g.next_speaker_id.as_deref(),seed))
+ Ok(plan_natural_speaker_ids(&g.member_ids,&members,last,rounds.clamp(1,3) as usize,&g.speaking_mode,g.next_speaker_id.as_deref(),seed,g.quieter))
 }
 #[tauri::command] fn cancel_request(state:State<'_,AppState>,request_id:String)->bool{state.cancel(&request_id)}
 #[tauri::command] fn data_location(app:AppHandle)->Result<DataLocation,String>{let(dir,portable)=storage::data_location(&app)?;Ok(DataLocation{dir,portable})}
