@@ -77,6 +77,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .char-pick .c-sub { font-size: 12px; line-height: 1.25; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .char-item.active .c-sub { color: var(--text-dim); }
 .char-pick .c-sub.need-setup { color: #d96b6b; }
+.char-pick .c-sub.search-hit { color: var(--accent-strong); }
 .char-acts { margin-right: 6px; }
 .char-edit { width: 28px; height: 28px; border: none; border-radius: 8px; background: transparent; color: var(--text-faint); cursor: pointer; opacity: 0; display: grid; place-items: center; }
 .char-item:hover .char-edit, .char-item.active .char-edit { opacity: 1; }
