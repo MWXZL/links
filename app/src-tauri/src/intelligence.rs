@@ -213,12 +213,39 @@ pub fn retrieve(query:&str, character_id:&str, chunks:&[KnowledgeChunk], docs:&[
 pub struct LayerWeights { pub persona: f32, pub knowledge: f32 }
 impl Default for LayerWeights { fn default() -> Self { LayerWeights { persona: 0.6, knowledge: 0.6 } } }
 
+/// Map a string tier ("high"/"medium"/"low"/"off") to a 0..1 weight.
+/// Legacy seed data and some UIs express weights as tiers instead of numbers;
+/// returns None for anything unrecognized so the caller can fall back.
+fn tier_to_weight(s: &str) -> Option<f32> {
+    match s.trim().to_lowercase().as_str() {
+        "off" | "none" => Some(0.0),
+        "low" => Some(0.3),
+        "medium" | "mid" => Some(0.6),
+        "high" => Some(0.9),
+        "max" | "full" => Some(1.0),
+        _ => None,
+    }
+}
+
 /// Parse a character's `weights` JSON into typed, clamped layer weights.
-/// Unknown / missing keys keep the default so nothing regresses for old data.
+/// Accepts either numeric values (0..1) or string tiers, and treats the
+/// legacy `rag` key as an alias for `knowledge`. Unknown / missing keys keep
+/// the default so nothing regresses for old data.
 pub fn layer_weights(weights: &serde_json::Value) -> LayerWeights {
     let d = LayerWeights::default();
-    let get = |k: &str, fb: f32| weights.get(k).and_then(|v| v.as_f64()).map(|x| (x as f32).clamp(0.0, 1.0)).unwrap_or(fb);
-    LayerWeights { persona: get("persona", d.persona), knowledge: get("knowledge", d.knowledge) }
+    let get = |keys: &[&str], fb: f32| {
+        for k in keys {
+            match weights.get(*k) {
+                Some(v) if v.as_f64().is_some() => return (v.as_f64().unwrap() as f32).clamp(0.0, 1.0),
+                Some(v) if v.as_str().is_some() => {
+                    if let Some(w) = tier_to_weight(v.as_str().unwrap()) { return w; }
+                }
+                _ => {}
+            }
+        }
+        fb
+    };
+    LayerWeights { persona: get(&["persona"], d.persona), knowledge: get(&["knowledge", "rag"], d.knowledge) }
 }
 
 /// How many RAG chunks to retrieve given the knowledge-layer weight.
@@ -429,6 +456,21 @@ mod tests { use super::*;
   assert_eq!(w.persona,0.9);assert_eq!(w.knowledge,0.0);
   let d=layer_weights(&serde_json::json!({}));assert_eq!(d.persona,0.6);assert_eq!(d.knowledge,0.6);
   let clamp=layer_weights(&serde_json::json!({"persona":5.0,"knowledge":-1.0}));assert_eq!(clamp.persona,1.0);assert_eq!(clamp.knowledge,0.0);
+ }
+ #[test] fn layer_weights_accepts_string_tiers_and_rag_alias(){
+  // Seed data ships tiers as strings and uses the legacy `rag` key. Both must resolve,
+  // otherwise persona_emphasis (>=0.8) and RAG count silently run at the 0.6 default.
+  let seed=layer_weights(&serde_json::json!({"persona":"high","rag":"low","memory":"off"}));
+  assert_eq!(seed.persona,0.9);assert_eq!(seed.knowledge,0.3);
+  assert!(persona_emphasis(seed.persona).contains("人设优先"));
+  let off=layer_weights(&serde_json::json!({"persona":"medium","rag":"off"}));
+  assert_eq!(off.persona,0.6);assert_eq!(off.knowledge,0.0);assert_eq!(rag_limit_for_weight(off.knowledge),0);
+  // Numeric `knowledge` wins over any legacy `rag` when both present.
+  let both=layer_weights(&serde_json::json!({"knowledge":1.0,"rag":"off"}));
+  assert_eq!(both.knowledge,1.0);
+  // Unrecognized string falls back to default, not zero.
+  let junk=layer_weights(&serde_json::json!({"persona":"bogus"}));
+  assert_eq!(junk.persona,0.6);
  }
  #[test] fn rag_limit_scales_with_weight(){assert_eq!(rag_limit_for_weight(0.0),0);assert_eq!(rag_limit_for_weight(0.6),4);assert_eq!(rag_limit_for_weight(1.0),6);}
  #[test] fn persona_emphasis_only_when_strong(){assert!(persona_emphasis(0.9).contains("人设优先"));assert_eq!(persona_emphasis(0.6),"");assert_eq!(persona_emphasis(0.0),"");}

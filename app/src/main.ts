@@ -80,7 +80,7 @@ function renderSidebar(){
     return `<div class="char-item${active}">`+
       `<button type="button" class="char-pick" data-char="${esc(c.id)}">`+
       `<span class="avatar">${esc(c.avatar||"🎭")}</span>`+
-      `<span class="meta"><span class="c-name"><span class="c-name-text">${esc(c.name)}</span>${dots?`<span class="status-dots">${dots}</span>`:""}</span><span class="${subCls.trim()}">${esc(sub)}</span></span>`+
+      `<span class="meta"><span class="c-name"><span class="c-name-text">${esc(c.name)}</span>${dots?`<span class="status-dots">${dots}</span>`:""}</span><span class="${subCls.trim()}">${esc(sub)}</span>${c.model?`<span class="c-actor">由 ${esc(c.model)} 出演</span>`:""}</span></span>`+
       `</button>`+
       `<span class="char-acts"><button type="button" class="char-edit" data-edit-char="${esc(c.id)}" title="编辑角色">⋯</button></span>`+
       `</div>`;

@@ -7,9 +7,8 @@
   "model": "deepseek-chat",
   "temperature": 0.9,
   "weights": {
-    "persona": "high",
-    "rag": "low",
-    "memory": "off"
+    "persona": 0.9,
+    "knowledge": 0.3
   },
   "memory_enabled": false,
   "memory_strength": 0.3,

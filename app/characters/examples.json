@@ -7,7 +7,10 @@
     "provider_id": "deepseek",
     "model": "deepseek-chat",
     "temperature": 0.9,
-    "weights": { "persona": "high", "rag": "low", "memory": "off" },
+    "weights": {
+      "persona": 0.9,
+      "knowledge": 0.3
+    },
     "memory_enabled": false,
     "memory_strength": 0.3,
     "context_budget": 6000,
@@ -21,7 +24,10 @@
     "provider_id": "deepseek",
     "model": "deepseek-chat",
     "temperature": 0.75,
-    "weights": { "persona": "high", "rag": "low", "memory": "medium" },
+    "weights": {
+      "persona": 0.9,
+      "knowledge": 0.3
+    },
     "memory_enabled": true,
     "memory_strength": 0.6,
     "context_budget": 6000,
@@ -35,7 +41,10 @@
     "provider_id": "deepseek",
     "model": "deepseek-chat",
     "temperature": 0.9,
-    "weights": { "persona": "high", "rag": "off", "memory": "low" },
+    "weights": {
+      "persona": 0.9,
+      "knowledge": 0
+    },
     "memory_enabled": false,
     "memory_strength": 0.3,
     "context_budget": 6000,
@@ -49,7 +58,10 @@
     "provider_id": "deepseek",
     "model": "deepseek-chat",
     "temperature": 0.7,
-    "weights": { "persona": "high", "rag": "low", "memory": "medium" },
+    "weights": {
+      "persona": 0.9,
+      "knowledge": 0.3
+    },
     "memory_enabled": true,
     "memory_strength": 0.55,
     "context_budget": 6000,
@@ -63,7 +75,10 @@
     "provider_id": "deepseek",
     "model": "deepseek-chat",
     "temperature": 0.75,
-    "weights": { "persona": "high", "rag": "medium", "memory": "high" },
+    "weights": {
+      "persona": 0.9,
+      "knowledge": 0.6
+    },
     "memory_enabled": true,
     "memory_strength": 0.8,
     "context_budget": 6000,
