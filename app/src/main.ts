@@ -69,7 +69,7 @@ async function hydrateBubbleImages(){const imgs=[...messages.querySelectorAll<HT
 function empty(title="今晚想和谁聊？",subtitle="在左侧点一个角色或群，舞台就亮了",avatar="🎭"){messages.innerHTML=`<div class="empty-state"><div class="empty-avatar">${esc(avatar)}</div><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div>`;}
 function renderSidebar(){
   const q=filter.trim().toLowerCase();
-  const chars=characters.filter(c=>{if(!q)return true;if(c.name.toLowerCase().includes(q))return true;return !!searchConversation(directFullText.get(c.id)||"",q);});
+  const chars=characters.filter(c=>{if(!q)return true;if(c.name.toLowerCase().includes(q))return true;return !!searchConversation(directFullText.get(c.id)||"",q);}).sort((x,y)=>(directPreviews.get(y.id)?.ts??0)-(directPreviews.get(x.id)?.ts??0));
   charList.innerHTML=chars.length?chars.map(c=>{
     const active=mode==="direct"&&character?.id===c.id?" active":"";
     const prev=directPreviews.get(c.id);
@@ -87,7 +87,7 @@ function renderSidebar(){
       `<span class="char-acts"><button type="button" class="char-edit" data-edit-char="${esc(c.id)}" title="编辑角色">⋯</button></span>`+
       `</div>`;
   }).join(""):`<div class="char-list-empty">${q?"没有匹配的角色":"还没有角色，点 ＋ 新建"}</div>`;
-  const gs=groups.filter(g=>{if(!q)return true;if(g.name.toLowerCase().includes(q))return true;return !!searchConversation(groupFullText.get(g.id)||"",q);});
+  const gs=groups.filter(g=>{if(!q)return true;if(g.name.toLowerCase().includes(q))return true;return !!searchConversation(groupFullText.get(g.id)||"",q);}).sort((x,y)=>(groupPreviews.get(y.id)?.ts??0)-(groupPreviews.get(x.id)?.ts??0));
   groupList.innerHTML=gs.length?gs.map(g=>{
     const active=mode==="group"&&group?.id===g.id?" active":"";
     const prev=groupPreviews.get(g.id);
