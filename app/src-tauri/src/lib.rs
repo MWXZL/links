@@ -219,6 +219,53 @@ fn load_attachment_data_url(app:AppHandle,relative_path:String)->Result<String,S
  Ok(image_data_url(&mime,&bytes))
 }
 
+#[derive(serde::Deserialize)]
+struct LooseAtt { #[serde(default)] attachments: Vec<MessageAttachment> }
+
+/// 汇总所有仍被引用的附件文件名（单聊 / 群聊 / 会话分支）。
+fn collect_referenced_attachments(app:&AppHandle)->Result<HashSet<String>,String>{
+ let mut refs=HashSet::new();
+ let conv:HashMap<String,Vec<ChatMessage>>=read_json(&path(app,"conversations.json")?);
+ for (_,msgs) in &conv { for m in msgs { for a in &m.attachments { if !a.path.is_empty(){refs.insert(a.path.clone());} } } }
+ let gconv:HashMap<String,Vec<GroupMessage>>=read_json(&path(app,"group_conversations.json")?);
+ for (_,msgs) in &gconv { for m in msgs { for a in &m.attachments { if !a.path.is_empty(){refs.insert(a.path.clone());} } } }
+ let branches:HashMap<String,Vec<Branch>>=read_json(&path(app,"branches.json")?);
+ for (_,list) in &branches { for b in list {
+  if let serde_json::Value::Array(arr)=&b.history {
+   for v in arr {
+    if let Ok(msg)=serde_json::from_value::<LooseAtt>(v.clone()) {
+     for a in msg.attachments { if !a.path.is_empty(){refs.insert(a.path.clone());} }
+    }
+   }
+  }
+ }}
+ Ok(refs)
+}
+
+/// 删除目录中未被引用的附件文件，返回 (删除数, 释放字节, 删除文件名)。
+fn delete_orphan_attachments(dir:&std::path::Path, refs:&HashSet<String>)->Result<(usize,u64,Vec<String>),String>{
+ if !dir.exists(){ return Ok((0,0,Vec::new())); }
+ let mut deleted=0usize; let mut freed:u64=0; let mut names=Vec::new();
+ for entry in fs::read_dir(dir).map_err(|e|format!("读取附件目录失败: {e}"))? {
+  let entry=entry.map_err(|e|e.to_string())?;
+  if !entry.file_type().map_err(|e|e.to_string())?.is_file(){continue;}
+  let name=entry.file_name().to_string_lossy().into_owned();
+  if refs.contains(&name){continue;}
+  if let Ok(meta)=entry.metadata(){ freed+=meta.len(); }
+  fs::remove_file(entry.path()).map_err(|e|format!("删除附件失败: {e}"))?;
+  deleted+=1; names.push(name);
+ }
+ Ok((deleted,freed,names))
+}
+
+#[tauri::command]
+fn cleanup_attachments(app:AppHandle)->Result<serde_json::Value,String>{
+ let dir=config_dir(&app)?.join("attachments");
+ let refs=collect_referenced_attachments(&app)?;
+ let (deleted,freed,names)=delete_orphan_attachments(&dir,&refs)?;
+ Ok(serde_json::json!({"deleted":deleted,"freed_bytes":freed,"deleted_files":names}))
+}
+
 #[tauri::command]
 fn model_supports_vision(model:String)->bool{ supports_vision(&model) }
 
@@ -321,6 +368,15 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 #[tauri::command] fn restore_backup(app:AppHandle,backup_name:String)->Result<(),String>{storage::restore_backup(&app,&backup_name)}
 
 #[cfg_attr(mobile,tauri::mobile_entry_point)]
-pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,list_knowledge_documents,import_knowledge_document,delete_knowledge_document,debug_retrieval,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations]).run(tauri::generate_context!()).expect("error while running tauri application");}
+pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,list_knowledge_documents,import_knowledge_document,delete_knowledge_document,debug_retrieval,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations,cleanup_attachments]).run(tauri::generate_context!()).expect("error while running tauri application");}
 
-#[cfg(test)]mod tests{use super::*;#[test]fn relation_graph_group_and_memory(){let chars=vec![Character{id:"a".into(),name:"Alice".into(),avatar:"A".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"b".into(),name:"Bob".into(),avatar:"B".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"c".into(),name:"Cara".into(),avatar:"C".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000}];let groups=vec![GroupChat{id:"g".into(),name:"群".into(),avatar:"".into(),member_ids:vec!["a".into(),"b".into(),"c".into()],auto_rounds:1,speaking_mode:"sequential".into(),next_speaker_id:None,shared_memory_enabled:false,quieter:false}];let mems=vec![Memory{id:"m1".into(),scope:"character_private".into(),character_id:Some("a".into()),group_id:None,kind:"relationship".into(),content:"Alice 和 Bob 是老朋友".into(),confidence:0.8,importance:0.6,created_at:1,updated_at:1}];let g=build_relation_graph(&chars,&groups,&mems);assert_eq!(g.nodes.len(),3);assert_eq!(g.edges.len(),3,"a-b,a-c,b-c");assert!(g.edges.iter().any(|e|e.kind=="memory"),"a-b memory edge upgraded");}#[test]fn legacy_character_defaults(){let v=serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});let c:Character=serde_json::from_value(v).unwrap();assert_eq!(c.provider_id,"deepseek");assert!(c.memory_enabled);}#[test]fn presets(){let ids:HashSet<_>=default_providers().into_iter().map(|p|p.id).collect();for id in ["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom"]{assert!(ids.contains(id));}}}
+#[cfg(test)]mod tests{use super::*;#[test]fn relation_graph_group_and_memory(){let chars=vec![Character{id:"a".into(),name:"Alice".into(),avatar:"A".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"b".into(),name:"Bob".into(),avatar:"B".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"c".into(),name:"Cara".into(),avatar:"C".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000}];let groups=vec![GroupChat{id:"g".into(),name:"群".into(),avatar:"".into(),member_ids:vec!["a".into(),"b".into(),"c".into()],auto_rounds:1,speaking_mode:"sequential".into(),next_speaker_id:None,shared_memory_enabled:false,quieter:false}];let mems=vec![Memory{id:"m1".into(),scope:"character_private".into(),character_id:Some("a".into()),group_id:None,kind:"relationship".into(),content:"Alice 和 Bob 是老朋友".into(),confidence:0.8,importance:0.6,created_at:1,updated_at:1}];let g=build_relation_graph(&chars,&groups,&mems);assert_eq!(g.nodes.len(),3);assert_eq!(g.edges.len(),3,"a-b,a-c,b-c");assert!(g.edges.iter().any(|e|e.kind=="memory"),"a-b memory edge upgraded");}#[test]fn attachment_gc_deletes_only_unreferenced(){
+ let dir=std::env::temp_dir().join(format!("ct_gc_{}",std::process::id()));
+ let _=fs::remove_dir_all(&dir); fs::create_dir_all(&dir).unwrap();
+ fs::write(dir.join("keep.png"),"keep").unwrap(); fs::write(dir.join("orphan.jpg"),"orphan").unwrap();
+ let refs:HashSet<String>=["keep.png".into()].into_iter().collect();
+ let (deleted,freed,names)=delete_orphan_attachments(&dir,&refs).unwrap();
+ assert_eq!(deleted,1); assert_eq!(names,vec!["orphan.jpg".to_string()]); assert!(freed>0);
+ assert!(dir.join("keep.png").exists()); assert!(!dir.join("orphan.jpg").exists());
+ let _=fs::remove_dir_all(&dir);
+}#[test]fn legacy_character_defaults(){let v=serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});let c:Character=serde_json::from_value(v).unwrap();assert_eq!(c.provider_id,"deepseek");assert!(c.memory_enabled);}#[test]fn presets(){let ids:HashSet<_>=default_providers().into_iter().map(|p|p.id).collect();for id in ["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom"]{assert!(ids.contains(id));}}}
