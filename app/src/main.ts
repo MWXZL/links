@@ -5,7 +5,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { BUILTIN_EMOJIS, characterStatusDots, clampFontScale, commonModelsFor, contextNote, contextSourceSummary, filterMembersByQuery, FONT_SCALE_KEY, type FontScale, formatSessionTime, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, previewText, renderEmojiTags, renderMarkdownLite, searchConversation, shouldShowTimeSep, sourceType, supportsVision, targetDimensions, toggleReaction, replySnapshot, CHAT_LANGUAGE_KEY, clampLanguage, greetingFor, type ChatLanguage, languageLabel } from "./domain";
 import { $, esc, id, time, now, insertAtCursor, resizeTextarea } from "./ui/dom";
 
-let providers:AiProvider[]=[];let characters:Character[]=[];let groups:GroupChat[]=[];let mode:ChatMode=null;let character:Character|null=null;let group:GroupChat|null=null;let direct:ChatMessage[]=[];let groupHistory:GroupMessage[]=[];let busy=false;let activeRequestId:string|null=null;let abortGroup=false;let editingCharacterId:string|null=null;let editingGroupId:string|null=null;let confirmResolve:((v:boolean)=>void)|null=null;let filter="";let editingMemberOrder:string[]=[];let pendingAttachments:MessageAttachment[]=[];const attachmentUrlCache=new Map<string,string>();let typingName:string|null=null;let streamPatchTimer:number|null=null;let stickToBottom=true;let providerReady=true;let mentionActive=false;let mentionIndex=0;let mentionCandidates:{id:string;name:string;avatar:string}[]=[];let mentionStart=-1;const directPreviews=new Map<string,{text:string;ts?:number}>();const groupPreviews=new Map<string,{text:string;ts?:number}>();const directContextNotes=new Map<string,string>();const directFullText=new Map<string,string>();const groupFullText=new Map<string,string>();let pendingReply:{author:string;preview:string}|null=null;let multiSelect=false;const selected=new Set<number>();const unread=new Map<string,number>();let editingIndex:number|null=null;let editingKind:"direct"|"group"|null=null;let reactTarget:{kind:"direct"|"group";index:number}|null=null;let chatLanguage:ChatLanguage="zh";
+let providers:AiProvider[]=[];let characters:Character[]=[];let groups:GroupChat[]=[];let mode:ChatMode=null;let character:Character|null=null;let group:GroupChat|null=null;let direct:ChatMessage[]=[];let groupHistory:GroupMessage[]=[];let busy=false;let activeRequestId:string|null=null;let abortGroup=false;let editingCharacterId:string|null=null;let editingGroupId:string|null=null;let confirmResolve:((v:boolean)=>void)|null=null;let filter="";let editingMemberOrder:string[]=[];let pendingAttachments:MessageAttachment[]=[];const attachmentUrlCache=new Map<string,string>();let typingName:string|null=null;let streamPatchTimer:number|null=null;let stickToBottom=true;let providerReady=true;let mentionActive=false;let mentionIndex=0;let mentionCandidates:{id:string;name:string;avatar:string}[]=[];let mentionStart=-1;const directPreviews=new Map<string,{text:string;ts?:number}>();const groupPreviews=new Map<string,{text:string;ts?:number}>();const directContextNotes=new Map<string,string>();const directFullText=new Map<string,string>();const groupFullText=new Map<string,string>();let pendingReply:{author:string;preview:string}|null=null;let multiSelect=false;const selected=new Set<number>();const unread=new Map<string,number>();let editingIndex:number|null=null;let editingKind:"direct"|"group"|null=null;let reactTarget:{kind:"direct"|"group";index:number}|null=null;let chatLanguage:ChatLanguage="zh";let renderedDirectEnd=0;let renderedGroupEnd=0;
 
 const charList=$("#char-list"),groupList=$("#group-list"),messages=$("#messages"),input=$<HTMLTextAreaElement>("#input"),sendBtn=$<HTMLButtonElement>("#send"),headerAvatar=$("#header-avatar"),headerName=$("#header-name"),headerStatus=$("#header-status"),continueBtn=$("#continue-group"),knowledgeBtn=$<HTMLButtonElement>("#knowledge-btn"),composerHint=$("#composer-hint"),emojiBtn=$<HTMLButtonElement>("#emoji-btn"),emojiPanel=$("#emoji-panel"),imageBtn=$<HTMLButtonElement>("#image-btn"),imageInput=$<HTMLInputElement>("#image-input"),pendingBox=$("#pending-attachments"),toastRoot=$("#toast-root"),lightbox=$("#lightbox"),lightboxImg=$<HTMLImageElement>("#lightbox-img"),setupBanner=$("#setup-banner"),setupBannerText=$("#setup-banner-text"),setupBannerBtn=$<HTMLButtonElement>("#setup-banner-btn"),mentionMenu=$("#mention-menu"),headerMoreBtn=$<HTMLButtonElement>("#header-more"),headerMenuPanel=$("#header-menu-panel");const replyChip=$("#reply-chip"),replyChipLabel=$("#reply-chip-label"),replyChipCancel=$("#reply-chip-cancel");const reactionPanel=$<HTMLElement>("#reaction-panel");const multiBar=$("#multi-bar"),multiCount=$("#multi-count"),multiDelete=$<HTMLButtonElement>("#multi-delete"),multiCancel=$("#multi-cancel");const favoritesOverlay=$("#favorites-overlay"),favoritesList=$("#favorites-list");const favoritesBtn=$("#favorites-btn"),multiBtn=$("#multi-btn");
 const charById=(x?:string)=>characters.find(c=>c.id===x);const providerById=(x:string)=>providers.find(p=>p.id===x);
@@ -121,6 +121,7 @@ html+=bubble(m,m.role==="user"?"我":character!.name,m.role==="user"?"🙂":char
       prevTs=m.ts;
     });
     messages.innerHTML=html;
+    renderedDirectEnd=direct.length;
     rememberDirectPreview(character.id,direct);
   }
   if(mode==="group"&&group){
@@ -131,8 +132,9 @@ html+=bubble(m,m.role==="user"?"我":character!.name,m.role==="user"?"🙂":char
     knowledgeBtn.classList.add("hidden");
     if(!groupHistory.length){
       messages.innerHTML="<div class='empty-state'><div class='empty-avatar'>👥</div><h2>群已就绪</h2><p>发一句，让他们自然接话。可用 @ 点名。</p></div>";
+      renderedGroupEnd=0;
     }else{
-      let html=""; let prevTs:number|undefined; let prevSender="";
+      let html=""; let prevTs:number|undefined; let prevSender=""; let lastRendered=-1;
       groupHistory.forEach((m,i)=>{
         if(m.sender_type==="character"&&(!m.content||m.content==="（保持沉默）"||m.content==="（未发言）"))return;
         if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
@@ -140,12 +142,17 @@ html+=bubble(m,m.role==="user"?"我":character!.name,m.role==="user"?"🙂":char
         const senderKey=isUser?"user":(m.sender_id||m.sender_name);
         const showAuthor=!isUser && senderKey!==prevSender;
 html+=bubble(m,m.sender_name,isUser?"🙂":charById(m.sender_id)?.avatar??"🎭",isUser,i,"group",{ts:m.ts,showAuthor:isUser?false:showAuthor});
-        prevTs=m.ts; prevSender=senderKey;
+        lastRendered=i; prevTs=m.ts; prevSender=senderKey;
       });
+      renderedGroupEnd=lastRendered+1;
       messages.innerHTML=html;
     }
     rememberGroupPreview(group.id,groupHistory);
   }
+  renderChrome();
+}
+function renderChrome(){
+  messages.querySelectorAll(".typing-row").forEach(r=>r.remove());
   if(typingName){
     const av=mode==="direct"?(character?.avatar??"🎭"):(characters.find(x=>x.name===typingName)?.avatar??"🎭");
     messages.insertAdjacentHTML("beforeend",typingBubbleHtml(typingName,av));
@@ -159,14 +166,57 @@ html+=bubble(m,m.sender_name,isUser?"🙂":charById(m.sender_id)?.avatar??"🎭"
   saveLastSession();
   renderSidebar();
 }
+function appendTail(kind:"direct"|"group"){
+  if(kind==="direct"&&character){
+    const rows=direct; const start=renderedDirectEnd;
+    if(start<=0&&rows.length){renderHistory();return;}
+    if(start>rows.length){renderHistory();return;}
+    if(start>=rows.length){return;}
+    let html=""; let prevTs=start>0?rows[start-1].ts:undefined;
+    for(let i=start;i<rows.length;i++){
+      const m=rows[i];
+      if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
+      const showAuthor=m.role!=="user";
+      html+=bubble(m,m.role==="user"?"我":character!.name,m.role==="user"?"🙂":character!.avatar,m.role==="user",i,"direct",{error:m.role==="assistant"&&m.content.startsWith("发送失败："),ts:m.ts,showAuthor});
+      prevTs=m.ts;
+    }
+    messages.insertAdjacentHTML("beforeend",html);
+    renderedDirectEnd=rows.length;
+    rememberDirectPreview(character.id,direct);
+  } else if(kind==="group"&&group){
+    const rows=groupHistory; const start=renderedGroupEnd;
+    if(start<=0&&rows.length){renderHistory();return;}
+    if(start>rows.length){renderHistory();return;}
+    if(start>=rows.length){return;}
+    let prevTs:number|undefined; let prevSender="";
+    const li=start-1;
+    if(li>=0){prevTs=rows[li].ts;const p=rows[li];prevSender=p.sender_type==="user"?"user":(p.sender_id||p.sender_name);}
+    let html=""; let lastRendered=start-1;
+    for(let i=start;i<rows.length;i++){
+      const m=rows[i];
+      if(m.sender_type==="character"&&(!m.content||m.content==="（保持沉默）"||m.content==="（未发言）"))continue;
+      if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
+      const isUser=m.sender_type==="user";
+      const senderKey=isUser?"user":(m.sender_id||m.sender_name);
+      const showAuthor=!isUser && senderKey!==prevSender;
+      html+=bubble(m,m.sender_name,isUser?"🙂":charById(m.sender_id)?.avatar??"🎭",isUser,i,"group",{ts:m.ts,showAuthor:isUser?false:showAuthor});
+      lastRendered=i; prevTs=m.ts; prevSender=senderKey;
+    }
+    if(html){messages.insertAdjacentHTML("beforeend",html);}
+    renderedGroupEnd=lastRendered+1;
+    rememberGroupPreview(group.id,groupHistory);
+  }
+  renderChrome();
+}
+
 async function selectCharacter(cid:string){clearPending();closeMentionMenu();if(busy)return;character=characters.find(c=>c.id===cid)??null;group=null;mode=character?"direct":null;direct=character?await invoke("load_conversation",{characterId:cid}):[];clearUnread();renderSidebar();renderHistory();}
 async function selectGroup(gid:string){clearPending();closeMentionMenu();if(busy)return;group=groups.find(g=>g.id===gid)??null;character=null;mode=group?"group":null;groupHistory=group?await invoke("load_group_conversation",{groupId:gid}):[];clearUnread();renderSidebar();renderHistory();}
 async function persistDirect(){if(character)await invoke("save_conversation",{characterId:character.id,history:direct})}async function persistGroup(){if(group)await invoke("save_group_conversation",{groupId:group.id,history:groupHistory})}
 async function stop(){abortGroup=true;if(activeRequestId)await invoke("cancel_request",{requestId:activeRequestId});composerHint.textContent="正在停止…";}
 
 // --- messaging ---
-async function sendDirect(text:string,attachments:MessageAttachment[]=[],replyTo?:{author:string;preview:string}|null){if(!character)return;direct.push({id:id("msg"),role:"user",content:text,attachments:attachments.length?attachments:undefined,ts:now(),reply_to:replyTo||null,read:false});const reply:ChatMessage={id:id("msg"),role:"assistant",content:"",ts:now()};direct.push(reply);setTyping(character.name);stickToBottom=true;renderHistory();setBusy(true);activeRequestId=id("direct");try{const preview=await streamCommand<ContextPreview>("send_message",{characterId:character.id,history:direct.slice(0,-1),requestId:activeRequestId,language:chatLanguage},d=>{reply.content+=d;scheduleStreamPatch("direct")});const note=contextNote(preview);if(note)directContextNotes.set(character.id,note);else directContextNotes.delete(character.id);if(preview&&(preview.memory_hits||preview.knowledge_hits))reply.meta={memory_hits:preview.memory_hits,knowledge_hits:preview.knowledge_hits};if(!reply.content)reply.content="（已停止）";await persistDirect();}catch(e){if(!reply.content){reply.content="发送失败："+String(e);(reply as ChatMessage & {error?:boolean}).error=true as never;}toast(String(e),"error");await persistDirect();}finally{const um=direct[direct.length-2];if(um&&um.role==="user")um.read=true;if(!stickToBottom)bumpUnread();activeRequestId=null;setTyping(null);setBusy(false);renderHistory();}}
-async function runGroup(text?:string,attachments:MessageAttachment[]=[],replyTo?:{author:string;preview:string}|null){if(!group)return;stickToBottom=true;if(text!==undefined||attachments.length){groupHistory.push({id:id("msg"),sender_type:"user",sender_name:"我",content:text||"",attachments:attachments.length?attachments:undefined,ts:now(),reply_to:replyTo||null,read:true});await persistGroup();}abortGroup=false;setBusy(true);let planned=await invoke<string[]>("plan_group_speakers",{groupId:group.id,history:groupHistory,rounds:group.auto_rounds});const max=planned.length;try{for(let turn=0;turn<max&&!abortGroup;turn++){const speaker=charById(planned[turn]);if(!speaker)continue;const reply:GroupMessage={id:id("gmsg"),sender_type:"character",sender_id:speaker.id,sender_name:speaker.name,content:"",ts:now()};groupHistory.push(reply);setTyping(speaker.name);renderHistory();setBusy(true);activeRequestId=id("group");await streamCommand("send_group_message",{groupId:group.id,speakerId:speaker.id,history:groupHistory.slice(0,-1),requestId:activeRequestId,language:chatLanguage},d=>{reply.content+=d;scheduleStreamPatch("group")},cancelled=>{if(cancelled)abortGroup=true});if(!reply.content){groupHistory.pop();await persistGroup();continue;}if(!stickToBottom)bumpUnread();await persistGroup();}}catch(e){const last=groupHistory[groupHistory.length-1];if(last?.sender_type==="character"&&!last.content)groupHistory.pop();toast(String(e),"error");}finally{activeRequestId=null;setTyping(null);setBusy(false);renderHistory();}}
+async function sendDirect(text:string,attachments:MessageAttachment[]=[],replyTo?:{author:string;preview:string}|null){if(!character)return;direct.push({id:id("msg"),role:"user",content:text,attachments:attachments.length?attachments:undefined,ts:now(),reply_to:replyTo||null,read:false});const reply:ChatMessage={id:id("msg"),role:"assistant",content:"",ts:now()};direct.push(reply);setTyping(character.name);stickToBottom=true;appendTail("direct");setBusy(true);activeRequestId=id("direct");try{const preview=await streamCommand<ContextPreview>("send_message",{characterId:character.id,history:direct.slice(0,-1),requestId:activeRequestId,language:chatLanguage},d=>{reply.content+=d;scheduleStreamPatch("direct")});const note=contextNote(preview);if(note)directContextNotes.set(character.id,note);else directContextNotes.delete(character.id);if(preview&&(preview.memory_hits||preview.knowledge_hits))reply.meta={memory_hits:preview.memory_hits,knowledge_hits:preview.knowledge_hits};if(!reply.content)reply.content="（已停止）";await persistDirect();}catch(e){if(!reply.content){reply.content="发送失败："+String(e);(reply as ChatMessage & {error?:boolean}).error=true as never;}toast(String(e),"error");await persistDirect();}finally{const um=direct[direct.length-2];if(um&&um.role==="user")um.read=true;if(!stickToBottom)bumpUnread();activeRequestId=null;setTyping(null);setBusy(false);renderHistory();}}
+async function runGroup(text?:string,attachments:MessageAttachment[]=[],replyTo?:{author:string;preview:string}|null){if(!group)return;stickToBottom=true;if(text!==undefined||attachments.length){groupHistory.push({id:id("msg"),sender_type:"user",sender_name:"我",content:text||"",attachments:attachments.length?attachments:undefined,ts:now(),reply_to:replyTo||null,read:true});await persistGroup();}abortGroup=false;setBusy(true);let planned=await invoke<string[]>("plan_group_speakers",{groupId:group.id,history:groupHistory,rounds:group.auto_rounds});const max=planned.length;try{for(let turn=0;turn<max&&!abortGroup;turn++){const speaker=charById(planned[turn]);if(!speaker)continue;const reply:GroupMessage={id:id("gmsg"),sender_type:"character",sender_id:speaker.id,sender_name:speaker.name,content:"",ts:now()};groupHistory.push(reply);setTyping(speaker.name);appendTail("group");setBusy(true);activeRequestId=id("group");await streamCommand("send_group_message",{groupId:group.id,speakerId:speaker.id,history:groupHistory.slice(0,-1),requestId:activeRequestId,language:chatLanguage},d=>{reply.content+=d;scheduleStreamPatch("group")},cancelled=>{if(cancelled)abortGroup=true});if(!reply.content){const popIdx=groupHistory.length-1;groupHistory.pop();const prow=messages.querySelector('.message-row[data-index="'+popIdx+'"]');if(prow)prow.remove();renderedGroupEnd=popIdx;await persistGroup();continue;}if(!stickToBottom)bumpUnread();await persistGroup();}}catch(e){const last=groupHistory[groupHistory.length-1];if(last?.sender_type==="character"&&!last.content)groupHistory.pop();toast(String(e),"error");}finally{activeRequestId=null;setTyping(null);setBusy(false);renderHistory();}}
 async function send(fromButton=false){if(busy){if(!fromButton&&(input.value.trim()||pendingAttachments.length))return;await stop();return;}if(!providerReady){renderSetupBanner();toast("先连接一个模型，才能发送","error");return;}const text=input.value.trim();const atts=[...pendingAttachments];if((!text&&!atts.length)||!mode)return;const replyTo=pendingReply;pendingReply=null;renderReplyChip();input.value="";resize();clearPending();closeMentionMenu();stickToBottom=true;if(mode==="direct")await sendDirect(text,atts,replyTo);else await runGroup(text,atts,replyTo)}
 async function regenerate(i:number){if(busy||!character)return;let user=i-1;while(user>=0&&direct[user].role!=="user")user--;if(user<0)return;direct=direct.slice(0,user+1);const last=direct.pop()!;await sendDirect(last.content,last.attachments||[])}
 function convKey(){return mode==="direct"&&character?("d:"+character.id):(mode==="group"&&group?("g:"+group.id):"");}
