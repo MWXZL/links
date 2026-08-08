@@ -44,6 +44,7 @@
               <button id="knowledge-btn" type="button" role="menuitem">📚 角色资料库</button>
               <button id="edit-current" type="button" role="menuitem">✎ 编辑当前</button>
               <button id="favorites-btn" type="button" role="menuitem">⭐ 收藏</button>
+              <button id="branch-btn" type="button" role="menuitem">🌿 会话分支</button>
               <button id="multi-btn" type="button" role="menuitem">☑ 多选</button>
               <button id="export-chat" type="button" role="menuitem">📤 导出对话</button>
               <button id="clear-chat" type="button" role="menuitem" class="danger">🧹 清空对话</button>
@@ -96,6 +97,15 @@
         <button id="fav-close" class="modal-close" title="关闭">✕</button>
         <h2>⭐ 收藏</h2>
         <div id="favorites-list" class="favorites-list"></div>
+      </div>
+    </div>
+
+    <div id="branch-overlay" class="overlay hidden">
+      <div class="modal modal-fav">
+        <button id="branch-close" class="modal-close" title="关闭">✕</button>
+        <h2>🌿 会话分支</h2>
+        <div id="branch-mainline" class="branch-mainline"></div>
+        <div id="branch-list" class="favorites-list"></div>
       </div>
     </div>
 

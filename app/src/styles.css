@@ -435,6 +435,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .fav-item b { flex: 0 0 auto; color: var(--accent); }
 .fav-item p { flex: 1; margin: 0; color: var(--text-dim); font-size: 13px; word-break: break-word; }
 .fav-item button { flex: 0 0 auto; }
+.branch-mainline { margin-bottom: 10px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--radius-lg); background: var(--bg-2); display: flex; align-items: center; gap: 10px; }
+.branch-mainline span { flex: 1; font-size: 13px; color: var(--text-dim); }
+.branch-mainline .btn { flex: 0 0 auto; }
 
 .edit-wrap { display: flex; flex-direction: column; gap: 6px; }
 .edit-bar { display: flex; gap: 6px; justify-content: flex-end; }

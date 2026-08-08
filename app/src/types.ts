@@ -16,3 +16,4 @@ export interface ProviderTestResult { ok:boolean; message:string; latency_ms:num
 export interface ContextPreview { estimated_tokens:number; budget:number; summary_used:boolean; kept_messages:number; memory_hits:number; knowledge_hits:number }
 export interface DataLocation { dir:string; portable:boolean }
 export type ChatMode="direct"|"group"|null;
+export interface BranchHead { id:string; label:string; created_at:number; message_count:number }
