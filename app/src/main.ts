@@ -6,7 +6,7 @@ import { isPermissionGranted, requestPermission, sendNotification } from "@tauri
 import { BUILTIN_EMOJIS, characterStatusDots, clampFontScale, commonModelsFor, contextNote, contextSourceSummary, filterMembersByQuery, FONT_SCALE_KEY, type FontScale, formatSessionTime, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, previewText, renderEmojiTags, renderMarkdownLite, searchConversation, shouldShowTimeSep, sourceType, supportsVision, targetDimensions, toggleReaction, replySnapshot, CHAT_LANGUAGE_KEY, clampLanguage, detectLanguage, greetingFor, type ChatLanguage, languageLabel, CHARACTER_TEMPLATES, templateById } from "./domain";
 import { $, esc, id, time, now, insertAtCursor, resizeTextarea } from "./ui/dom";
 
-let providers:AiProvider[]=[];let characters:Character[]=[];let groups:GroupChat[]=[];let mode:ChatMode=null;let character:Character|null=null;let group:GroupChat|null=null;let direct:ChatMessage[]=[];let groupHistory:GroupMessage[]=[];let busy=false;let activeRequestId:string|null=null;let abortGroup=false;let editingCharacterId:string|null=null;let editingGroupId:string|null=null;let confirmResolve:((v:boolean)=>void)|null=null;let filter="";let editingMemberOrder:string[]=[];let pendingAttachments:MessageAttachment[]=[];const attachmentUrlCache=new Map<string,string>();let typingName:string|null=null;let streamPatchTimer:number|null=null;let stickToBottom=true;let providerReady=true;let mentionActive=false;let mentionIndex=0;let mentionCandidates:{id:string;name:string;avatar:string}[]=[];let mentionStart=-1;const directPreviews=new Map<string,{text:string;ts?:number}>();const groupPreviews=new Map<string,{text:string;ts?:number}>();const directContextNotes=new Map<string,string>();const directFullText=new Map<string,string>();const groupFullText=new Map<string,string>();const drafts=new Map<string,string>();let me:{name:string;avatar:string}={name:"我",avatar:"🙂"};const ME_KEY="me-profile";const PINNED_KEY="pinned-keys";let pinned:Set<string>=new Set();let pendingReply:{author:string;preview:string}|null=null;let multiSelect=false;const selected=new Set<number>();const unread=new Map<string,number>();let editingIndex:number|null=null;let editingKind:"direct"|"group"|null=null;let reactTarget:{kind:"direct"|"group";index:number}|null=null;let chatLanguage:ChatLanguage="zh";let renderedDirectEnd=0;let renderedGroupEnd=0;let activeBranch:{key:string;id:string;label:string}|null=null;
+let providers:AiProvider[]=[];let characters:Character[]=[];let groups:GroupChat[]=[];let mode:ChatMode=null;let character:Character|null=null;let group:GroupChat|null=null;let direct:ChatMessage[]=[];let groupHistory:GroupMessage[]=[];let busy=false;let activeRequestId:string|null=null;let abortGroup=false;let editingCharacterId:string|null=null;let editingGroupId:string|null=null;let confirmResolve:((v:boolean)=>void)|null=null;let filter="";let editingMemberOrder:string[]=[];let pendingAttachments:MessageAttachment[]=[];const attachmentUrlCache=new Map<string,string>();let typingName:string|null=null;let streamPatchTimer:number|null=null;let stickToBottom=true;let providerReady=true;let mentionActive=false;let mentionIndex=0;let mentionCandidates:{id:string;name:string;avatar:string}[]=[];let mentionStart=-1;const directPreviews=new Map<string,{text:string;ts?:number}>();const groupPreviews=new Map<string,{text:string;ts?:number}>();const directContextNotes=new Map<string,string>();const directFullText=new Map<string,string>();const groupFullText=new Map<string,string>();const drafts=new Map<string,string>();let me:{name:string;avatar:string}={name:"我",avatar:"🙂"};const ME_KEY="me-profile";const PINNED_KEY="pinned-keys";let pinned:Set<string>=new Set();const RENDER_WINDOW=500;let directLoadedAll=false;let groupLoadedAll=false;let pendingReply:{author:string;preview:string}|null=null;let multiSelect=false;const selected=new Set<number>();const unread=new Map<string,number>();let editingIndex:number|null=null;let editingKind:"direct"|"group"|null=null;let reactTarget:{kind:"direct"|"group";index:number}|null=null;let chatLanguage:ChatLanguage="zh";let renderedDirectEnd=0;let renderedGroupEnd=0;let activeBranch:{key:string;id:string;label:string}|null=null;
 
 const charList=$("#char-list"),groupList=$("#group-list"),messages=$("#messages"),input=$<HTMLTextAreaElement>("#input"),sendBtn=$<HTMLButtonElement>("#send"),headerAvatar=$("#header-avatar"),headerName=$("#header-name"),headerStatus=$("#header-status"),continueBtn=$("#continue-group"),knowledgeBtn=$<HTMLButtonElement>("#knowledge-btn"),composerHint=$("#composer-hint"),emojiBtn=$<HTMLButtonElement>("#emoji-btn"),emojiPanel=$("#emoji-panel"),imageBtn=$<HTMLButtonElement>("#image-btn"),imageInput=$<HTMLInputElement>("#image-input"),pendingBox=$("#pending-attachments"),toastRoot=$("#toast-root"),lightbox=$("#lightbox"),lightboxImg=$<HTMLImageElement>("#lightbox-img"),setupBanner=$("#setup-banner"),setupBannerText=$("#setup-banner-text"),setupBannerBtn=$<HTMLButtonElement>("#setup-banner-btn"),mentionMenu=$("#mention-menu"),headerMoreBtn=$<HTMLButtonElement>("#header-more"),headerMenuPanel=$("#header-menu-panel");const replyChip=$("#reply-chip"),replyChipLabel=$("#reply-chip-label"),replyChipCancel=$("#reply-chip-cancel");const reactionPanel=$<HTMLElement>("#reaction-panel");const multiBar=$("#multi-bar"),multiCount=$("#multi-count"),multiDelete=$<HTMLButtonElement>("#multi-delete"),multiCancel=$("#multi-cancel");const favoritesOverlay=$("#favorites-overlay"),favoritesList=$("#favorites-list");const favoritesBtn=$("#favorites-btn"),multiBtn=$("#multi-btn");const scrollBottomBtn=$<HTMLButtonElement>("#scroll-bottom-btn");const charExportBtn=$<HTMLButtonElement>("#char-export"),charImportBtn=$<HTMLButtonElement>("#char-import"),charImportInput=$<HTMLInputElement>("#char-import-input");const backupAllBtn=$<HTMLButtonElement>("#backup-all"),backupList=$<HTMLSelectElement>("#backup-list"),backupRestoreBtn=$<HTMLButtonElement>("#backup-restore");
 const charById=(x?:string)=>characters.find(c=>c.id===x);const providerById=(x:string)=>providers.find(p=>p.id===x);
@@ -114,16 +114,19 @@ function renderHistory(){
     continueBtn.classList.add("hidden");
     knowledgeBtn.classList.remove("hidden");
     const rows=direct.length?direct:[{role:"assistant",content:greetingFor(character,chatLanguage),ts:now()} as ChatMessage];
-    let html="";
-    let prevTs:number|undefined;
-    rows.forEach((m,i)=>{
+    const len=rows.length;
+    const start=directLoadedAll?0:(len>RENDER_WINDOW?len-RENDER_WINDOW:0);
+    let html=(!directLoadedAll&&len>RENDER_WINDOW)?`<button type="button" class="load-more" data-load-all="direct">已显示最近 ${RENDER_WINDOW} 条 · 加载全部历史（共 ${len} 条）</button>`:"";
+    let prevTs=start>0?rows[start-1].ts:undefined;
+    for(let i=start;i<len;i++){
+      const m=rows[i];
       if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
       const showAuthor=m.role!=="user";
-html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:m.role==="assistant"&&m.content.startsWith("发送失败："),ts:m.ts,showAuthor});
+      html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:m.role==="assistant"&&m.content.startsWith("发送失败："),ts:m.ts,showAuthor});
       prevTs=m.ts;
-    });
+    }
     messages.innerHTML=html;
-    renderedDirectEnd=direct.length;
+    renderedDirectEnd=len;
     rememberDirectPreview(character.id,direct);
   }
   if(mode==="group"&&group){
@@ -136,17 +139,22 @@ html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar
       messages.innerHTML="<div class='empty-state'><div class='empty-avatar'>👥</div><h2>群已就绪</h2><p>发一句，让他们自然接话。可用 @ 点名。</p></div>";
       renderedGroupEnd=0;
     }else{
-      let html=""; let prevTs:number|undefined; let prevSender=""; let lastRendered=-1;
-      groupHistory.forEach((m,i)=>{
-        if(m.sender_type==="character"&&(!m.content||m.content==="（保持沉默）"||m.content==="（未发言）"))return;
+      let html="";
+      const glen=groupHistory.length;
+      const gstart=groupLoadedAll?0:(glen>RENDER_WINDOW?glen-RENDER_WINDOW:0);
+      if(!groupLoadedAll&&glen>RENDER_WINDOW) html=`<button type="button" class="load-more" data-load-all="group">已显示最近 ${RENDER_WINDOW} 条 · 加载全部历史（共 ${glen} 条）</button>`;
+      let prevTs=gstart>0?groupHistory[gstart-1].ts:undefined; let prevSender=gstart>0?(groupHistory[gstart-1].sender_type==="user"?"user":(groupHistory[gstart-1].sender_id||groupHistory[gstart-1].sender_name)):"";
+      for(let i=gstart;i<glen;i++){
+        const m=groupHistory[i];
+        if(m.sender_type==="character"&&(!m.content||m.content==="（保持沉默）"||m.content==="（未发言）"))continue;
         if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
         const isUser=m.sender_type==="user";
         const senderKey=isUser?"user":(m.sender_id||m.sender_name);
         const showAuthor=!isUser && senderKey!==prevSender;
-html+=bubble(m,m.sender_name,isUser?me.avatar:charById(m.sender_id)?.avatar??"🎭",isUser,i,"group",{ts:m.ts,showAuthor:isUser?false:showAuthor});
-        lastRendered=i; prevTs=m.ts; prevSender=senderKey;
-      });
-      renderedGroupEnd=lastRendered+1;
+        html+=bubble(m,m.sender_name,isUser?me.avatar:charById(m.sender_id)?.avatar??"🎭",isUser,i,"group",{ts:m.ts,showAuthor:isUser?false:showAuthor});
+        prevTs=m.ts; prevSender=senderKey;
+      }
+      renderedGroupEnd=glen;
       messages.innerHTML=html;
     }
     rememberGroupPreview(group.id,groupHistory);
@@ -212,8 +220,8 @@ function appendTail(kind:"direct"|"group"){
   renderChrome();
 }
 
-async function selectCharacter(cid:string){saveDraft();clearPending();closeMentionMenu();if(busy)return;character=characters.find(c=>c.id===cid)??null;group=null;mode=character?"direct":null;direct=character?await invoke("load_conversation",{characterId:cid}):[];clearUnread();renderSidebar();renderHistory();loadDraft();}
-async function selectGroup(gid:string){saveDraft();clearPending();closeMentionMenu();if(busy)return;group=groups.find(g=>g.id===gid)??null;character=null;mode=group?"group":null;groupHistory=group?await invoke("load_group_conversation",{groupId:gid}):[];clearUnread();renderSidebar();renderHistory();loadDraft();}
+async function selectCharacter(cid:string){directLoadedAll=false;saveDraft();clearPending();closeMentionMenu();if(busy)return;character=characters.find(c=>c.id===cid)??null;group=null;mode=character?"direct":null;direct=character?await invoke("load_conversation",{characterId:cid}):[];clearUnread();renderSidebar();renderHistory();loadDraft();}
+async function selectGroup(gid:string){groupLoadedAll=false;saveDraft();clearPending();closeMentionMenu();if(busy)return;group=groups.find(g=>g.id===gid)??null;character=null;mode=group?"group":null;groupHistory=group?await invoke("load_group_conversation",{groupId:gid}):[];clearUnread();renderSidebar();renderHistory();loadDraft();}
 async function persistDirect(){if(activeBranch){await invoke("update_branch",{key:activeBranch.key,id:activeBranch.id,history:direct});}else if(character){await invoke("save_conversation",{characterId:character.id,history:direct});}}async function persistGroup(){if(activeBranch){await invoke("update_branch",{key:activeBranch.key,id:activeBranch.id,history:groupHistory});}else if(group){await invoke("save_group_conversation",{groupId:group.id,history:groupHistory});}}
 async function stop(){abortGroup=true;if(activeRequestId)await invoke("cancel_request",{requestId:activeRequestId});composerHint.textContent="正在停止…";}
 
@@ -330,6 +338,8 @@ input.addEventListener("input",saveDraft);input.addEventListener("paste",(e)=>{c
 
 messages.addEventListener("click",(e)=>{
   const t=e.target as HTMLElement;
+  const la=t.closest("[data-load-all]") as HTMLElement|null;
+  if(la){if(la.getAttribute("data-load-all")==="direct"){directLoadedAll=true;}else{groupLoadedAll=true;}renderHistory();return;}
   const copy=t.closest("[data-copy]") as HTMLElement|null;
   if(copy){const [kind,idxS]=(copy.getAttribute("data-copy")||"").split(":");const i=Number(idxS);const text=kind==="direct"?direct[i]?.content:groupHistory[i]?.content;if(text)void copyText(text);return;}
   const img=t.closest(".bubble-images img") as HTMLImageElement|null;

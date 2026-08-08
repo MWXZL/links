@@ -192,6 +192,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .scroll-bottom-btn:hover { background: var(--accent-ink); transform: translateY(-2px); }
 .scroll-bottom-btn.hidden { display: none; }
 .time-sep { align-self: center; margin: 6px 0 2px; padding: 4px 12px; border-radius: var(--radius-pill); font-size: 11px; color: var(--text-faint); background: rgba(35,32,36,.04); }
+.load-more { display: block; margin: 0 auto 10px; border: 1px dashed var(--border-strong); background: var(--bg-2); color: var(--text-dim); font: inherit; font-size: 12.5px; padding: 8px 14px; border-radius: var(--radius-pill); cursor: pointer; }
+.load-more:hover { border-color: var(--accent); color: var(--accent); }
 .message-row { display: flex; gap: 10px; max-width: min(78%, var(--chat-max)); animation: rise .16s ease; align-self: flex-start; }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 .message-row.user { align-self: flex-end; flex-direction: row-reverse; }
