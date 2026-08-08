@@ -487,6 +487,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .font-size-picker button { border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 12px; padding: 4px 10px; border-radius: var(--radius-pill); cursor: pointer; }
 .font-size-picker button:hover { border-color: var(--accent); }
 .font-size-picker button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
+.me-input { border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; padding: 5px 10px; border-radius: var(--radius-pill); width: 120px; outline: none; }
+.me-input:focus { border-color: var(--accent); }
 
 .edit-wrap { display: flex; flex-direction: column; gap: 6px; }
 .edit-bar { display: flex; gap: 6px; justify-content: flex-end; }
