@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -199,5 +199,30 @@ describe("session preview helpers", () => {
     expect(Math.max(big.w, big.h)).toBe(1568);
     expect(big.w).toBe(2 * big.h);
     expect(targetDimensions(0, 0)).toEqual({ w: 0, h: 0 });
+  });
+
+  it("toggles a brand-new reaction on as mine", () => {
+    expect(toggleReaction([], "👍")).toEqual([{ emoji: "👍", count: 1, mine: true }]);
+  });
+  it("turning my reaction off drops the chip when count is 1", () => {
+    expect(toggleReaction([{ emoji: "👍", count: 1, mine: true }], "👍")).toEqual([]);
+  });
+  it("turning my reaction off without removing others keeps the chip", () => {
+    expect(toggleReaction([{ emoji: "👍", count: 2, mine: true }], "👍")).toEqual([{ emoji: "👍", count: 1, mine: false }]);
+  });
+  it("adding a reaction others already made increments count and marks mine", () => {
+    expect(toggleReaction([{ emoji: "😂", count: 3, mine: false }], "😂")).toEqual([{ emoji: "😂", count: 4, mine: true }]);
+  });
+  it("keeps unrelated reactions untouched", () => {
+    const out = toggleReaction([{ emoji: "⭐", count: 1, mine: false }], "👍");
+    expect(out).toContainEqual({ emoji: "⭐", count: 1, mine: false });
+    expect(out).toContainEqual({ emoji: "👍", count: 1, mine: true });
+  });
+  it("builds a compact reaction summary", () => {
+    expect(reactionSummary([{ emoji: "👍", count: 1, mine: true }, { emoji: "😂", count: 4, mine: false }])).toBe("👍 😂4");
+    expect(reactionSummary(null)).toBe("");
+  });
+  it("snapshots a reply with a condensed preview", () => {
+    expect(replySnapshot("Peter", "这是一条很长的消息还是一样")).toEqual({ author: "Peter", preview: "这是一条很长的消息还是一样" });
   });
 });

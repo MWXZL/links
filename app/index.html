@@ -43,6 +43,8 @@
               <button id="memory-btn" type="button" role="menuitem">🧠 长期记忆</button>
               <button id="knowledge-btn" type="button" role="menuitem">📚 角色资料库</button>
               <button id="edit-current" type="button" role="menuitem">✎ 编辑当前</button>
+              <button id="favorites-btn" type="button" role="menuitem">⭐ 收藏</button>
+              <button id="multi-btn" type="button" role="menuitem">☑ 多选</button>
               <button id="export-chat" type="button" role="menuitem">📤 导出对话</button>
               <button id="clear-chat" type="button" role="menuitem" class="danger">🧹 清空对话</button>
             </div>
@@ -50,6 +52,7 @@
         </header>
 
         <main id="messages" class="messages"></main>
+        <div id="reaction-panel" class="reaction-panel hidden" role="listbox" aria-label="表情回应"></div>
         <footer class="composer">
           <div class="composer-shell">
             <div id="setup-banner" class="setup-banner hidden" role="status">
@@ -57,6 +60,15 @@
               <button type="button" id="setup-banner-btn" class="btn primary small">去配置</button>
             </div>
             <div id="pending-attachments" class="pending-attachments hidden"></div>
+            <div id="multi-bar" class="multi-bar hidden">
+              <span id="multi-count"></span>
+              <button id="multi-delete" class="btn danger small" type="button">删除</button>
+              <button id="multi-cancel" class="btn ghost small" type="button">取消</button>
+            </div>
+            <div id="reply-chip" class="reply-chip hidden">
+              <span id="reply-chip-label" class="reply-chip-label"></span>
+              <button type="button" id="reply-chip-cancel" class="reply-chip-cancel" aria-label="取消回复">✕</button>
+            </div>
             <div class="composer-inner">
               <div id="mention-menu" class="mention-menu hidden" role="listbox" aria-label="提及角色"></div>
               <div class="composer-tools">
@@ -76,6 +88,14 @@
           </div>
         </footer>
       </section>
+    </div>
+
+    <div id="favorites-overlay" class="overlay hidden">
+      <div class="modal modal-fav">
+        <button id="fav-close" class="modal-close" title="关闭">✕</button>
+        <h2>⭐ 收藏</h2>
+        <div id="favorites-list" class="favorites-list"></div>
+      </div>
     </div>
 
     <div id="settings-overlay" class="overlay hidden">

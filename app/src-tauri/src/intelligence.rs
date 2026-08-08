@@ -438,7 +438,7 @@ pub fn attachment_summary(attachments: &[crate::models::MessageAttachment]) -> S
 
 #[cfg(test)]
 mod tests { use super::*;
- #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),attachments:vec![],ts:None,meta:None}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
+ #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),attachments:vec![],ts:None,meta:None,..Default::default()}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
  #[test] fn memory_extract_and_dedupe(){let c=extract_memory_candidates("我喜欢红茶");assert_eq!(c[0].0,"preference");}
  #[test] fn local_embedding_retrieves_relevant_chunk(){let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:1}];let chunks=vec![KnowledgeChunk{id:"x".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶")}];assert_eq!(retrieve("红茶", "c", &chunks,&docs,3).len(),1);}
  #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
@@ -446,11 +446,11 @@ mod tests { use super::*;
  #[test] fn repetition_flags_near_duplicate(){let recent=vec!["我今天去钓鱼了很开心".to_string()];assert!(is_repetitive("我今天去钓鱼了，很开心",&recent));assert!(!is_repetitive("完全不同的另一句话题",&recent));}
  #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
  #[test] fn chunk_text_overlaps_and_covers(){let text:String=(0..2000).map(|i|char::from_u32(0x4e00+(i%100) as u32).unwrap()).collect();let chunks=chunk_text(&text,800,120);assert!(chunks.len()>=3);assert!(chunks.iter().all(|c|c.chars().count()<=800));}
- #[test] fn group_transcript_respects_budget(){let h:Vec<GroupMessage>=(0..30).map(|i|GroupMessage{id:format!("g{i}"),sender_type:"character".into(),sender_id:Some("c".into()),sender_name:"角色".into(),content:format!("第{i}句话内容比较长一点用来占用预算"),attachments:vec![],ts:None}).collect();let t=group_transcript(&h,80);assert!(!t.is_empty());assert!(t.contains(&format!("第{}句",29)));assert!(estimate_tokens(&t)<=200);}
+ #[test] fn group_transcript_respects_budget(){let h:Vec<GroupMessage>=(0..30).map(|i|GroupMessage{id:format!("g{i}"),sender_type:"character".into(),sender_id:Some("c".into()),sender_name:"角色".into(),content:format!("第{i}句话内容比较长一点用来占用预算"),attachments:vec![],ts:None,..Default::default()}).collect();let t=group_transcript(&h,80);assert!(!t.is_empty());assert!(t.contains(&format!("第{}句",29)));assert!(estimate_tokens(&t)<=200);}
  #[test] fn expand_catalog_emoji_to_labels(){assert_eq!(expand_builtin_emojis("今天开心😊"),"今天开心[表情:笑脸]");assert_eq!(expand_builtin_emojis("👍很好"),"[表情:点赞]很好");assert_eq!(expand_builtin_emojis("😂😭"),"[表情:大笑][表情:大哭]");}
  #[test] fn unknown_emoji_stay(){assert_eq!(expand_builtin_emojis("hello 🐸"),"hello 🐸");assert_eq!(expand_builtin_emojis("纯文字"),"纯文字");}
  #[test] fn heart_with_or_without_vs16(){assert_eq!(expand_builtin_emojis("我❤️你"),"我[表情:爱心]你");assert_eq!(expand_builtin_emojis("我❤你"),"我[表情:爱心]你");}
- #[test] fn group_transcript_expands_emoji(){let history=vec![GroupMessage{id:"1".into(),sender_type:"user".into(),sender_id:None,sender_name:"我".into(),content:"你好😊".into(),attachments:vec![],ts:None}];let t=group_transcript(&history,500);assert!(t.contains("[表情:笑脸]"));assert!(!t.contains("😊"));}
+ #[test] fn group_transcript_expands_emoji(){let history=vec![GroupMessage{id:"1".into(),sender_type:"user".into(),sender_id:None,sender_name:"我".into(),content:"你好😊".into(),attachments:vec![],ts:None,..Default::default()}];let t=group_transcript(&history,500);assert!(t.contains("[表情:笑脸]"));assert!(!t.contains("😊"));}
  #[test] fn layer_weights_parse_and_fallback(){
   let w=layer_weights(&serde_json::json!({"persona":0.9,"knowledge":0.0}));
   assert_eq!(w.persona,0.9);assert_eq!(w.knowledge,0.0);

@@ -293,6 +293,51 @@ export function buildQuotePrefix(who: string, text: string, max = 40): string {
   return `> ${who}：${body}\n`;
 }
 
+/** A single reaction chip on a message (v1.4). */
+export interface ReactionChip {
+  emoji: string;
+  count: number;
+  mine: boolean;
+}
+
+/**
+ * Toggle "my" reaction on a message. Adding a new emoji marks it as mine;
+ * toggling off removes my mark (and drops the chip when nobody reacted),
+ * mirroring how mainstream IM apps accumulate emoji reactions.
+ */
+export function toggleReaction(
+  reactions: readonly ReactionChip[] | undefined | null,
+  emoji: string
+): ReactionChip[] {
+  const list: ReactionChip[] = (reactions || []).map((r) => ({ ...r }));
+  const i = list.findIndex((r) => r.emoji === emoji);
+  if (i < 0) {
+    list.push({ emoji, count: 1, mine: true });
+    return list;
+  }
+  const r = list[i];
+  if (r.mine) {
+    if (r.count <= 1) {
+      list.splice(i, 1);
+    } else {
+      list[i] = { ...r, count: r.count - 1, mine: false };
+    }
+  } else {
+    list[i] = { ...r, count: r.count + 1, mine: true };
+  }
+  return list;
+}
+
+/** Snapshot of a replied-to message, kept verbatim so edits/deletes don't break the echoed quote. */
+export function replySnapshot(author: string, text: string, max = 40): { author: string; preview: string } {
+  return { author, preview: previewText(text || "【图片】", max) };
+}
+
+/** Compact one-line summary of reactions, e.g. "👍 😂2". */
+export function reactionSummary(reactions: readonly ReactionChip[] | undefined | null): string {
+  return (reactions || []).map((r) => `${r.emoji}${r.count > 1 ? r.count : ""}`).join(" ");
+}
+
 /** Common model-id suggestions per provider, shown as one-tap chips (v1.3.1). */
 const COMMON_MODELS: Record<string, string[]> = {
   deepseek: ["deepseek-chat", "deepseek-reasoner"],

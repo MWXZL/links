@@ -43,17 +43,41 @@ pub struct MessageAttachment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ReplyRef {
+    pub author: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MessageReaction {
+    pub emoji: String,
+    pub count: u32,
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<MessageAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
     /// Opaque UI-only metadata (e.g. v1.3.3 context source hits). The backend
     /// never reads it; it is stored verbatim so it survives a save/load roundtrip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<serde_json::Value>,
+    /// Snapshot of the message this one replies to (v1.4 quote echo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<MessageReaction>,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default = "default_true")]
+    pub read: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,6 +147,14 @@ pub struct GroupMessage {
     pub attachments: Vec<MessageAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<MessageReaction>,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default = "default_true")]
+    pub read: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
