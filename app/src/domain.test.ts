@@ -264,7 +264,8 @@ describe("session preview helpers", () => {
   });
   it("keeps the stored greeting for non-built-in or non-Chinese", () => {
     expect(greetingFor({ id: "custom", greeting: "Salut!" }, "zh")).toBe("Salut!");
-    expect(greetingFor({ id: "peter", greeting: "English hello" }, "en")).toBe("English hello");
+    expect(greetingFor({ id: "peter", greeting: "English hello" }, "en")).toBe("English hello");    expect(greetingFor({ id: "peter", greeting: "English hello" }, "follow")).toContain("嘿嘿");
+    expect(greetingFor({ id: "custom", greeting: "Salut!" }, "follow")).toBe("Salut!");
     expect(greetingFor({ id: "peter", greeting: "" }, "zh")).toContain("嘿嘿");
   });
 

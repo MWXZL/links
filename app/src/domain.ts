@@ -453,7 +453,8 @@ const BUILTIN_ZH_GREETING: Record<string, string> = {
 };
 
 export function greetingFor(c: { id: string; greeting?: string }, lang: ChatLanguage): string {
-  if (lang === "zh") {
+  // 开场白出现在用户发消息之前：中文与「跟随我」都默认用中文（跟随我没法在开场检测语言）。
+  if (lang === "zh" || lang === "follow") {
     const zh = BUILTIN_ZH_GREETING[c.id];
     if (zh) return zh;
   }
