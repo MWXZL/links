@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, languageLabel, greetingFor } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -241,6 +241,19 @@ describe("session preview helpers", () => {
   it("uses the built-in Chinese greeting for defaults in Chinese", () => {
     expect(greetingFor({ id: "peter", greeting: "English hello" }, "zh")).toContain("嘿嘿");
     expect(greetingFor({ id: "brian", greeting: "Oh, uh, hey." }, "zh")).toContain("布莱恩");
+  });
+  it("provides usable character templates with defaults", () => {
+    expect(CHARACTER_TEMPLATES.length).toBeGreaterThan(0);
+    const t = CHARACTER_TEMPLATES[0];
+    expect(t.name.length).toBeGreaterThan(0);
+    expect(t.system_prompt.length).toBeGreaterThan(0);
+    expect(t.persona).toBeGreaterThanOrEqual(0);
+    expect(t.context_budget).toBeGreaterThan(0);
+    expect(CHARACTER_TEMPLATES.every((x) => x.id && x.avatar && x.greeting)).toBe(true);
+  });
+  it("looks up templates by id", () => {
+    expect(templateById("tpl-zhiyou")?.name).toBe("毒舌闺蜜");
+    expect(templateById("nope")).toBeUndefined();
   });
   it("keeps the stored greeting for non-built-in or non-Chinese", () => {
     expect(greetingFor({ id: "custom", greeting: "Salut!" }, "zh")).toBe("Salut!");
