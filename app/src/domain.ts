@@ -428,6 +428,17 @@ export function languageLabel(v: ChatLanguage): string {
 }
 
 /**
+ * For "follow" mode, resolve a concrete language from the user's message.
+ * Uses the share of CJK characters so Chinese input maps to zh, anything else
+ * to en — this gives the model an explicit target instead of guessing.
+ */
+export function detectLanguage(text: string): "zh" | "en" {
+  if (!text || !text.trim()) return "zh";
+  const cjk = (text.match(/[\u3000-\u9fff\u3400-\u4dbf]/g) || []).length;
+  return cjk / text.length >= 0.15 ? "zh" : "en";
+}
+
+/**
  * Built-in characters ship with English greetings; when the conversation is in
  * Chinese we show a translated opening so the first bubble matches the chosen
  * language. Non-built-in characters keep their own stored greeting (the model

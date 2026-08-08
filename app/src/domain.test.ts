@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -237,6 +237,13 @@ describe("session preview helpers", () => {
     expect(languageLabel("zh")).toBe("中文");
     expect(languageLabel("en")).toBe("English");
     expect(languageLabel("follow")).toBe("跟随我");
+  });
+  it("detects the user language for follow mode", () => {
+    expect(detectLanguage("Hello Peter, how are you?")).toBe("en");
+    expect(detectLanguage("今天天气真好，我们出去走走吧")).toBe("zh");
+    expect(detectLanguage("你好 Hi there")).toBe("zh");
+    expect(detectLanguage("")).toBe("zh");
+    expect(detectLanguage("  ")).toBe("zh");
   });
   it("uses the built-in Chinese greeting for defaults in Chinese", () => {
     expect(greetingFor({ id: "peter", greeting: "English hello" }, "zh")).toContain("嘿嘿");
