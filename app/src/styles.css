@@ -152,6 +152,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .char-edit { width: 28px; height: 28px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-faint); cursor: pointer; opacity: 0; display: grid; place-items: center; transition: background .14s, color .14s; }
 .char-item:hover .char-edit, .char-item.active .char-edit { opacity: 1; }
 .char-edit:hover { background: var(--bg-4); color: var(--text); }
+.pin-btn { width: 28px; height: 28px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-faint); cursor: pointer; display: grid; place-items: center; transition: background .14s, color .14s; }
+.pin-btn:hover { background: var(--bg-4); color: var(--text); }
+.pin-btn.on { color: var(--accent); }
 .char-list-empty { padding: 16px 12px; text-align: center; font-size: 12.5px; color: var(--text-faint); }
 .sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; }
 .foot-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: none; border-radius: var(--radius); background: transparent; color: var(--text-dim); font: inherit; font-size: 13.5px; cursor: pointer; transition: background .14s, color .14s; }
