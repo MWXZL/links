@@ -262,6 +262,17 @@ pub fn persona_emphasis(persona: f32) -> &'static str {
     } else { "" }
 }
 
+/// Conversation-language directive appended to the system prompt (v1.5).
+/// Characters follow the language chosen in the settings so the chat is no
+/// longer mixed Chinese-UI / English-characters. Unknown values default to zh.
+pub fn language_directive(lang: &str) -> &'static str {
+    match lang {
+        "en" => "\n\n[Language] Always reply in English, keeping the character persona intact.",
+        "follow" => "\n\n【语言】请用与用户最近一条消息相同的语言回复；若用户未指定，默认用简体中文。保持角色人设不变。",
+        _ => "\n\n【语言】请始终用简体中文回复用户，保持角色人设不变。",
+    }
+}
+
 #[allow(dead_code)]
 pub fn mentioned_member(text:&str, members:&[(String,String)])->Option<String>{ mentioned_members(text, members).into_iter().next() }
 
@@ -474,6 +485,7 @@ mod tests { use super::*;
  }
  #[test] fn rag_limit_scales_with_weight(){assert_eq!(rag_limit_for_weight(0.0),0);assert_eq!(rag_limit_for_weight(0.6),4);assert_eq!(rag_limit_for_weight(1.0),6);}
  #[test] fn persona_emphasis_only_when_strong(){assert!(persona_emphasis(0.9).contains("人设优先"));assert_eq!(persona_emphasis(0.6),"");assert_eq!(persona_emphasis(0.0),"");}
+ #[test] fn language_directive_maps_all_modes(){assert!(language_directive("zh").contains("简体中文"));assert!(language_directive("en").contains("English"));assert!(language_directive("follow").contains("相同的语言"));assert!(language_directive("xx").contains("简体中文"));}
  #[test] fn natural_plan_puts_mention_first_and_keeps_others(){
   let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
   let ids=vec!["a".into(),"b".into(),"c".into()];

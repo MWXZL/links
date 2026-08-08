@@ -402,4 +402,49 @@ export function targetDimensions(w: number, h: number, max = 1568): { w: number;
   const scale = max / longer;
   return { w: Math.round(w * scale), h: Math.round(h * scale) };
 }
+/**
+ * Conversation language for character replies (v1.5). The app UI is Chinese;
+ * characters follow this setting so the chat no longer mixes Chinese UI with
+ * English-only characters.
+ */
+export type ChatLanguage = "zh" | "en" | "follow";
 
+export const CHAT_LANGUAGE_KEY = "chat-language";
+
+export const CHAT_LANGUAGES: { id: ChatLanguage; label: string }[] = [
+  { id: "zh", label: "中文" },
+  { id: "en", label: "English" },
+  { id: "follow", label: "跟随我" },
+];
+
+/** Coerce any stored value to a known language; anything unknown defaults to Chinese. */
+export function clampLanguage(v: string | null | undefined): ChatLanguage {
+  return v === "en" || v === "follow" ? v : "zh";
+}
+
+/** Human label for a language id. */
+export function languageLabel(v: ChatLanguage): string {
+  return CHAT_LANGUAGES.find((l) => l.id === v)?.label ?? "中文";
+}
+
+/**
+ * Built-in characters ship with English greetings; when the conversation is in
+ * Chinese we show a translated opening so the first bubble matches the chosen
+ * language. Non-built-in characters keep their own stored greeting (the model
+ * takes over in the chosen language from the first user message onward).
+ */
+const BUILTIN_ZH_GREETING: Record<string, string> = {
+  peter: "嘿嘿嘿嘿！哎哟，老兄，你好！洛伊带着孩子们出去了，我总算能偷会儿懒。你是遇到啥事了？",
+  joe: "你好。我是乔·斯旺森，葵好城警局的。别在意这把轮椅——真碰上嫌犯，我照样能放倒他。有什么需要？",
+  quagmire: "嘿嘿！哎呀，邻居你好。格伦·奎格迈尔，航空公司飞行员，热爱生活，也是你最新的坏主意。今天是什么日子？",
+  cleveland: "你好啊，朋友。我是克利夫兰·布朗。就慢慢悠悠享受日子。今天我能为你做点什么？",
+  brian: "哦，呃，嗨。我是布莱恩·格里芬。别在意什么会说话的狗——我这一整天都在点评别人的品味、重写同一本小说。出什么事了？",
+};
+
+export function greetingFor(c: { id: string; greeting?: string }, lang: ChatLanguage): string {
+  if (lang === "zh") {
+    const zh = BUILTIN_ZH_GREETING[c.id];
+    if (zh) return zh;
+  }
+  return c.greeting?.trim() || "你好！";
+}

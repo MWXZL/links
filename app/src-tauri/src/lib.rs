@@ -220,12 +220,12 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  } else { String::new() }
 }
 
-#[tauri::command] async fn send_message(app:AppHandle,state:State<'_,AppState>,character_id:String,history:Vec<ChatMessage>,request_id:String)->Result<ContextPreview,String>{
+#[tauri::command] async fn send_message(app:AppHandle,state:State<'_,AppState>,character_id:String,history:Vec<ChatMessage>,request_id:String,language:Option<String>)->Result<ContextPreview,String>{
  let c=load_character(&app,&character_id)?;let p=configured_provider(&app,&c.provider_id)?;let query=text_query_from_history(&history);maybe_capture_memory(&app,&c.id,None,&query)?;
  let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&sp);let existing=summaries.get(&c.id).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_chat(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(c.id.clone(),ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now()});write_json(&sp,&summaries,"对话摘要")?;}
  let w=layer_weights(&c.weights);
  let(mem_text,mem_hits)=memory_context(&app,&c,None);let(rag_text,rag_hits)=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge));
- let mut system=c.system_prompt.clone();system.push_str(persona_emphasis(w.persona));system.push_str(&mem_text);system.push_str(&rag_text);if !summary.is_empty(){system.push_str(&format!("\n\n【较早对话摘要】\n{summary}"));}
+ let lang=language.as_deref().unwrap_or("zh");let mut system=c.system_prompt.clone();system.push_str(persona_emphasis(w.persona));system.push_str(language_directive(lang));system.push_str(&mem_text);system.push_str(&rag_text);if !summary.is_empty(){system.push_str(&format!("\n\n【较早对话摘要】\n{summary}"));}
  let has_emoji=kept.iter().any(|m|contains_builtin_emoji(&m.content));
  let has_images=kept.iter().any(|m|message_has_images(&m.attachments));
  let mut system=with_emoji_system_hint(&system,has_emoji);
@@ -241,12 +241,13 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  Ok(ContextPreview{estimated_tokens:kept.iter().map(|m|estimate_tokens(&expand_builtin_emojis(&m.content))+if message_has_images(&m.attachments){800}else{0}).sum(),budget:c.context_budget,summary_used:!summary.is_empty(),kept_messages:kept.len(),memory_hits:mem_hits,knowledge_hits:rag_hits})
 }
 
-#[tauri::command] async fn send_group_message(app:AppHandle,state:State<'_,AppState>,group_id:String,speaker_id:String,history:Vec<GroupMessage>,request_id:String)->Result<(),String>{
+#[tauri::command] async fn send_group_message(app:AppHandle,state:State<'_,AppState>,group_id:String,speaker_id:String,history:Vec<GroupMessage>,request_id:String,language:Option<String>)->Result<(),String>{
  let g:GroupChat=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|g.id==group_id).ok_or("找不到群聊")?;if !g.member_ids.contains(&speaker_id){return Err("该角色不在群聊中".into());}let c=load_character(&app,&speaker_id)?;let p=configured_provider(&app,&c.provider_id)?;let query={let last=history.last();if let Some(m)=last{let mut q=expand_builtin_emojis(&m.content);let att=attachment_summary(&m.attachments);if !att.is_empty(){if q.trim().is_empty(){q=att;}else{q=format!("{q} {att}");}}q}else{String::new()}};if let Some(u)=history.iter().rev().find(|m|m.sender_type=="user"){let mut mem=expand_builtin_emojis(&u.content);let att=attachment_summary(&u.attachments);if !att.is_empty(){if mem.trim().is_empty(){mem=att;}else{mem=format!("{mem} {att}");}}maybe_capture_memory(&app,&c.id,if g.shared_memory_enabled{Some(&g.id)}else{None},&mem)?;}
  let chars=read_characters(&app)?;let members=g.member_ids.iter().filter_map(|id|chars.iter().find(|c|&c.id==id)).map(|c|c.name.clone()).collect::<Vec<_>>().join("、");let recent=history.iter().rev().filter(|m|m.sender_type=="character").take(4).map(|m|expand_builtin_emojis(&m.content)).collect::<Vec<_>>();let has_emoji=history.iter().any(|m|contains_builtin_emoji(&m.content));
  let summaries_path=path(&app,"group_summaries.json")?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&summaries_path);let summary_key=format!("{}:{}",g.id,c.id);let existing=summaries.get(&summary_key).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_group(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(summary_key,ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now()});write_json(&summaries_path,&summaries,"群聊摘要")?;}let transcript=group_transcript(&kept,c.context_budget.saturating_sub(1200));
  let w=layer_weights(&c.weights);
- let system=format!("{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}\n\n最近回复（严禁照抄）：\n{}",c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,memory_context(&app,&c,Some(&g.id)).0,rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).0,if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
+ let lang=language.as_deref().unwrap_or("zh");
+ let system=format!("{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}{}\n\n最近回复（严禁照抄）：\n{}",c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,memory_context(&app,&c,Some(&g.id)).0,rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).0,language_directive(&lang),if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
  let mut system=with_emoji_system_hint(&system,has_emoji);
  if !supports_vision(&c.model) && history.iter().any(|m|message_has_images(&m.attachments)) && !system.contains("【图片说明】") {
   system.push_str("\n\n【图片说明】群聊中若出现图片文件名或“没有视觉能力”提示，表示你看不到图，请勿编造图片内容。");

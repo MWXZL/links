@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, languageLabel, greetingFor } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -225,4 +225,27 @@ describe("session preview helpers", () => {
   it("snapshots a reply with a condensed preview", () => {
     expect(replySnapshot("Peter", "这是一条很长的消息还是一样")).toEqual({ author: "Peter", preview: "这是一条很长的消息还是一样" });
   });
+  it("clamps language to known values, defaulting to Chinese", () => {
+    expect(clampLanguage("zh")).toBe("zh");
+    expect(clampLanguage("en")).toBe("en");
+    expect(clampLanguage("follow")).toBe("follow");
+    expect(clampLanguage("fr")).toBe("zh");
+    expect(clampLanguage(null)).toBe("zh");
+    expect(clampLanguage(undefined)).toBe("zh");
+  });
+  it("labels each language", () => {
+    expect(languageLabel("zh")).toBe("中文");
+    expect(languageLabel("en")).toBe("English");
+    expect(languageLabel("follow")).toBe("跟随我");
+  });
+  it("uses the built-in Chinese greeting for defaults in Chinese", () => {
+    expect(greetingFor({ id: "peter", greeting: "English hello" }, "zh")).toContain("嘿嘿");
+    expect(greetingFor({ id: "brian", greeting: "Oh, uh, hey." }, "zh")).toContain("布莱恩");
+  });
+  it("keeps the stored greeting for non-built-in or non-Chinese", () => {
+    expect(greetingFor({ id: "custom", greeting: "Salut!" }, "zh")).toBe("Salut!");
+    expect(greetingFor({ id: "peter", greeting: "English hello" }, "en")).toBe("English hello");
+    expect(greetingFor({ id: "peter", greeting: "" }, "zh")).toContain("嘿嘿");
+  });
+
 });
