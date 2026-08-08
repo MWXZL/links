@@ -109,6 +109,12 @@
           <div class="notice-body">API Key 保存在系统凭据管理器（不落明文），聊天记录仅保存在本机数据目录，都不会上传到本软件的任何服务器。你的消息会直接发送给你所选的 AI 接口提供商，并按其定价<span class="strong">由你自行付费</span>。请以各提供商的官网计费说明为准。</div>
         </details>
         <div id="data-location" class="data-loc"></div>
+        <div class="backup-row">
+          <span class="backup-label">备份 / 恢复</span>
+          <button type="button" id="backup-all" class="btn ghost small">📦 一键备份</button>
+          <select id="backup-list" class="backup-list"></select>
+          <button type="button" id="backup-restore" class="btn ghost small">↩ 恢复所选</button>
+        </div>
         <div class="font-size-row"><span class="font-size-label">聊天字号</span><div id="font-size-picker" class="font-size-picker" role="group" aria-label="聊天字号"><button type="button" data-font="small">小</button><button type="button" data-font="medium">中</button><button type="button" data-font="large">大</button></div></div>
         <div class="font-size-row"><span class="font-size-label" title="角色回复使用的语言">对话语言</span><div id="lang-picker" class="font-size-picker" role="group" aria-label="对话语言"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">English</button><button type="button" data-lang="follow">跟随我</button></div></div>
         <div id="provider-list" class="provider-list"></div>
