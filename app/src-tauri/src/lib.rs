@@ -95,6 +95,36 @@ fn write_branches(app:&AppHandle,v:&HashMap<String,Vec<Branch>>)->Result<(),Stri
 #[tauri::command] fn delete_branch(app:AppHandle,key:String,id:String)->Result<Vec<BranchHead>,String>{let mut m=read_branches(&app)?;if let Some(list)=m.get_mut(&key){list.retain(|b|b.id!=id);}write_branches(&app,&m)?;Ok(m.get(&key).map(|v|v.iter().map(|b|BranchHead{id:b.id.clone(),label:b.label.clone(),created_at:b.created_at,message_count:b.history.as_array().map(|a|a.len()).unwrap_or(0)}).collect()).unwrap_or_default())}
 #[tauri::command] fn update_branch(app:AppHandle,key:String,id:String,history:serde_json::Value)->Result<Vec<BranchHead>,String>{let mut m=read_branches(&app)?;if let Some(list)=m.get_mut(&key){if let Some(b)=list.iter_mut().find(|b|b.id==id){b.history=history;}}write_branches(&app,&m)?;Ok(m.get(&key).map(|v|v.iter().map(|b|BranchHead{id:b.id.clone(),label:b.label.clone(),created_at:b.created_at,message_count:b.history.as_array().map(|a|a.len()).unwrap_or(0)}).collect()).unwrap_or_default())}
 
+fn build_relation_graph(chars:&[Character],groups:&[GroupChat],mems:&[Memory])->RelationGraph{
+ let nodes:Vec<RelationNode>=chars.iter().map(|c|RelationNode{id:c.id.clone(),name:c.name.clone(),avatar:c.avatar.clone()}).collect();
+ let mut edges:Vec<RelationEdge>=Vec::new();
+ let mut index_by_pair:std::collections::HashMap<(String,String),usize>=std::collections::HashMap::new();
+ let key_pair=|a:&str,b:&str|->(String,String){if a<b{(a.into(),b.into())}else{(b.into(),a.into())}};
+ let mut push_edge=|a:&str,b:&str,kind:&str,label:&str|{if a==b{return;}let pair=key_pair(a,b);if let Some(&i)=index_by_pair.get(&pair){if kind=="memory"{edges[i].kind="memory".into();edges[i].label=label.into();}}else{index_by_pair.insert(pair,edges.len());edges.push(RelationEdge{a:a.into(),b:b.into(),kind:kind.into(),label:label.into()});}};
+ // 同群成员关系
+ for g in groups{for(i,x)in g.member_ids.iter().enumerate(){for y in g.member_ids.iter().skip(i+1){push_edge(x,y,"group",&g.name);}}}
+ // 关系型记忆：记忆属于某角色，内容提到另一角色名 → 关系边
+ for m in mems{
+  if m.kind=="relationship"{
+   if let Some(cid)=&m.character_id{
+    for c in chars{if c.id!=*cid&&m.content.contains(&c.name){push_edge(cid,&c.id,"memory",&m.content);}}
+   }
+  }
+ }
+ // 群共享记忆：记忆属于某角色，且该角色在某个群里
+ for m in mems{
+  if m.kind=="relationship"{
+   if let (Some(cid),Some(gid))=(&m.character_id,&m.group_id){
+    if let Some(g)=groups.iter().find(|x|x.id==*gid){
+     for y in &g.member_ids{if y!=cid{push_edge(cid,y,"group",&g.name);}}
+    }
+   }
+  }
+ }
+ RelationGraph{nodes,edges}
+}
+#[tauri::command] fn character_relations(app:AppHandle)->Result<RelationGraph,String>{let chars=read_characters(&app)?;let groups:Vec<GroupChat>=read_json(&path(&app,"groups.json")?);let mems=read_memories(&app)?;Ok(build_relation_graph(&chars,&groups,&mems))}
+
 fn read_memories(app:&AppHandle)->Result<Vec<Memory>,String>{Ok(read_json(&path(app,"memories.json")?))}
 fn save_memories(app:&AppHandle,v:&[Memory])->Result<(),String>{write_json(&path(app,"memories.json")?,v,"长期记忆")}
 #[tauri::command] fn list_memories(app:AppHandle,character_id:Option<String>,group_id:Option<String>)->Result<Vec<Memory>,String>{let mut v=read_memories(&app)?;v.retain(|m|character_id.as_ref().map(|id|m.character_id.as_ref()==Some(id)).unwrap_or(true)&&group_id.as_ref().map(|id|m.group_id.as_ref()==Some(id)).unwrap_or(true));v.sort_by(|a,b|b.importance.partial_cmp(&a.importance).unwrap_or(std::cmp::Ordering::Equal));Ok(v)}
@@ -291,6 +321,6 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 #[tauri::command] fn restore_backup(app:AppHandle,backup_name:String)->Result<(),String>{storage::restore_backup(&app,&backup_name)}
 
 #[cfg_attr(mobile,tauri::mobile_entry_point)]
-pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,list_knowledge_documents,import_knowledge_document,delete_knowledge_document,debug_retrieval,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch]).run(tauri::generate_context!()).expect("error while running tauri application");}
+pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,list_knowledge_documents,import_knowledge_document,delete_knowledge_document,debug_retrieval,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations]).run(tauri::generate_context!()).expect("error while running tauri application");}
 
-#[cfg(test)]mod tests{use super::*;#[test]fn legacy_character_defaults(){let v=serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});let c:Character=serde_json::from_value(v).unwrap();assert_eq!(c.provider_id,"deepseek");assert!(c.memory_enabled);}#[test]fn presets(){let ids:HashSet<_>=default_providers().into_iter().map(|p|p.id).collect();for id in ["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom"]{assert!(ids.contains(id));}}}
+#[cfg(test)]mod tests{use super::*;#[test]fn relation_graph_group_and_memory(){let chars=vec![Character{id:"a".into(),name:"Alice".into(),avatar:"A".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"b".into(),name:"Bob".into(),avatar:"B".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"c".into(),name:"Cara".into(),avatar:"C".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000}];let groups=vec![GroupChat{id:"g".into(),name:"群".into(),avatar:"".into(),member_ids:vec!["a".into(),"b".into(),"c".into()],auto_rounds:1,speaking_mode:"sequential".into(),next_speaker_id:None,shared_memory_enabled:false,quieter:false}];let mems=vec![Memory{id:"m1".into(),scope:"character_private".into(),character_id:Some("a".into()),group_id:None,kind:"relationship".into(),content:"Alice 和 Bob 是老朋友".into(),confidence:0.8,importance:0.6,created_at:1,updated_at:1}];let g=build_relation_graph(&chars,&groups,&mems);assert_eq!(g.nodes.len(),3);assert_eq!(g.edges.len(),3,"a-b,a-c,b-c");assert!(g.edges.iter().any(|e|e.kind=="memory"),"a-b memory edge upgraded");}#[test]fn legacy_character_defaults(){let v=serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});let c:Character=serde_json::from_value(v).unwrap();assert_eq!(c.provider_id,"deepseek");assert!(c.memory_enabled);}#[test]fn presets(){let ids:HashSet<_>=default_providers().into_iter().map(|p|p.id).collect();for id in ["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom"]{assert!(ids.contains(id));}}}

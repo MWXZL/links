@@ -284,3 +284,24 @@ mod tests {
         assert_eq!(h2[0].sender_name, "Peter");
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelationNode {
+    pub id: String,
+    pub name: String,
+    pub avatar: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelationEdge {
+    pub a: String,
+    pub b: String,
+    pub kind: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelationGraph {
+    pub nodes: Vec<RelationNode>,
+    pub edges: Vec<RelationEdge>,
+}

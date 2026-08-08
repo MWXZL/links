@@ -17,3 +17,6 @@ export interface ContextPreview { estimated_tokens:number; budget:number; summar
 export interface DataLocation { dir:string; portable:boolean }
 export type ChatMode="direct"|"group"|null;
 export interface BranchHead { id:string; label:string; created_at:number; message_count:number }
+export interface RelationNode { id:string; name:string; avatar:string }
+export interface RelationEdge { a:string; b:string; kind:string; label:string }
+export interface RelationGraph { nodes:RelationNode[]; edges:RelationEdge[] }

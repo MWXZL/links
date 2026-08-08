@@ -438,6 +438,15 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .branch-mainline { margin-bottom: 10px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--radius-lg); background: var(--bg-2); display: flex; align-items: center; gap: 10px; }
 .branch-mainline span { flex: 1; font-size: 13px; color: var(--text-dim); }
 .branch-mainline .btn { flex: 0 0 auto; }
+.relations-canvas { width: 100%; min-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-0); }
+.relations-canvas svg { display: block; width: 100%; height: auto; }
+.relations-canvas .rel-node { cursor: pointer; }
+.relations-canvas .rel-node circle { fill: var(--bg-2); stroke: var(--accent); stroke-width: 2; }
+.relations-canvas .rel-node text.name { fill: var(--text); font-size: 13px; font-weight: 600; }
+.relations-canvas .rel-node text.avatar { font-size: 18px; }
+.relations-canvas .rel-edge { stroke: var(--text-faint); stroke-width: 1.5; }
+.relations-canvas .rel-edge.memory { stroke: var(--accent); stroke-dasharray: 5 4; }
+.relations-canvas .rel-edge-label { font-size: 10px; fill: var(--text-faint); }
 
 .edit-wrap { display: flex; flex-direction: column; gap: 6px; }
 .edit-bar { display: flex; gap: 6px; justify-content: flex-end; }

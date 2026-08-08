@@ -45,6 +45,7 @@
               <button id="edit-current" type="button" role="menuitem">✎ 编辑当前</button>
               <button id="favorites-btn" type="button" role="menuitem">⭐ 收藏</button>
               <button id="branch-btn" type="button" role="menuitem">🌿 会话分支</button>
+              <button id="relations-btn" type="button" role="menuitem">🕸️ 角色关系图</button>
               <button id="multi-btn" type="button" role="menuitem">☑ 多选</button>
               <button id="export-chat" type="button" role="menuitem">📤 导出对话</button>
               <button id="clear-chat" type="button" role="menuitem" class="danger">🧹 清空对话</button>
@@ -106,6 +107,15 @@
         <h2>🌿 会话分支</h2>
         <div id="branch-mainline" class="branch-mainline"></div>
         <div id="branch-list" class="favorites-list"></div>
+      </div>
+    </div>
+
+    <div id="relations-overlay" class="overlay hidden">
+      <div class="modal modal-wide">
+        <button id="relations-close" class="modal-close" title="关闭">✕</button>
+        <h2>🕸️ 角色关系图</h2>
+        <p class="modal-desc">节点=角色，实线=同群，虚线/标注=关系型记忆。</p>
+        <div id="relations-canvas" class="relations-canvas"></div>
       </div>
     </div>
 
