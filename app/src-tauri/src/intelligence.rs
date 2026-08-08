@@ -267,9 +267,9 @@ pub fn persona_emphasis(persona: f32) -> &'static str {
 /// longer mixed Chinese-UI / English-characters. Unknown values default to zh.
 pub fn language_directive(lang: &str) -> &'static str {
     match lang {
-        "en" => "\n\n[Language] Always reply in English, keeping the character persona intact.",
-        "follow" => "\n\n【语言】请用与用户最近一条消息相同的语言回复；若用户未指定，默认用简体中文。保持角色人设不变。",
-        _ => "\n\n【语言】请始终用简体中文回复用户，保持角色人设不变。",
+        "en" => "\n\n【Important】You MUST always reply in English, regardless of any other language in your persona or prompts. This is a hard requirement; never reply in Chinese unless the user asks. Keep your character intact.",
+        "follow" => "\n\n【重要】你必须用与用户最近一条消息相同的语言回复；若用户未指定，请用简体中文。这是硬性要求，即使你的角色设定使用其他语言也必须遵守。保持角色人设不变。",
+        _ => "\n\n【重要】你必须始终用简体中文回复用户，无论你的角色设定或人设使用什么语言。这是硬性要求，禁止用英文回复。保持角色人设、语气与风格不变。",
     }
 }
 
