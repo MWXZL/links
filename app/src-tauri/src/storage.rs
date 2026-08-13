@@ -253,6 +253,8 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("attachments").join("img.png")).unwrap(), "hello");
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
     fn installed_dir_is_under_app_data() {
         let dir = installed_data_dir().unwrap();
         assert!(dir.ends_with("data"));
