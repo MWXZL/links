@@ -212,7 +212,7 @@
       <div class="modal modal-wide manager-modal">
         <button id="memory-close" class="modal-close">✕</button><h2>长期记忆</h2>
         <p class="modal-desc">角色私有记忆只注入该角色；群共享事件只在对应群聊中使用。可手动新增、编辑和删除。「整理」会合并相似记忆，并把超过 30 天未更新的低价值记忆归档（不注入对话，可随时恢复）。</p>
-        <div class="field field-row"><select id="memory-kind"><option value="user_fact">用户事实</option><option value="preference">偏好</option><option value="relationship">关系</option><option value="event">事件</option><option value="running_joke">持续笑点</option></select><input id="memory-content" class="field-grow" placeholder="输入要记住的内容" /><button id="memory-add" class="btn primary">添加</button><button id="memory-consolidate" class="btn ghost" title="合并相似记忆，归档长期未用的低价值记忆">整理</button></div>
+        <div class="field field-row"><select id="memory-kind"><option value="user_fact">用户事实</option><option value="preference">偏好</option><option value="relationship">关系</option><option value="event">事件</option><option value="running_joke">持续笑点</option></select><input id="memory-content" class="field-grow" placeholder="输入要记住的内容" /><button id="memory-add" class="btn primary">添加</button><button id="memory-consolidate" class="btn ghost" title="合并相似记忆，归档长期未用的低价值记忆">整理</button><button id="memory-extract" class="btn ghost" title="用角色模型从当前会话提取值得记住的信息（一次模型调用，费用自理）">智能提取</button></div>
         <div id="memory-list" class="manager-list"></div><div id="memory-error" class="key-error"></div>
       </div>
     </div>

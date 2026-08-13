@@ -59,6 +59,17 @@ fn build_http_client(connect_secs: u64, timeout_secs: u64, api_url: &str) -> Res
     builder.build().map_err(|e| format!("创建网络客户端失败: {e}"))
 }
 
+/// 一次性非流式补全：给记忆提取、摘要润色等后台小任务用，直接返回完整文本。
+pub async fn complete_once(provider:&AiProvider, model:&str, temperature:f32, messages:Vec<serde_json::Value>, max_tokens:u32)->Result<String,String>{
+    let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens,"stream":false});
+    let client=build_http_client(15,120,&provider.api_url)?;
+    let response=request_builder(&client,provider,&body).send().await.map_err(|e|if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)})?;
+    let status=response.status(); let text=response.text().await.unwrap_or_default();
+    if !status.is_success(){return Err(friendly_status(status,&text,&provider.name));}
+    let value:serde_json::Value=serde_json::from_str(&text).map_err(|_|format!("{} 响应不是有效 JSON",provider.name))?;
+    Ok(value.pointer("/choices/0/message/content").and_then(|v|v.as_str()).unwrap_or_default().to_string())
+}
+
 /// 从 OpenAI 兼容 chat completions 地址推导同接口的 embeddings 地址。
 pub fn embeddings_url(chat_url: &str) -> String {
     let trimmed = chat_url.trim().trim_end_matches('/');
@@ -188,6 +199,30 @@ mod tests {
         assert!(state.cancel("active"));
         assert!(flag.load(Ordering::SeqCst));
         state.finish("active");
+    }
+
+    #[tokio::test]
+    async fn complete_once_returns_message_content() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            let body = r#"{"choices":[{"message":{"content":"[{\"kind\":\"preference\",\"content\":\"x\"}]"}}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let text = complete_once(&provider(format!("http://{address}")), "m", 0.2, vec![serde_json::json!({"role":"user","content":"hi"})], 64)
+            .await
+            .unwrap();
+
+        assert!(text.contains("preference"));
+        server.await.unwrap();
     }
 
     #[test]

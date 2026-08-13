@@ -5,7 +5,7 @@ mod models;
 mod secrets;
 mod storage;
 
-use ai::{fetch_embeddings, stream_completion, test_connection, AppState};
+use ai::{complete_once, fetch_embeddings, stream_completion, test_connection, AppState};
 use intelligence::*;
 use models::*;
 use storage::*;
@@ -130,6 +130,39 @@ fn save_memories(app:&AppHandle,v:&[Memory])->Result<(),String>{write_json(&path
 #[tauri::command] fn list_memories(app:AppHandle,character_id:Option<String>,group_id:Option<String>)->Result<Vec<Memory>,String>{let mut v=read_memories(&app)?;v.retain(|m|character_id.as_ref().map(|id|m.character_id.as_ref()==Some(id)).unwrap_or(true)&&group_id.as_ref().map(|id|m.group_id.as_ref()==Some(id)).unwrap_or(true));v.sort_by(|a,b|(a.archived as u8).cmp(&(b.archived as u8)).then(b.importance.partial_cmp(&a.importance).unwrap_or(std::cmp::Ordering::Equal)));Ok(v)}
 #[tauri::command] fn save_memory(app:AppHandle,mut memory:Memory)->Result<Vec<Memory>,String>{if memory.content.trim().is_empty(){return Err("记忆内容不能为空".into());}let mut v=read_memories(&app)?;memory.confidence=memory.confidence.clamp(0.0,1.0);memory.importance=memory.importance.clamp(0.0,1.0);memory.updated_at=now();if memory.created_at==0{memory.created_at=memory.updated_at;}if let Some(x)=v.iter_mut().find(|x|x.id==memory.id){*x=memory}else{let active:Vec<Memory>=v.iter().filter(|m|!m.archived).cloned().collect();if !dedupe_memories(&active,&memory.content){v.push(memory)}}save_memories(&app,&v)?;Ok(v)}
 #[tauri::command] fn delete_memory(app:AppHandle,id:String)->Result<Vec<Memory>,String>{let mut v=read_memories(&app)?;v.retain(|m|m.id!=id);save_memories(&app,&v)?;Ok(v)}
+/// v3.0：用 LLM 从当前会话批量提取候选记忆。单聊用该角色的模型；
+/// 群聊用第一个接口可用的成员模型，记忆写入群共享作用域。费用走用户自己的 Key。
+#[tauri::command] async fn extract_memories_llm(app:AppHandle,character_id:Option<String>,group_id:Option<String>,transcript:String)->Result<usize,String>{
+ if transcript.trim().chars().count()<10{return Ok(0);}
+ let(c,p)=if let Some(cid)=character_id.as_ref(){
+  let c=load_character(&app,cid)?;let p=configured_provider(&app,&c.provider_id)?;(c,p)
+ }else if let Some(gid)=group_id.as_ref(){
+  let g=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|&g.id==gid).ok_or("找不到群聊")?;
+  let mut found=None;
+  for mid in &g.member_ids{
+   if let Ok(c)=load_character(&app,mid){if let Ok(p)=configured_provider(&app,&c.provider_id){found=Some((c,p));break;}}
+  }
+  found.ok_or("群里没有接口可用的成员")?
+ }else{return Err("缺少会话参数".into())};
+ let capped:String=transcript.chars().take(6000).collect();
+ let messages=vec![
+  serde_json::json!({"role":"system","content":EXTRACT_MEMORIES_PROMPT}),
+  serde_json::json!({"role":"user","content":capped}),
+ ];
+ let raw=complete_once(&p,&c.model,0.2,messages,400).await?;
+ let candidates=parse_memory_candidates(&raw);
+ let mut all=read_memories(&app)?;
+ let mut added=0usize;
+ for(kind,content,confidence)in candidates{
+  let active:Vec<Memory>=all.iter().filter(|m|!m.archived).cloned().collect();
+  if dedupe_memories(&active,&content){continue;}
+  let scope=if group_id.is_some(){"group_shared"}else{"character_private"};
+  all.push(Memory{id:format!("mem-{}-{}",now(),all.len()),scope:scope.into(),character_id:if group_id.is_none(){character_id.clone()}else{None},group_id:group_id.clone(),kind,content,confidence,importance:0.6,created_at:now(),updated_at:now(),archived:false});
+  added+=1;
+ }
+ if added>0{save_memories(&app,&all)?;}
+ Ok(added)
+}
 #[tauri::command] fn consolidate_memories(app:AppHandle,character_id:Option<String>,group_id:Option<String>)->Result<ConsolidationReport,String>{
  let all=read_memories(&app)?;
  let in_scope=|m:&Memory|character_id.as_ref().map(|id|m.character_id.as_ref()==Some(id)).unwrap_or(true)&&group_id.as_ref().map(|id|m.group_id.as_ref()==Some(id)).unwrap_or(true);
@@ -389,7 +422,21 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 
 #[tauri::command] async fn send_message(app:AppHandle,state:State<'_,AppState>,character_id:String,history:Vec<ChatMessage>,request_id:String,language:Option<String>)->Result<ContextPreview,String>{
  let c=load_character(&app,&character_id)?;let p=configured_provider(&app,&c.provider_id)?;let query=text_query_from_history(&history);maybe_capture_memory(&app,&c.id,None,&query)?;
- let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&sp);let existing=summaries.get(&c.id).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_chat(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(c.id.clone(),ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now()});write_json(&sp,&summaries,"对话摘要")?;}
+ let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&sp);let existing=summaries.get(&c.id).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,mut summary,dropped)=budget_chat(&history[already..],c.context_budget,&existing.summary);let summarized_now=already+dropped;if dropped>0{summaries.insert(c.id.clone(),ConversationSummary{summary:summary.clone(),summarized_messages:summarized_now,updated_at:now(),polished_messages:existing.polished_messages});write_json(&sp,&summaries,"对话摘要")?;}
+ // v3.0：机械摘要积累到一批后用角色模型压缩一次，失败沿用机械摘要（行为不回归）。
+ if needs_summary_polish(summarized_now,existing.polished_messages)&&!summary.is_empty(){
+  let polish_messages=vec![
+   serde_json::json!({"role":"system","content":SUMMARY_POLISH_PROMPT}),
+   serde_json::json!({"role":"user","content":format!("【历史摘要】\n{}",summary.chars().take(4000).collect::<String>())}),
+  ];
+  if let Ok(text)=complete_once(&p,&c.model,0.3,polish_messages,240).await{
+   if let Some(cleaned)=clean_summary_output(&text,800){
+    summary=cleaned;
+    summaries.insert(c.id.clone(),ConversationSummary{summary:summary.clone(),summarized_messages:summarized_now,updated_at:now(),polished_messages:summarized_now});
+    write_json(&sp,&summaries,"对话摘要")?;
+   }
+  }
+ }
  let w=layer_weights(&c.weights);
  let(mem_text,mem_hits)=memory_context(&app,&c,None);let(rag_text,rag_hits)=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).await;
  let lang=language.as_deref().unwrap_or("zh");let mut system=String::from(language_directive(lang));system.push_str(&c.system_prompt);system.push_str(persona_emphasis(w.persona));system.push_str(&mem_text);system.push_str(&rag_text);if !summary.is_empty(){system.push_str(&format!("\n\n【较早对话摘要】\n{summary}"));}
@@ -411,7 +458,7 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 #[tauri::command] async fn send_group_message(app:AppHandle,state:State<'_,AppState>,group_id:String,speaker_id:String,history:Vec<GroupMessage>,request_id:String,language:Option<String>)->Result<(),String>{
  let g:GroupChat=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|g.id==group_id).ok_or("找不到群聊")?;if !g.member_ids.contains(&speaker_id){return Err("该角色不在群聊中".into());}let c=load_character(&app,&speaker_id)?;let p=configured_provider(&app,&c.provider_id)?;let query={let last=history.last();if let Some(m)=last{let mut q=expand_builtin_emojis(&m.content);let att=attachment_summary(&m.attachments);if !att.is_empty(){if q.trim().is_empty(){q=att;}else{q=format!("{q} {att}");}}q}else{String::new()}};if let Some(u)=history.iter().rev().find(|m|m.sender_type=="user"){let mut mem=expand_builtin_emojis(&u.content);let att=attachment_summary(&u.attachments);if !att.is_empty(){if mem.trim().is_empty(){mem=att;}else{mem=format!("{mem} {att}");}}maybe_capture_memory(&app,&c.id,if g.shared_memory_enabled{Some(&g.id)}else{None},&mem)?;}
  let chars=read_characters(&app)?;let members=g.member_ids.iter().filter_map(|id|chars.iter().find(|c|&c.id==id)).map(|c|c.name.clone()).collect::<Vec<_>>().join("、");let recent=history.iter().rev().filter(|m|m.sender_type=="character").take(4).map(|m|expand_builtin_emojis(&m.content)).collect::<Vec<_>>();let has_emoji=history.iter().any(|m|contains_builtin_emoji(&m.content));
- let summaries_path=path(&app,"group_summaries.json")?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&summaries_path);let summary_key=format!("{}:{}",g.id,c.id);let existing=summaries.get(&summary_key).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_group(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(summary_key,ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now()});write_json(&summaries_path,&summaries,"群聊摘要")?;}let transcript=group_transcript(&kept,c.context_budget.saturating_sub(1200));
+ let summaries_path=path(&app,"group_summaries.json")?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&summaries_path);let summary_key=format!("{}:{}",g.id,c.id);let existing=summaries.get(&summary_key).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_group(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(summary_key,ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now(),polished_messages:existing.polished_messages});write_json(&summaries_path,&summaries,"群聊摘要")?;}let transcript=group_transcript(&kept,c.context_budget.saturating_sub(1200));
  let w=layer_weights(&c.weights);
  let lang=language.as_deref().unwrap_or("zh");
  let rag_text=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).await.0;
@@ -482,7 +529,7 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 #[tauri::command] fn restore_backup(app:AppHandle,backup_name:String)->Result<(),String>{storage::restore_backup(&app,&backup_name)}
 
 #[cfg_attr(mobile,tauri::mobile_entry_point)]
-pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,consolidate_memories,list_knowledge_documents,import_knowledge_document,import_knowledge_pdf,delete_knowledge_document,debug_retrieval,get_rag_config,set_rag_config,reindex_knowledge,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,list_session_previews,search_sessions,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations,cleanup_attachments]).run(tauri::generate_context!()).expect("error while running tauri application");}
+pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,consolidate_memories,extract_memories_llm,list_knowledge_documents,import_knowledge_document,import_knowledge_pdf,delete_knowledge_document,debug_retrieval,get_rag_config,set_rag_config,reindex_knowledge,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,list_session_previews,search_sessions,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations,cleanup_attachments]).run(tauri::generate_context!()).expect("error while running tauri application");}
 
 #[cfg(test)]mod tests{use super::*;#[test]fn relation_graph_group_and_memory(){let chars=vec![Character{id:"a".into(),name:"Alice".into(),avatar:"A".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"b".into(),name:"Bob".into(),avatar:"B".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"c".into(),name:"Cara".into(),avatar:"C".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000}];let groups=vec![GroupChat{id:"g".into(),name:"群".into(),avatar:"".into(),member_ids:vec!["a".into(),"b".into(),"c".into()],auto_rounds:1,speaking_mode:"sequential".into(),next_speaker_id:None,shared_memory_enabled:false,quieter:false,natural_flow:false}];let mems=vec![Memory{id:"m1".into(),scope:"character_private".into(),character_id:Some("a".into()),group_id:None,kind:"relationship".into(),content:"Alice 和 Bob 是老朋友".into(),confidence:0.8,importance:0.6,created_at:1,updated_at:1,archived:false}];let g=build_relation_graph(&chars,&groups,&mems);assert_eq!(g.nodes.len(),3);assert_eq!(g.edges.len(),3,"a-b,a-c,b-c");assert!(g.edges.iter().any(|e|e.kind=="memory"),"a-b memory edge upgraded");}#[test]fn attachment_gc_deletes_only_unreferenced(){
  let dir=std::env::temp_dir().join(format!("ct_gc_{}",std::process::id()));

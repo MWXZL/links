@@ -143,6 +143,54 @@ pub fn extract_memory_candidates(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// LLM 记忆提取的系统提示（v3.0）。
+pub const EXTRACT_MEMORIES_PROMPT: &str = "你是记忆提取器。从对话中提取值得长期记住的、关于「用户」的信息（事实、偏好、关系、事件、持续笑点）。只提取对未来对话有用的内容；不要提取角色介绍自己的话；不要编造。输出 JSON 数组，每项形如 {\"kind\":\"user_fact|preference|relationship|event|running_joke\",\"content\":\"一句话中文描述\",\"confidence\":0.0到1.0}；没有可提取的就输出 []。只输出 JSON，不要其他文字。";
+
+/// LLM 摘要润色的系统提示（v3.0）。
+pub const SUMMARY_POLISH_PROMPT: &str = "你是对话档案员。把用户给出的「历史摘要」压缩润色成不超过 150 字的第三人称中文摘要，保留：用户的事实与偏好、双方的约定、正在进行的话题、情绪基调。只输出摘要正文，不要标题和引号。";
+
+const MEMORY_KINDS: [&str; 5] = ["user_fact", "preference", "relationship", "event", "running_joke"];
+const MAX_LLM_MEMORY_CANDIDATES: usize = 5;
+
+/// 解析 LLM 记忆提取输出：容忍代码围栏与前后杂文，只认第一个 JSON 数组；
+/// 未知 kind 归为 user_fact，置信度截到 0.3–1.0，内容截 240 字，最多 5 条。
+pub fn parse_memory_candidates(raw: &str) -> Vec<(String, String, f32)> {
+    let start = match raw.find('[') { Some(i) => i, None => return vec![] };
+    let end = match raw.rfind(']') { Some(i) if i > start => i, _ => return vec![] };
+    let parsed: Vec<serde_json::Value> = match serde_json::from_str(&raw[start..=end]) { Ok(v) => v, Err(_) => return vec![] };
+    let mut out = Vec::new();
+    for item in parsed {
+        let content: String = item.get("content").and_then(|v| v.as_str()).unwrap_or("").trim().chars().take(240).collect();
+        if content.is_empty() { continue; }
+        let kind_raw = item.get("kind").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        let kind = if MEMORY_KINDS.contains(&kind_raw.as_str()) { kind_raw } else { "user_fact".into() };
+        let confidence = (item.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.7) as f32).clamp(0.3, 1.0);
+        out.push((kind, content, confidence));
+        if out.len() >= MAX_LLM_MEMORY_CANDIDATES { break; }
+    }
+    out
+}
+
+const SUMMARY_POLISH_BATCH: usize = 8;
+
+/// 机械摘要积累到一批（8 条被摘要消息）后才值得花一次 LLM 调用去润色。
+pub fn needs_summary_polish(summarized: usize, polished: usize) -> bool {
+    summarized > 0 && summarized.saturating_sub(polished) >= SUMMARY_POLISH_BATCH
+}
+
+/// 清洗 LLM 摘要输出：去围栏与包裹引号、截断超长；空的返回 None（调用方回退机械摘要）。
+pub fn clean_summary_output(raw: &str, max_chars: usize) -> Option<String> {
+    let mut s = raw.trim();
+    if s.starts_with("```") {
+        s = s.trim_start_matches("```").trim_start_matches("markdown").trim_start_matches("text");
+        s = s.trim_end_matches("```");
+        s = s.trim();
+    }
+    let s = s.trim_matches(|c| c == '"' || c == '「' || c == '」' || c == '“' || c == '”').trim();
+    if s.is_empty() { return None; }
+    Some(s.chars().take(max_chars).collect())
+}
+
 pub fn dedupe_memories(existing: &[Memory], content: &str) -> bool {
     let normalized = normalize(content);
     existing.iter().any(|m| similarity(&normalize(&m.content), &normalized) > 0.82)
@@ -791,6 +839,32 @@ mod tests { use super::*;
   assert_eq!(plan.len(),4,"没有任何信号时不裁剪，按轮数重复全员");
  }
  #[test] fn natural_flow_hint_only_when_enabled(){assert!(natural_flow_hint(true).contains("话题"));assert_eq!(natural_flow_hint(false),"");}
+ #[test] fn parse_memory_candidates_tolerates_fences_and_junk(){
+  let raw="好的，以下是提取结果：\n```json\n[{\"kind\":\"preference\",\"content\":\"用户喜欢红茶\",\"confidence\":0.9},{\"kind\":\"奇怪类型\",\"content\":\"用户下月搬去上海\"},{\"kind\":\"event\",\"content\":\"\"}]\n```";
+  let out=parse_memory_candidates(raw);
+  assert_eq!(out.len(),2,"空内容被丢弃");
+  assert_eq!(out[0],("preference".into(),"用户喜欢红茶".into(),0.9));
+  assert_eq!(out[1].0,"user_fact","未知 kind 归为 user_fact");
+  assert_eq!(out[1].2,0.7,"缺省置信度 0.7");
+ }
+ #[test] fn parse_memory_candidates_caps_and_rejects_garbage(){
+  assert!(parse_memory_candidates("模型拒绝了，没有 JSON").is_empty());
+  assert!(parse_memory_candidates("[]").is_empty());
+  let many:String=format!("[{}]",(0..9).map(|i|format!("{{\"kind\":\"event\",\"content\":\"事件{i}\",\"confidence\":2.0}}")).collect::<Vec<_>>().join(","));
+  let out=parse_memory_candidates(&many);
+  assert_eq!(out.len(),5,"最多 5 条");
+  assert_eq!(out[0].2,1.0,"置信度被截到 1.0");
+ }
+ #[test] fn summary_polish_threshold_and_cleaning(){
+  assert!(!needs_summary_polish(0,0));
+  assert!(!needs_summary_polish(7,0));
+  assert!(needs_summary_polish(8,0));
+  assert!(!needs_summary_polish(15,8));
+  assert!(needs_summary_polish(16,8));
+  assert_eq!(clean_summary_output("```\n「用户在学做菜」\n```",800),Some("用户在学做菜".to_string()));
+  assert!(clean_summary_output("  \n",800).is_none());
+  assert_eq!(clean_summary_output("很长的摘要",3),Some("很长的".to_string()));
+ }
  #[test] fn direct_preview_rules(){
   let greeting_only=vec![ChatMessage{role:"assistant".into(),content:"你好".into(),ts:Some(1),..Default::default()}];
   assert!(direct_preview(&greeting_only).is_none(),"仅开场白视为空会话");

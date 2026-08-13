@@ -259,6 +259,9 @@ pub struct ConversationSummary {
     pub summary: String,
     pub summarized_messages: usize,
     pub updated_at: i64,
+    /// v3.0：最近一次 LLM 润色时已摘要的消息数；与 summarized_messages 的差值决定何时再润色。
+    #[serde(default)]
+    pub polished_messages: usize,
 }
 
 #[derive(Serialize, Clone)]
