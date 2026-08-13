@@ -389,6 +389,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 .manager-item.doc { justify-content: space-between; }
 .manager-item.doc small { display: block; margin-top: 4px; color: var(--text-faint); }
 .manager-item.archived { opacity: .62; }
+.mem-src { flex-shrink: 0; font-size: 11px; color: var(--text-faint); border: 1px solid var(--border); border-radius: var(--radius-pill); padding: 2px 8px; }
 .manager-item.archived b { font-size: 12px; color: var(--text-dim); }
 .manager-item.archived small { display: block; margin-top: 4px; color: var(--text-faint); word-break: break-word; }
 .retrieval-debug { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 12px; }

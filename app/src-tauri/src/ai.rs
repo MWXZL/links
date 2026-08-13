@@ -59,6 +59,16 @@ fn build_http_client(connect_secs: u64, timeout_secs: u64, api_url: &str) -> Res
     builder.build().map_err(|e| format!("创建网络客户端失败: {e}"))
 }
 
+/// 流式专用客户端：不设总超时（长回复可能超过任何固定值），
+/// 由 stream_inner 里的空闲计时负责掐断真正断流的连接。
+fn build_stream_client(connect_secs: u64, api_url: &str) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(connect_secs));
+    if is_loopback_url(api_url) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| format!("创建网络客户端失败: {e}"))
+}
+
 /// 一次性非流式补全：给记忆提取、摘要润色等后台小任务用，直接返回完整文本。
 pub async fn complete_once(provider:&AiProvider, model:&str, temperature:f32, messages:Vec<serde_json::Value>, max_tokens:u32)->Result<String,String>{
     let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens,"stream":false});
@@ -131,9 +141,11 @@ pub async fn stream_completion(app:&AppHandle,state:&AppState,provider:&AiProvid
     result
 }
 
+const STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
+
 async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,flag:&AtomicBool)->Result<String,String>{
     let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"stream":true});
-    let client=build_http_client(20,180,&provider.api_url)?;
+    let client=build_stream_client(20,&provider.api_url)?;
     let response=request_builder(&client,provider,&body).send().await.map_err(|e|if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)})?;
     let status=response.status(); if !status.is_success(){let text=response.text().await.unwrap_or_default();return Err(friendly_status(status,&text,&provider.name));}
     let content_type=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").to_string();
@@ -142,20 +154,30 @@ async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature
         let text=value.pointer("/choices/0/message/content").and_then(|v|v.as_str()).unwrap_or_default().to_string();
         if !text.is_empty(){app.emit("stream-chunk",StreamChunk{request_id:request_id.into(),delta:text.clone()}).map_err(|e|format!("emit 失败: {e}"))?;} return Ok(text)
     }
-    let mut stream=response.bytes_stream(); let mut buf=String::new(); let mut output=String::new();
+    // 字节缓冲 + 仅按整行转换：网络分片可能把多字节 UTF-8 字符从中间截断，
+    // 逐 chunk lossy 转换会产生成对的乱码替换符；完整行必然是完整 UTF-8。
+    let mut stream=response.bytes_stream(); let mut buf:Vec<u8>=Vec::new(); let mut output=String::new();
+    let mut last_data=Instant::now();
     loop {
         let next = tokio::select! {
             item = stream.next() => item,
             _ = tokio::time::sleep(Duration::from_millis(80)) => {
                 if flag.load(Ordering::SeqCst) { return Ok(output); }
+                // 空闲超时：慢推理长回复不受总时长限制，但两段数据之间不该沉默太久。
+                if last_data.elapsed() > Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS) {
+                    return Err(format!("{} 响应中断（{} 秒无数据）", provider.name, STREAM_IDLE_TIMEOUT_SECS));
+                }
                 continue;
             }
         };
         let Some(chunk) = next else { break; };
         if flag.load(Ordering::SeqCst){return Ok(output);}
-        let chunk=chunk.map_err(|e|format!("读取流失败: {e}"))?; buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(pos)=buf.find('\n'){
-            let line=buf[..pos].trim().to_string(); buf.drain(..=pos);
+        let chunk=chunk.map_err(|e|format!("读取流失败: {e}"))?;
+        last_data=Instant::now();
+        buf.extend_from_slice(&chunk);
+        while let Some(pos)=buf.iter().position(|&b|b==b'\n'){
+            let line_bytes:Vec<u8>=buf.drain(..=pos).collect();
+            let line=String::from_utf8_lossy(&line_bytes).trim().to_string();
             let Some(data)=line.strip_prefix("data:") else{continue}; let data=data.trim(); if data=="[DONE]"{return Ok(output);}
             if let Ok(value)=serde_json::from_str::<serde_json::Value>(data){
                 let delta=value.pointer("/choices/0/delta/content").and_then(|v|v.as_str()).or_else(||value.pointer("/choices/0/message/content").and_then(|v|v.as_str())).unwrap_or_default();

@@ -179,6 +179,9 @@ pub struct Memory {
     /// 归档记忆不再注入上下文，但保留在库里，可随时恢复或删除。
     #[serde(default)]
     pub archived: bool,
+    /// 来源：manual（手动）/ rule（关键词规则）/ llm（智能提取）；旧数据为空串。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 /// 「整理记忆」的结果汇总，回传给前端做提示。

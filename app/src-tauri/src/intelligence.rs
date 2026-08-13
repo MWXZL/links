@@ -82,7 +82,14 @@ pub fn with_emoji_system_hint(system: &str, messages_have_emoji: bool) -> String
 }
 
 pub fn estimate_tokens(text: &str) -> usize {
-    tiktoken_rs::cl100k_base().map(|bpe| bpe.encode_with_special_tokens(text).len()).unwrap_or_else(|_| text.chars().count())
+    // cl100k 词表构建要解析 ~1.7MB 数据（百毫秒级），一次 send_message 会调用它数十次，
+    // 必须全局只建一次，否则发消息出现秒级纯 CPU 卡顿。
+    use std::sync::OnceLock;
+    static BPE: OnceLock<Option<tiktoken_rs::CoreBPE>> = OnceLock::new();
+    match BPE.get_or_init(|| tiktoken_rs::cl100k_base().ok()) {
+        Some(bpe) => bpe.encode_with_special_tokens(text).len(),
+        None => text.chars().count(),
+    }
 }
 
 pub fn summarize_chat(messages: &[ChatMessage], max_chars: usize) -> String {
@@ -178,7 +185,8 @@ pub fn needs_summary_polish(summarized: usize, polished: usize) -> bool {
     summarized > 0 && summarized.saturating_sub(polished) >= SUMMARY_POLISH_BATCH
 }
 
-/// 清洗 LLM 摘要输出：去围栏与包裹引号、截断超长；空的返回 None（调用方回退机械摘要）。
+/// 清洗 LLM 摘要输出：去围栏与包裹引号、截断超长；空的或疑似拒答的返回 None
+/// （调用方回退机械摘要，拒答文本绝不能被当成摘要存档）。
 pub fn clean_summary_output(raw: &str, max_chars: usize) -> Option<String> {
     let mut s = raw.trim();
     if s.starts_with("```") {
@@ -188,6 +196,9 @@ pub fn clean_summary_output(raw: &str, max_chars: usize) -> Option<String> {
     }
     let s = s.trim_matches(|c| c == '"' || c == '「' || c == '」' || c == '“' || c == '”').trim();
     if s.is_empty() { return None; }
+    let lower = s.to_lowercase();
+    const REFUSALS: [&str; 6] = ["抱歉", "对不起", "很遗憾", "无法完成", "i'm sorry", "i cannot"];
+    if REFUSALS.iter().any(|r| lower.starts_with(r)) { return None; }
     Some(s.chars().take(max_chars).collect())
 }
 
@@ -599,7 +610,9 @@ pub fn search_snippet(full_text: &str, query: &str, window: usize) -> Option<(St
     let mut i = 0usize;
     while let Some(p) = lower[i..].find(&q) { count += 1; i += p + q.len(); }
     let chars: Vec<char> = body.chars().collect();
-    let char_at = lower[..at].chars().count();
+    // to_lowercase 对个别字符（如 İ）会扩展字符数，lower 里的字符下标可能超过原文；
+    // 夹紧到原文长度，宁可窗口偏移也不能切片越界。
+    let char_at = lower[..at].chars().count().min(chars.len());
     let q_chars = q.chars().count();
     let start = char_at.saturating_sub(window);
     let end = (char_at + q_chars + window).min(chars.len());
@@ -732,8 +745,8 @@ mod tests { use super::*;
  #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
  #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string())];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
  #[test] fn repetition_flags_near_duplicate(){let recent=vec!["我今天去钓鱼了很开心".to_string()];assert!(is_repetitive("我今天去钓鱼了，很开心",&recent));assert!(!is_repetitive("完全不同的另一句话题",&recent));}
- #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0,archived:false}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
- fn mem(id:&str,owner:&str,content:&str,importance:f32,confidence:f32,updated_at:i64)->Memory{Memory{id:id.into(),scope:"character_private".into(),character_id:Some(owner.into()),group_id:None,kind:"preference".into(),content:content.into(),confidence,importance,created_at:updated_at,updated_at,archived:false}}
+ #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0,archived:false,source:String::new()}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
+ fn mem(id:&str,owner:&str,content:&str,importance:f32,confidence:f32,updated_at:i64)->Memory{Memory{id:id.into(),scope:"character_private".into(),character_id:Some(owner.into()),group_id:None,kind:"preference".into(),content:content.into(),confidence,importance,created_at:updated_at,updated_at,archived:false,source:String::new()}}
  #[test] fn memory_decay_half_life_and_floor(){assert!((memory_decay(0.0)-1.0).abs()<1e-6);assert!((memory_decay(90.0)-0.5).abs()<0.01);assert_eq!(memory_decay(100_000.0),0.2);}
  #[test] fn consolidate_merges_similar_within_same_owner(){
   let now=200*86_400;
@@ -897,6 +910,8 @@ mod tests { use super::*;
   assert_eq!(clean_summary_output("```\n「用户在学做菜」\n```",800),Some("用户在学做菜".to_string()));
   assert!(clean_summary_output("  \n",800).is_none());
   assert_eq!(clean_summary_output("很长的摘要",3),Some("很长的".to_string()));
+  assert!(clean_summary_output("抱歉，我无法总结这段内容。",800).is_none(),"拒答不能存成摘要");
+  assert!(clean_summary_output("I'm sorry, but I can't do that.",800).is_none());
  }
  #[test] fn direct_preview_rules(){
   let greeting_only=vec![ChatMessage{role:"assistant".into(),content:"你好".into(),ts:Some(1),..Default::default()}];
