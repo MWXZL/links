@@ -59,6 +59,40 @@ fn build_http_client(connect_secs: u64, timeout_secs: u64, api_url: &str) -> Res
     builder.build().map_err(|e| format!("创建网络客户端失败: {e}"))
 }
 
+/// 从 OpenAI 兼容 chat completions 地址推导同接口的 embeddings 地址。
+pub fn embeddings_url(chat_url: &str) -> String {
+    let trimmed = chat_url.trim().trim_end_matches('/');
+    match trimmed.strip_suffix("/chat/completions") {
+        Some(base) => format!("{base}/embeddings"),
+        None => format!("{trimmed}/embeddings"),
+    }
+}
+
+/// 调用 OpenAI 兼容 /embeddings，批量输入返回等长向量组（按 index 对齐，容忍乱序返回）。
+pub async fn fetch_embeddings(provider:&AiProvider, model:&str, inputs:&[String])->Result<Vec<Vec<f32>>,String>{
+    if inputs.is_empty(){return Ok(vec![]);}
+    let url=embeddings_url(&provider.api_url);
+    let client=build_http_client(15,120,&url)?;
+    let body=serde_json::json!({"model":model,"input":inputs});
+    let mut request=client.post(&url).header("Content-Type","application/json").json(&body);
+    if !provider.api_key.trim().is_empty(){request=request.header("Authorization",format!("Bearer {}",provider.api_key));}
+    let response=request.send().await.map_err(|e|if e.is_timeout(){format!("请求 {} embeddings 超时",provider.name)}else{format!("请求 {} embeddings 失败: {e}",provider.name)})?;
+    let status=response.status(); let text=response.text().await.unwrap_or_default();
+    if !status.is_success(){return Err(friendly_status(status,&text,&provider.name));}
+    let value:serde_json::Value=serde_json::from_str(&text).map_err(|_|format!("{} embeddings 响应不是有效 JSON",provider.name))?;
+    let data=value.get("data").and_then(|v|v.as_array()).ok_or_else(||format!("{} embeddings 响应缺少 data，可能不支持该接口",provider.name))?;
+    let mut out:Vec<(usize,Vec<f32>)>=Vec::with_capacity(data.len());
+    for item in data{
+        let idx=item.get("index").and_then(|v|v.as_u64()).unwrap_or(out.len() as u64) as usize;
+        let emb:Vec<f32>=item.get("embedding").and_then(|v|v.as_array()).ok_or_else(||format!("{} embeddings 响应缺少 embedding 字段",provider.name))?
+            .iter().map(|x|x.as_f64().unwrap_or(0.0) as f32).collect();
+        out.push((idx,emb));
+    }
+    if out.len()!=inputs.len(){return Err(format!("{} embeddings 返回数量不符：期望 {} 条，得到 {} 条",provider.name,inputs.len(),out.len()));}
+    out.sort_by_key(|(i,_)|*i);
+    Ok(out.into_iter().map(|(_,v)|v).collect())
+}
+
 pub async fn test_connection(provider:&AiProvider, model:&str)->Result<ProviderTestResult,String>{
     let started=Instant::now();
     let client=build_http_client(10,30,&provider.api_url)?;
@@ -154,6 +188,38 @@ mod tests {
         assert!(state.cancel("active"));
         assert!(flag.load(Ordering::SeqCst));
         state.finish("active");
+    }
+
+    #[test]
+    fn embeddings_url_from_chat_url() {
+        assert_eq!(embeddings_url("https://api.openai.com/v1/chat/completions"), "https://api.openai.com/v1/embeddings");
+        assert_eq!(embeddings_url("https://x.example.com/v1/chat/completions/"), "https://x.example.com/v1/embeddings");
+        assert_eq!(embeddings_url("http://127.0.0.1:8080/v1"), "http://127.0.0.1:8080/v1/embeddings");
+    }
+
+    #[tokio::test]
+    async fn fetch_embeddings_aligns_by_index() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            // 故意乱序返回，验证按 index 重排。
+            let body = r#"{"data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let vectors = fetch_embeddings(&provider(format!("http://{address}")), "embed-model", &["甲".to_string(), "乙".to_string()])
+            .await
+            .unwrap();
+
+        assert_eq!(vectors, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        server.await.unwrap();
     }
 
     #[tokio::test]

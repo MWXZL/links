@@ -9,6 +9,7 @@ export interface GroupChat { id:string; name:string; avatar:string; member_ids:s
 export interface GroupMessage { id:string; sender_type:"user"|"character"; sender_id?:string; sender_name:string; content:string; attachments?:MessageAttachment[]; ts?:number; reply_to?:ReplyRef|null; reactions?:MessageReaction[]; starred?:boolean; read?:boolean }
 export interface Memory { id:string; scope:string; character_id?:string|null; group_id?:string|null; kind:string; content:string; confidence:number; importance:number; created_at:number; updated_at:number; archived?:boolean }
 export interface ConsolidationReport { merged:number; archived:number; kept:number }
+export interface RagConfig { embedding_provider_id:string; embedding_model:string }
 export interface KnowledgeDocument { id:string; character_id:string; name:string; source_type:string; created_at:number; chunk_count:number }
 export interface RetrievalHit { chunk_id:string; document_id:string; document_name:string; text:string; score:number }
 export interface StreamChunk { request_id:string; delta:string }

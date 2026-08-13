@@ -203,7 +203,23 @@ pub struct KnowledgeChunk {
     pub character_id: String,
     pub ordinal: usize,
     pub text: String,
+    /// 本地 n-gram 稀疏向量：永远保留，作为外部 embedding 不可用时的回退。
     pub vector: HashMap<String, f32>,
+    /// 外部 embedding 稠密向量；为空表示尚未用外部接口索引过。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dense: Vec<f32>,
+    /// 稠密向量来源（"provider_id:model"）；与当前配置不一致时检索会回退本地向量。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vector_source: String,
+}
+
+/// RAG embedding 配置：provider 为空表示使用内置本地 n-gram 向量。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RagConfig {
+    #[serde(default)]
+    pub embedding_provider_id: String,
+    #[serde(default)]
+    pub embedding_model: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

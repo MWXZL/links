@@ -30,6 +30,7 @@ dirs = "5"
 zip = "2"
 
 tiktoken-rs = "0.7"
+pdf-extract = "0.12.0"
 
 # API Key 安全存储：各平台用原生系统凭据后端，避免在 Windows 上拉入 secret-service 依赖。
 [target.'cfg(windows)'.dependencies]

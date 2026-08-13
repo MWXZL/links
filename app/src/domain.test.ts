@@ -32,6 +32,7 @@ describe("frontend domain helpers", () => {
     expect(sourceType("a.JSON")).toBe("json");
     expect(sourceType("a.md")).toBe("markdown");
     expect(sourceType("a.txt")).toBe("txt");
+    expect(sourceType("手册.PDF")).toBe("pdf");
   });
   it("treats .markdown as markdown", () => expect(sourceType("notes.markdown")).toBe("markdown"));
   it("defaults unknown extensions to txt", () => {

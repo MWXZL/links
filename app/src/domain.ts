@@ -90,9 +90,9 @@ export function normalizeMemberOrder(current: string[], selected: string[]): str
   return [...current.filter((x) => selected.includes(x)), ...selected.filter((x) => !current.includes(x))];
 }
 
-export function sourceType(name: string): "json" | "markdown" | "txt" {
+export function sourceType(name: string): "json" | "markdown" | "pdf" | "txt" {
   const n = name.toLowerCase();
-  return n.endsWith(".json") ? "json" : /\.(md|markdown)$/.test(n) ? "markdown" : "txt";
+  return n.endsWith(".json") ? "json" : /\.(md|markdown)$/.test(n) ? "markdown" : n.endsWith(".pdf") ? "pdf" : "txt";
 }
 
 /** Conservative client-side mirror of backend vision whitelist (DeepSeek = false). */

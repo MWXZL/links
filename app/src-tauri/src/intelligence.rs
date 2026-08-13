@@ -252,9 +252,26 @@ pub fn embed(text:&str)->HashMap<String,f32>{
 
 pub fn cosine(a:&HashMap<String,f32>, b:&HashMap<String,f32>)->f32 { if a.len()<b.len(){a.iter().map(|(k,v)|v*b.get(k).unwrap_or(&0.0)).sum()}else{b.iter().map(|(k,v)|v*a.get(k).unwrap_or(&0.0)).sum()} }
 
-pub fn retrieve(query:&str, character_id:&str, chunks:&[KnowledgeChunk], docs:&[KnowledgeDocument], limit:usize)->Vec<RetrievalHit>{
+pub fn dense_cosine(a:&[f32], b:&[f32])->f32 {
+    if a.is_empty()||a.len()!=b.len(){return 0.0;}
+    let dot:f32=a.iter().zip(b).map(|(x,y)|x*y).sum();
+    let na:f32=a.iter().map(|x|x*x).sum::<f32>().sqrt();
+    let nb:f32=b.iter().map(|x|x*x).sum::<f32>().sqrt();
+    if na==0.0||nb==0.0{0.0}else{dot/(na*nb)}
+}
+
+/// 混合检索：块的稠密向量与当前 embedding 源一致时用稠密余弦（阈值 0.15），
+/// 否则回退本地 n-gram 稀疏余弦（阈值 0.03）。重建索引后同一角色的块全部同源，
+/// 两种得分混排只出现在「刚切换接口还没重建」的过渡期。
+pub fn retrieve_hybrid(query:&str, query_dense:Option<&[f32]>, source:&str, character_id:&str, chunks:&[KnowledgeChunk], docs:&[KnowledgeDocument], limit:usize)->Vec<RetrievalHit>{
     let q=embed(query); let names:HashMap<_,_>=docs.iter().map(|d|(d.id.clone(),d.name.clone())).collect();
-    let mut hits:Vec<_>=chunks.iter().filter(|c|c.character_id==character_id).map(|c|RetrievalHit{chunk_id:c.id.clone(),document_id:c.document_id.clone(),document_name:names.get(&c.document_id).cloned().unwrap_or_default(),text:c.text.clone(),score:cosine(&q,&c.vector)}).filter(|h|h.score>0.03).collect();
+    let mut hits:Vec<_>=chunks.iter().filter(|c|c.character_id==character_id).filter_map(|c|{
+        let(score,min)=match query_dense{
+            Some(qd) if !source.is_empty()&&c.vector_source==source&&!c.dense.is_empty()=>(dense_cosine(qd,&c.dense),0.15),
+            _=>(cosine(&q,&c.vector),0.03),
+        };
+        if score>min{Some(RetrievalHit{chunk_id:c.id.clone(),document_id:c.document_id.clone(),document_name:names.get(&c.document_id).cloned().unwrap_or_default(),text:c.text.clone(),score})}else{None}
+    }).collect();
     hits.sort_by(|a,b|b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal)); hits.truncate(limit); hits
 }
 
@@ -504,7 +521,21 @@ pub fn attachment_summary(attachments: &[crate::models::MessageAttachment]) -> S
 mod tests { use super::*;
  #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),attachments:vec![],ts:None,meta:None,..Default::default()}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
  #[test] fn memory_extract_and_dedupe(){let c=extract_memory_candidates("我喜欢红茶");assert_eq!(c[0].0,"preference");}
- #[test] fn local_embedding_retrieves_relevant_chunk(){let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:1}];let chunks=vec![KnowledgeChunk{id:"x".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶")}];assert_eq!(retrieve("红茶", "c", &chunks,&docs,3).len(),1);}
+ #[test] fn local_embedding_retrieves_relevant_chunk(){let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:1}];let chunks=vec![KnowledgeChunk{id:"x".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶"),dense:vec![],vector_source:String::new()}];assert_eq!(retrieve_hybrid("红茶",None,"","c",&chunks,&docs,3).len(),1);}
+ #[test] fn dense_cosine_basics(){assert!((dense_cosine(&[1.0,0.0],&[2.0,0.0])-1.0).abs()<1e-6);assert_eq!(dense_cosine(&[1.0,0.0],&[0.0,1.0]),0.0);assert_eq!(dense_cosine(&[],&[1.0]),0.0);assert_eq!(dense_cosine(&[1.0],&[1.0,0.0]),0.0);}
+ #[test] fn hybrid_prefers_matching_dense_and_falls_back_local(){
+  let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:2}];
+  let chunks=vec![
+   KnowledgeChunk{id:"x1".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶"),dense:vec![1.0,0.0],vector_source:"openai:embed-m".into()},
+   KnowledgeChunk{id:"x2".into(),document_id:"d".into(),character_id:"c".into(),ordinal:1,text:"数据库索引原理".into(),vector:embed("数据库索引原理"),dense:vec![0.0,1.0],vector_source:"openai:embed-m".into()},
+  ];
+  // 源一致：走稠密向量，与查询向量同向的 x1 命中且得分高，正交的 x2 被阈值挡掉。
+  let hits=retrieve_hybrid("任意查询",Some(&[1.0,0.0]),"openai:embed-m","c",&chunks,&docs,3);
+  assert_eq!(hits.len(),1);assert_eq!(hits[0].chunk_id,"x1");assert!(hits[0].score>0.99);
+  // 源不一致（刚切换接口还没重建）：回退本地 n-gram，仍能按文本找到红茶块。
+  let fallback=retrieve_hybrid("红茶",Some(&[1.0,0.0]),"qwen:other-m","c",&chunks,&docs,3);
+  assert_eq!(fallback[0].chunk_id,"x1");
+ }
  #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
  #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string())];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
  #[test] fn repetition_flags_near_duplicate(){let recent=vec!["我今天去钓鱼了很开心".to_string()];assert!(is_repetitive("我今天去钓鱼了，很开心",&recent));assert!(!is_repetitive("完全不同的另一句话题",&recent));}

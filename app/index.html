@@ -140,6 +140,7 @@
         <div class="font-size-row"><span class="font-size-label" title="界面主题">主题</span><div id="theme-picker" class="font-size-picker" role="group" aria-label="界面主题"><button type="button" data-theme="light">浅色</button><button type="button" data-theme="dark">深色</button><button type="button" data-theme="system">跟随系统</button></div></div>
         <div class="font-size-row"><span class="font-size-label" title="我的昵称">我的昵称</span><input id="me-name" class="me-input" maxlength="12" placeholder="我" spellcheck="false" /></div>
         <div class="font-size-row"><span class="font-size-label" title="我的头像（一个 emoji）">我的头像</span><input id="me-avatar" class="me-input" maxlength="4" placeholder="🙂" spellcheck="false" /></div>
+        <div class="font-size-row rag-row"><span class="font-size-label" title="资料库检索使用的向量来源；外部接口按其定价计费，调用失败会自动回退本地检索">资料向量</span><select id="rag-provider" class="rag-select"><option value="">内置本地（默认）</option></select><input id="rag-model" class="me-input rag-model" placeholder="embedding 模型 ID" spellcheck="false" /><button type="button" id="rag-apply" class="btn ghost small">应用并重建索引</button></div>
         <div id="provider-list" class="provider-list"></div>
         <button id="add-provider" class="btn ghost provider-add">＋ 添加自定义接口</button>
         <div id="key-error" class="key-error"></div>
@@ -218,8 +219,8 @@
     <div id="knowledge-overlay" class="overlay hidden">
       <div class="modal modal-wide manager-modal">
         <button id="knowledge-close" class="modal-close">✕</button><h2>本地资料库</h2>
-        <p class="modal-desc">导入 TXT、Markdown 或 JSON。内容会在本机切块并建立轻量向量索引，群聊中每个角色只检索自己的资料。</p>
-        <div class="field field-row"><input id="knowledge-file" type="file" accept=".txt,.md,.markdown,.json,text/plain,text/markdown,application/json" /><button id="knowledge-import" class="btn primary">导入并索引</button></div>
+        <p class="modal-desc">导入 TXT、Markdown、JSON 或 PDF（取正文文本）。内容会在本机切块并建立向量索引，群聊中每个角色只检索自己的资料。若在设置中配置了外部 embedding 接口，索引与检索会使用该接口，失败时自动回退本地向量。</p>
+        <div class="field field-row"><input id="knowledge-file" type="file" accept=".txt,.md,.markdown,.json,.pdf,text/plain,text/markdown,application/json,application/pdf" /><button id="knowledge-import" class="btn primary">导入并索引</button></div>
         <div id="knowledge-docs" class="manager-list"></div>
         <div class="retrieval-debug"><label>检索调试</label><div class="field-row"><input id="retrieval-query" class="field-grow" placeholder="输入查询，查看命中的资料块" /><button id="retrieval-run" class="btn ghost">检索</button></div><div id="retrieval-results" class="manager-list compact"></div></div>
         <div id="knowledge-error" class="key-error"></div>

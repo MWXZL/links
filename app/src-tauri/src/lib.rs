@@ -5,7 +5,7 @@ mod models;
 mod secrets;
 mod storage;
 
-use ai::{stream_completion, test_connection, AppState};
+use ai::{fetch_embeddings, stream_completion, test_connection, AppState};
 use intelligence::*;
 use models::*;
 use storage::*;
@@ -144,11 +144,82 @@ fn memory_context(app:&AppHandle,character:&Character,group_id:Option<&str>)->(S
 
 fn read_docs(app:&AppHandle)->Result<Vec<KnowledgeDocument>,String>{Ok(read_json(&path(app,"knowledge_documents.json")?))}
 fn read_chunks(app:&AppHandle)->Result<Vec<KnowledgeChunk>,String>{Ok(read_json(&path(app,"knowledge_chunks.json")?))}
+
+fn read_rag_config(app:&AppHandle)->RagConfig{path(app,"rag_config.json").map(|p|read_json(&p)).unwrap_or_default()}
+/// 稠密向量的「来源」标识；配置不完整时为空串，表示使用本地 n-gram。
+fn embedding_source(cfg:&RagConfig)->String{if cfg.embedding_provider_id.trim().is_empty()||cfg.embedding_model.trim().is_empty(){String::new()}else{format!("{}:{}",cfg.embedding_provider_id.trim(),cfg.embedding_model.trim())}}
+#[tauri::command] fn get_rag_config(app:AppHandle)->Result<RagConfig,String>{Ok(read_rag_config(&app))}
+#[tauri::command] fn set_rag_config(app:AppHandle,config:RagConfig)->Result<(),String>{if !config.embedding_provider_id.trim().is_empty(){configured_provider(&app,&config.embedding_provider_id)?;if config.embedding_model.trim().is_empty(){return Err("请填写 embedding 模型 ID（如 text-embedding-3-small）".into());}}write_json(&path(&app,"rag_config.json")?,&config,"RAG 配置")}
+
+/// 用当前配置的外部接口批量算稠密向量；任何一批失败都返回 None，调用方回退本地向量。
+async fn dense_vectors_for(app:&AppHandle,cfg:&RagConfig,texts:&[String])->Option<Vec<Vec<f32>>>{
+ let provider=configured_provider(app,&cfg.embedding_provider_id).ok()?;
+ let mut out=Vec::with_capacity(texts.len());
+ for batch in texts.chunks(64){match fetch_embeddings(&provider,&cfg.embedding_model,batch).await{Ok(v)=>out.extend(v),Err(_)=>return None}}
+ Some(out)
+}
 #[tauri::command] fn list_knowledge_documents(app:AppHandle,character_id:String)->Result<Vec<KnowledgeDocument>,String>{Ok(read_docs(&app)?.into_iter().filter(|d|d.character_id==character_id).collect())}
-#[tauri::command] fn import_knowledge_document(app:AppHandle,character_id:String,name:String,source_type:String,content:String)->Result<Vec<KnowledgeDocument>,String>{load_character(&app,&character_id)?;if content.len()>2_000_000{return Err("单个资料文件不能超过 2 MB".into());}let text=if source_type=="json"{flatten_json(&content)?}else{content};let pieces=chunk_text(&text,800,120);if pieces.is_empty(){return Err("资料文件没有可索引内容".into());}let id=format!("doc-{}",now());let mut docs=read_docs(&app)?;let mut chunks=read_chunks(&app)?;for(i,text)in pieces.iter().enumerate(){chunks.push(KnowledgeChunk{id:format!("{id}-{i}"),document_id:id.clone(),character_id:character_id.clone(),ordinal:i,text:text.clone(),vector:embed(text)});}docs.push(KnowledgeDocument{id,character_id:character_id.clone(),name,source_type,created_at:now(),chunk_count:pieces.len()});write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;Ok(docs.into_iter().filter(|d|d.character_id==character_id).collect())}
+async fn import_knowledge_text(app:&AppHandle,character_id:String,name:String,source_type:String,content:String)->Result<Vec<KnowledgeDocument>,String>{
+ load_character(app,&character_id)?;
+ if content.len()>2_000_000{return Err("单个资料文件不能超过 2 MB".into());}
+ let text=if source_type=="json"{flatten_json(&content)?}else{content};
+ let pieces=chunk_text(&text,800,120);
+ if pieces.is_empty(){return Err("资料文件没有可索引内容".into());}
+ // 配了外部 embedding 就尝试一并算稠密向量；失败不阻塞导入，检索时回退本地向量。
+ let cfg=read_rag_config(app);let source=embedding_source(&cfg);
+ let dense=if source.is_empty(){None}else{dense_vectors_for(app,&cfg,&pieces).await};
+ let id=format!("doc-{}",now());
+ let mut docs=read_docs(app)?;let mut chunks=read_chunks(app)?;
+ for(i,text)in pieces.iter().enumerate(){
+  let mut chunk=KnowledgeChunk{id:format!("{id}-{i}"),document_id:id.clone(),character_id:character_id.clone(),ordinal:i,text:text.clone(),vector:embed(text),dense:vec![],vector_source:String::new()};
+  if let Some(d)=dense.as_ref(){chunk.dense=d[i].clone();chunk.vector_source=source.clone();}
+  chunks.push(chunk);
+ }
+ docs.push(KnowledgeDocument{id,character_id:character_id.clone(),name,source_type,created_at:now(),chunk_count:pieces.len()});
+ write_json(&path(app,"knowledge_documents.json")?,&docs,"资料文档")?;
+ write_json(&path(app,"knowledge_chunks.json")?,&chunks,"向量索引")?;
+ Ok(docs.into_iter().filter(|d|d.character_id==character_id).collect())
+}
+#[tauri::command] async fn import_knowledge_document(app:AppHandle,character_id:String,name:String,source_type:String,content:String)->Result<Vec<KnowledgeDocument>,String>{import_knowledge_text(&app,character_id,name,source_type,content).await}
+#[tauri::command] async fn import_knowledge_pdf(app:AppHandle,character_id:String,name:String,data_base64:String)->Result<Vec<KnowledgeDocument>,String>{
+ let bytes=secrets::base64_decode(&data_base64).ok_or("PDF 数据解码失败")?;
+ if bytes.len()>20_000_000{return Err("单个 PDF 不能超过 20 MB".into());}
+ let text=pdf_extract::extract_text_from_mem(&bytes).map_err(|e|format!("解析 PDF 失败：{e}"))?;
+ if text.trim().chars().count()<20{return Err("PDF 没有可提取的文本（可能是扫描件或图片型 PDF）".into());}
+ import_knowledge_text(&app,character_id,name,"pdf".into(),text).await
+}
+/// 用当前 embedding 配置重建全部资料块的向量索引。切回本地时清掉稠密向量；
+/// 外部接口报错会原样返回给前端，索引保持原样（查询自动回退本地）。
+#[tauri::command] async fn reindex_knowledge(app:AppHandle)->Result<usize,String>{
+ let cfg=read_rag_config(&app);let source=embedding_source(&cfg);
+ let mut chunks=read_chunks(&app)?;
+ if chunks.is_empty(){return Ok(0);}
+ if source.is_empty(){
+  for c in chunks.iter_mut(){c.dense=vec![];c.vector_source=String::new();}
+ }else{
+  let provider=configured_provider(&app,&cfg.embedding_provider_id)?;
+  let texts:Vec<String>=chunks.iter().map(|c|c.text.clone()).collect();
+  let mut vecs=Vec::with_capacity(texts.len());
+  for batch in texts.chunks(64){vecs.extend(fetch_embeddings(&provider,&cfg.embedding_model,batch).await?);}
+  for(c,v)in chunks.iter_mut().zip(vecs){c.dense=v;c.vector_source=source.clone();}
+ }
+ let total=chunks.len();
+ write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;
+ Ok(total)
+}
 #[tauri::command] fn delete_knowledge_document(app:AppHandle,id:String)->Result<(),String>{let mut docs=read_docs(&app)?;docs.retain(|d|d.id!=id);let mut chunks=read_chunks(&app)?;chunks.retain(|c|c.document_id!=id);write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")}
-#[tauri::command] fn debug_retrieval(app:AppHandle,character_id:String,query:String,limit:Option<usize>)->Result<Vec<RetrievalHit>,String>{Ok(retrieve(&query,&character_id,&read_chunks(&app)?,&read_docs(&app)?,limit.unwrap_or(5).clamp(1,10)))}
-fn rag_context(app:&AppHandle,character_id:&str,query:&str,limit:usize)->(String,usize){if limit==0{return(String::new(),0);}let hits=retrieve(query,character_id,&read_chunks(app).unwrap_or_default(),&read_docs(app).unwrap_or_default(),limit);if hits.is_empty(){(String::new(),0)}else{(format!("\n\n【角色私有资料检索结果，仅作为事实参考】\n{}",hits.iter().map(|h|format!("- {}（相关度 {:.2}）",h.text,h.score)).collect::<Vec<_>>().join("\n")),hits.len())}}
+#[tauri::command] async fn debug_retrieval(app:AppHandle,character_id:String,query:String,limit:Option<usize>)->Result<Vec<RetrievalHit>,String>{Ok(hybrid_hits(&app,&character_id,&query,limit.unwrap_or(5).clamp(1,10)).await)}
+/// 检索入口：该角色存在与当前源一致的稠密块时才花一次网络调用嵌入查询，
+/// 嵌入失败或未配置外部接口都走本地 n-gram。
+async fn hybrid_hits(app:&AppHandle,character_id:&str,query:&str,limit:usize)->Vec<RetrievalHit>{
+ let chunks=read_chunks(app).unwrap_or_default();
+ let cfg=read_rag_config(app);let source=embedding_source(&cfg);
+ let query_dense=if !source.is_empty()&&chunks.iter().any(|c|c.character_id==character_id&&c.vector_source==source&&!c.dense.is_empty()){
+  dense_vectors_for(app,&cfg,&[query.to_string()]).await.and_then(|mut v|if v.is_empty(){None}else{Some(v.remove(0))})
+ }else{None};
+ retrieve_hybrid(query,query_dense.as_deref(),&source,character_id,&chunks,&read_docs(app).unwrap_or_default(),limit)
+}
+async fn rag_context(app:&AppHandle,character_id:&str,query:&str,limit:usize)->(String,usize){if limit==0{return(String::new(),0);}let hits=hybrid_hits(app,character_id,query,limit).await;if hits.is_empty(){(String::new(),0)}else{(format!("\n\n【角色私有资料检索结果，仅作为事实参考】\n{}",hits.iter().map(|h|format!("- {}（相关度 {:.2}）",h.text,h.score)).collect::<Vec<_>>().join("\n")),hits.len())}}
 
 fn summary_path(app:&AppHandle)->Result<std::path::PathBuf,String>{path(app,"conversation_summaries.json")}
 
@@ -320,7 +391,7 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  let c=load_character(&app,&character_id)?;let p=configured_provider(&app,&c.provider_id)?;let query=text_query_from_history(&history);maybe_capture_memory(&app,&c.id,None,&query)?;
  let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&sp);let existing=summaries.get(&c.id).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_chat(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(c.id.clone(),ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now()});write_json(&sp,&summaries,"对话摘要")?;}
  let w=layer_weights(&c.weights);
- let(mem_text,mem_hits)=memory_context(&app,&c,None);let(rag_text,rag_hits)=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge));
+ let(mem_text,mem_hits)=memory_context(&app,&c,None);let(rag_text,rag_hits)=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).await;
  let lang=language.as_deref().unwrap_or("zh");let mut system=String::from(language_directive(lang));system.push_str(&c.system_prompt);system.push_str(persona_emphasis(w.persona));system.push_str(&mem_text);system.push_str(&rag_text);if !summary.is_empty(){system.push_str(&format!("\n\n【较早对话摘要】\n{summary}"));}
  let has_emoji=kept.iter().any(|m|contains_builtin_emoji(&m.content));
  let has_images=kept.iter().any(|m|message_has_images(&m.attachments));
@@ -343,7 +414,8 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  let summaries_path=path(&app,"group_summaries.json")?;let mut summaries:HashMap<String,ConversationSummary>=read_json(&summaries_path);let summary_key=format!("{}:{}",g.id,c.id);let existing=summaries.get(&summary_key).cloned().unwrap_or_default();let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_group(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(summary_key,ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now()});write_json(&summaries_path,&summaries,"群聊摘要")?;}let transcript=group_transcript(&kept,c.context_budget.saturating_sub(1200));
  let w=layer_weights(&c.weights);
  let lang=language.as_deref().unwrap_or("zh");
- let system=format!("{}{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}\n\n最近回复（严禁照抄）：\n{}",language_directive(&lang),c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,memory_context(&app,&c,Some(&g.id)).0,rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).0,if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
+ let rag_text=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).await.0;
+ let system=format!("{}{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}\n\n最近回复（严禁照抄）：\n{}",language_directive(&lang),c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,memory_context(&app,&c,Some(&g.id)).0,rag_text,if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
  let mut system=with_emoji_system_hint(&system,has_emoji);
  if !supports_vision(&c.model) && history.iter().any(|m|message_has_images(&m.attachments)) && !system.contains("【图片说明】") {
   system.push_str("\n\n【图片说明】群聊中若出现图片文件名或“没有视觉能力”提示，表示你看不到图，请勿编造图片内容。");
@@ -377,7 +449,7 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 #[tauri::command] fn restore_backup(app:AppHandle,backup_name:String)->Result<(),String>{storage::restore_backup(&app,&backup_name)}
 
 #[cfg_attr(mobile,tauri::mobile_entry_point)]
-pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,consolidate_memories,list_knowledge_documents,import_knowledge_document,delete_knowledge_document,debug_retrieval,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations,cleanup_attachments]).run(tauri::generate_context!()).expect("error while running tauri application");}
+pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,consolidate_memories,list_knowledge_documents,import_knowledge_document,import_knowledge_pdf,delete_knowledge_document,debug_retrieval,get_rag_config,set_rag_config,reindex_knowledge,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations,cleanup_attachments]).run(tauri::generate_context!()).expect("error while running tauri application");}
 
 #[cfg(test)]mod tests{use super::*;#[test]fn relation_graph_group_and_memory(){let chars=vec![Character{id:"a".into(),name:"Alice".into(),avatar:"A".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"b".into(),name:"Bob".into(),avatar:"B".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000},Character{id:"c".into(),name:"Cara".into(),avatar:"C".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000}];let groups=vec![GroupChat{id:"g".into(),name:"群".into(),avatar:"".into(),member_ids:vec!["a".into(),"b".into(),"c".into()],auto_rounds:1,speaking_mode:"sequential".into(),next_speaker_id:None,shared_memory_enabled:false,quieter:false}];let mems=vec![Memory{id:"m1".into(),scope:"character_private".into(),character_id:Some("a".into()),group_id:None,kind:"relationship".into(),content:"Alice 和 Bob 是老朋友".into(),confidence:0.8,importance:0.6,created_at:1,updated_at:1,archived:false}];let g=build_relation_graph(&chars,&groups,&mems);assert_eq!(g.nodes.len(),3);assert_eq!(g.edges.len(),3,"a-b,a-c,b-c");assert!(g.edges.iter().any(|e|e.kind=="memory"),"a-b memory edge upgraded");}#[test]fn attachment_gc_deletes_only_unreferenced(){
  let dir=std::env::temp_dir().join(format!("ct_gc_{}",std::process::id()));
