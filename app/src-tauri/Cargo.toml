@@ -33,6 +33,10 @@ tiktoken-rs = "0.7"
 pdf-extract = "0.12.0"
 
 # API Key 安全存储：各平台用原生系统凭据后端，避免在 Windows 上拉入 secret-service 依赖。
+[dev-dependencies]
+# 测试专用：启用 tauri 的 MockRuntime，让单测可以驱动真实命令层（发布构建不含）。
+tauri = { version = "2", features = ["test"] }
+
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 

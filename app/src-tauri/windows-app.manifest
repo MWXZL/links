@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- 应用清单：与 tauri-build 默认清单等价（Common-Controls v6 依赖）。
+     由 build.rs 通过链接器参数统一嵌入生产 exe 与测试 exe：
+     muda（tauri 菜单层）导入的 TaskDialogIndirect 只存在于 comctl32 v6，
+     测试二进制若无清单会在进程加载时报 STATUS_ENTRYPOINT_NOT_FOUND，
+     而 cargo 没有只作用于 lib 单测目标的清单机制（cargo#10937）。 -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+</assembly>

@@ -5,8 +5,8 @@
 //! `secrets.dat`，以轻量混淆保存。Key 永远不写入 `ai_providers.json`。
 
 use crate::storage::{config_dir, is_portable, read_json, write_json};
+use crate::AppHandle;
 use std::collections::HashMap;
-use tauri::AppHandle;
 
 const SERVICE: &str = "CharacterTheater";
 const FALLBACK_FILE: &str = "secrets.dat";

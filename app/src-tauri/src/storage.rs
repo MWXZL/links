@@ -1,9 +1,47 @@
+use crate::AppHandle;
 use serde::{de::DeserializeOwned, Serialize};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use tauri::AppHandle;
 use zip::write::SimpleFileOptions;
+
+/// 测试专用数据目录改道：命令层单测把整个数据目录指到独立临时目录，
+/// 同时让进程被视作便携模式（secrets 落文件、绝不写系统凭据管理器）。
+/// 通过内部互斥锁把使用改道的测试串行化，Drop 时还原并清理目录。
+/// 整个模块仅在测试编译存在，发布构建行为不变。
+#[cfg(test)]
+pub(crate) mod test_env {
+    use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
+
+    static OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn current() -> Option<PathBuf> {
+        OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(crate) struct DataDirGuard {
+        _serial: MutexGuard<'static, ()>,
+        pub(crate) dir: PathBuf,
+    }
+
+    pub(crate) fn scoped_data_dir(tag: &str) -> DataDirGuard {
+        let serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("ct-cmd-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("创建测试数据目录失败");
+        *OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir.clone());
+        DataDirGuard { _serial: serial, dir }
+    }
+
+    impl Drop for DataDirGuard {
+        fn drop(&mut self) {
+            *OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
 
 /// 便携模式：exe 同级存在 `portable.txt` 标记，或已存在 `data` 目录（兼容旧安装）。
 /// 便携模式下数据放在 exe 同级 `data/`，可随程序整体拷贝迁移。
@@ -19,6 +57,10 @@ fn portable_data_dir() -> Option<PathBuf> {
 }
 
 pub fn is_portable() -> bool {
+    #[cfg(test)]
+    if test_env::current().is_some() {
+        return true;
+    }
     portable_data_dir().is_some()
 }
 
@@ -29,6 +71,11 @@ fn installed_data_dir() -> Result<PathBuf, String> {
 }
 
 pub fn config_dir(_app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(dir) = test_env::current() {
+        fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+        return Ok(dir);
+    }
     let dir = match portable_data_dir() {
         Some(d) => d,
         None => installed_data_dir()?,

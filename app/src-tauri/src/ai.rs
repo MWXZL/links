@@ -3,7 +3,8 @@ use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use crate::AppHandle;
+use tauri::Emitter;
 
 #[derive(Default)]
 pub struct AppState { pub cancellations: Mutex<HashMap<String, Arc<AtomicBool>>> }
@@ -135,7 +136,7 @@ pub async fn stream_completion(app:&AppHandle,state:&AppState,provider:&AiProvid
         let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled:true});
         return Ok(String::new());
     }
-    let result=stream_inner(app,provider,model,temperature,messages,request_id,&flag).await;
+    let result=stream_inner(app,provider,model,temperature,messages,request_id,&flag,Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS)).await;
     let cancelled=flag.load(Ordering::SeqCst); state.finish(request_id);
     let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled});
     result
@@ -164,7 +165,7 @@ fn drain_sse_deltas(buf: &mut Vec<u8>) -> (Vec<String>, bool) {
     (deltas, false)
 }
 
-async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,flag:&AtomicBool)->Result<String,String>{
+async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,flag:&AtomicBool,idle_timeout:Duration)->Result<String,String>{
     let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"stream":true});
     let client=build_stream_client(20,&provider.api_url)?;
     let response=request_builder(&client,provider,&body).send().await.map_err(|e|if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)})?;
@@ -185,8 +186,8 @@ async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature
             _ = tokio::time::sleep(Duration::from_millis(80)) => {
                 if flag.load(Ordering::SeqCst) { return Ok(output); }
                 // 空闲超时：慢推理长回复不受总时长限制，但两段数据之间不该沉默太久。
-                if last_data.elapsed() > Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS) {
-                    return Err(format!("{} 响应中断（{} 秒无数据）", provider.name, STREAM_IDLE_TIMEOUT_SECS));
+                if last_data.elapsed() > idle_timeout {
+                    return Err(format!("{} 响应中断（{} 秒无数据）", provider.name, idle_timeout.as_secs()));
                 }
                 continue;
             }
@@ -363,6 +364,175 @@ mod tests {
             error.contains("无法连接 Mock") || error.contains("连接 Mock 超时") || error.contains("测试 Mock 失败"),
             "unexpected error: {error}"
         );
+    }
+
+    // ---- 流式集成测试：真实 TCP + MockRuntime 句柄驱动 stream_completion 全路径 ----
+
+    fn sse_line(delta: &str) -> Vec<u8> {
+        format!("data: {}\n", serde_json::json!({"choices":[{"delta":{"content":delta}}]})).into_bytes()
+    }
+
+    /// 本地脚本化 HTTP 服务器：按 (延迟ms, 字节) 序列下发响应体，可在结尾保持连接沉默。
+    /// accept 循环允许同一测试内的多次请求（如后台润色任务）。
+    async fn spawn_script_server(
+        status_line: &'static str,
+        content_type: &'static str,
+        script: Vec<(u64, Vec<u8>)>,
+        hold_open_ms: u64,
+    ) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let script = script.clone();
+                tokio::spawn(async move {
+                    let mut request = [0_u8; 8192];
+                    let _ = socket.read(&mut request).await;
+                    let head = format!("{status_line}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+                    if socket.write_all(head.as_bytes()).await.is_err() { return; }
+                    for (delay_ms, bytes) in script {
+                        if delay_ms > 0 { tokio::time::sleep(Duration::from_millis(delay_ms)).await; }
+                        if socket.write_all(&bytes).await.is_err() { return; }
+                        let _ = socket.flush().await;
+                    }
+                    if hold_open_ms > 0 { tokio::time::sleep(Duration::from_millis(hold_open_ms)).await; }
+                });
+            }
+        });
+        addr
+    }
+
+    struct EventTap {
+        deltas: Arc<Mutex<Vec<String>>>,
+        dones: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn tap_stream_events(handle: &crate::AppHandle) -> EventTap {
+        use tauri::Listener;
+        let deltas: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let dones: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let sink = deltas.clone();
+            handle.listen_any("stream-chunk", move |e| sink.lock().unwrap().push(e.payload().to_string()));
+        }
+        {
+            let sink = dones.clone();
+            handle.listen_any("stream-done", move |e| sink.lock().unwrap().push(e.payload().to_string()));
+        }
+        EventTap { deltas, dones }
+    }
+
+    fn joined_deltas(tap: &EventTap, request_id: &str) -> String {
+        tap.deltas.lock().unwrap().iter()
+            .filter_map(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+            .filter(|v| v["request_id"] == request_id)
+            .map(|v| v["delta"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn done_cancelled(tap: &EventTap, request_id: &str) -> bool {
+        let dones = tap.dones.lock().unwrap();
+        let payload = dones.iter().find(|p| p.contains(request_id)).expect("应有 stream-done 事件");
+        serde_json::from_str::<serde_json::Value>(payload).unwrap()["cancelled"].as_bool().unwrap()
+    }
+
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+    }
+
+    #[test]
+    fn stream_completion_reassembles_fragmented_sse_over_real_network() {
+        let app = crate::test_app();
+        let handle = app.handle().clone();
+        let tap = tap_stream_events(&handle);
+        let state = AppState::default();
+        let out = test_runtime().block_on(async {
+            let line = sse_line("你好");
+            // 在「好」(E5 A5 BD) 的字节序列中间切开，模拟真实网络分片截断多字节字符。
+            let cut = line.iter().position(|&b| b == 0xE5).unwrap() + 1;
+            let script = vec![
+                (0, line[..cut].to_vec()),
+                (30, line[cut..].to_vec()),
+                (30, sse_line("世界")),
+                (30, b"data: [DONE]\n".to_vec()),
+            ];
+            let addr = spawn_script_server("HTTP/1.1 200 OK", "text/event-stream", script, 0).await;
+            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-frag").await.unwrap()
+        });
+        assert_eq!(out, "你好世界");
+        assert_eq!(joined_deltas(&tap, "req-frag"), "你好世界", "事件增量与返回值一致，无乱码");
+        assert!(!done_cancelled(&tap, "req-frag"));
+    }
+
+    #[test]
+    fn cancel_mid_stream_returns_partial_output_promptly() {
+        let app = crate::test_app();
+        let handle = app.handle().clone();
+        let tap = tap_stream_events(&handle);
+        let state = AppState::default();
+        let started = Instant::now();
+        let out = test_runtime().block_on(async {
+            // 只发第一段，之后连接保持沉默 30 秒：若取消失效，用时断言会明确失败。
+            let script = vec![(0, sse_line("第一段"))];
+            let addr = spawn_script_server("HTTP/1.1 200 OK", "text/event-stream", script, 30_000).await;
+            let mock = provider(format!("http://{addr}"));
+            let stream = stream_completion(&handle, &state, &mock, "m", 0.7, vec![], "req-cancel");
+            let first_chunk = tap.deltas.clone();
+            let canceller = async {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while first_chunk.lock().unwrap().is_empty() {
+                    assert!(Instant::now() < deadline, "5 秒内未收到首个增量");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                state.cancel("req-cancel");
+            };
+            let (result, _) = tokio::join!(stream, canceller);
+            result.unwrap()
+        });
+        assert_eq!(out, "第一段", "取消返回已产出的部分文本");
+        assert!(started.elapsed() < Duration::from_secs(10), "取消应立即返回，而不是等服务器挂断");
+        assert!(done_cancelled(&tap, "req-cancel"), "done 事件应标记 cancelled");
+    }
+
+    #[test]
+    fn silent_stream_hits_idle_timeout() {
+        let app = crate::test_app();
+        let handle = app.handle().clone();
+        let err = test_runtime().block_on(async {
+            let script = vec![(0, sse_line("开头"))];
+            let addr = spawn_script_server("HTTP/1.1 200 OK", "text/event-stream", script, 20_000).await;
+            let flag = AtomicBool::new(false);
+            stream_inner(&handle, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-idle", &flag, Duration::from_millis(400)).await.unwrap_err()
+        });
+        assert!(err.contains("响应中断"), "空闲超时应给出断流错误：{err}");
+    }
+
+    #[test]
+    fn non_sse_response_falls_back_to_single_chunk() {
+        let app = crate::test_app();
+        let handle = app.handle().clone();
+        let tap = tap_stream_events(&handle);
+        let state = AppState::default();
+        let out = test_runtime().block_on(async {
+            let body = serde_json::json!({"choices":[{"message":{"content":"整段回复"}}]}).to_string().into_bytes();
+            let addr = spawn_script_server("HTTP/1.1 200 OK", "application/json", vec![(0, body)], 0).await;
+            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-json").await.unwrap()
+        });
+        assert_eq!(out, "整段回复");
+        assert_eq!(joined_deltas(&tap, "req-json"), "整段回复", "非流式响应作为单个增量发给前端");
+    }
+
+    #[test]
+    fn http_error_status_maps_to_friendly_message() {
+        let app = crate::test_app();
+        let handle = app.handle().clone();
+        let state = AppState::default();
+        let err = test_runtime().block_on(async {
+            let addr = spawn_script_server("HTTP/1.1 401 Unauthorized", "application/json", vec![(0, b"{}".to_vec())], 0).await;
+            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-401").await.unwrap_err()
+        });
+        assert!(err.contains("鉴权失败"), "401 应映射为可读的鉴权错误：{err}");
     }
 }
 

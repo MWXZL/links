@@ -1,3 +1,7 @@
+// 测试编译下 run()（命令注册处）被门控，未被测试直接调用的命令会报 dead_code；
+// 正常构建不受影响，仍完整检查死代码。
+#![cfg_attr(test, allow(dead_code))]
+
 mod ai;
 mod intelligence;
 mod migrations;
@@ -11,7 +15,24 @@ use models::*;
 use storage::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use tauri::{AppHandle, State};
+use tauri::State;
+
+/// 生产构建即 Wry 句柄（与历史行为完全一致）；测试编译换成 MockRuntime，
+/// 让单测能构造真实 AppHandle 驱动命令层。发布二进制不含任何 mock 代码。
+#[cfg(not(test))]
+pub type AppHandle = tauri::AppHandle<tauri::Wry>;
+#[cfg(test)]
+pub type AppHandle = tauri::AppHandle<tauri::test::MockRuntime>;
+
+/// 测试专用：构造带 AppState 的 MockRuntime 应用，配合 `storage::test_env`
+/// 的数据目录改道即可在临时目录里驱动真实命令函数。
+#[cfg(test)]
+pub(crate) fn test_app() -> tauri::App<tauri::test::MockRuntime> {
+    tauri::test::mock_builder()
+        .manage(AppState::default())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("构建 mock 应用失败")
+}
 
 const EXAMPLE_CHARACTERS_JSON:&str=include_str!("../../characters/examples.json");
 const EXAMPLE_SEED_MARKER:&str="example_characters_v4.seeded";
@@ -639,6 +660,9 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 #[tauri::command] fn list_backups(app:AppHandle)->Result<Vec<(String,u64)>,String>{storage::list_backups(&app)}
 #[tauri::command] fn restore_backup(app:AppHandle,backup_name:String)->Result<(),String>{storage::restore_backup(&app,&backup_name)}
 
+// cfg(not(test))：测试编译下 AppHandle 别名为 MockRuntime，与 Wry Builder 不兼容；
+// run() 只在正常构建里编译（main.rs 走的就是正常构建的 lib）。
+#[cfg(not(test))]
 #[cfg_attr(mobile,tauri::mobile_entry_point)]
 pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,consolidate_memories,extract_memories_llm,list_knowledge_documents,import_knowledge_document,import_knowledge_pdf,delete_knowledge_document,debug_retrieval,get_rag_config,set_rag_config,reindex_knowledge,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,list_session_previews,search_sessions,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations,cleanup_attachments]).run(tauri::generate_context!()).expect("error while running tauri application");}
 
@@ -679,3 +703,246 @@ pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_
  assert!(!is_safe_attachment_rel("..\\up.png"));
  assert!(!is_safe_attachment_rel("img.png:stream"));
 }#[test]fn legacy_character_defaults(){let v=serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});let c:Character=serde_json::from_value(v).unwrap();assert_eq!(c.provider_id,"deepseek");assert!(c.memory_enabled);}#[test]fn presets(){let ids:HashSet<_>=default_providers().into_iter().map(|p|p.id).collect();for id in ["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom"]{assert!(ids.contains(id));}}}
+
+/// 命令层集成测试：MockRuntime 句柄 + 临时数据目录 + 本地 mock 模型服务器，
+/// 驱动真实命令函数全路径（此前 e2e-mock 只测文件读写，未覆盖 Rust 命令层）。
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use crate::storage::test_env;
+    use tauri::Manager;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+    }
+
+    fn fixture_character(id: &str, provider_id: &str, context_budget: usize) -> Character {
+        Character {
+            id: id.into(),
+            name: format!("角色{id}"),
+            avatar: "🤖".into(),
+            greeting: String::new(),
+            provider_id: provider_id.into(),
+            model: "m".into(),
+            temperature: 0.7,
+            system_prompt: "测试角色".into(),
+            weights: serde_json::json!({}),
+            memory_enabled: false,
+            memory_strength: 0.5,
+            context_budget,
+        }
+    }
+
+    fn chat_msg(role: &str, content: &str) -> ChatMessage {
+        ChatMessage { role: role.into(), content: content.into(), ..Default::default() }
+    }
+
+    /// 长历史夹具：正文避开记忆规则的触发词，只为撑爆 token 预算。
+    fn long_history(n: usize) -> Vec<ChatMessage> {
+        (0..n)
+            .map(|i| {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                chat_msg(role, &format!("这是第{i}段聊天正文，用来撑爆上下文预算。").repeat(12))
+            })
+            .collect()
+    }
+
+    /// 本地 mock 模型服务器：对任何请求回一段固定 SSE 增量。
+    /// accept 循环容忍同一测试内的多次请求（含后台摘要润色任务——其响应对
+    /// complete_once 来说不是合法 JSON，任务会安全地提前返回）。
+    async fn spawn_chat_server() -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut request = vec![0_u8; 65536];
+                    let _ = socket.read(&mut request).await;
+                    let body = format!(
+                        "data: {}\ndata: [DONE]\n",
+                        serde_json::json!({"choices":[{"delta":{"content":"好的"}}]})
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    fn read_summaries(dir: &std::path::Path) -> HashMap<String, ConversationSummary> {
+        read_json(&dir.join("conversation_summaries.json"))
+    }
+
+    #[test]
+    fn send_message_summary_anchor_lifecycle() {
+        let env = test_env::scoped_data_dir("cmd-summary");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        test_runtime().block_on(async {
+            let addr = spawn_chat_server().await;
+            write_providers_json(&h, &[AiProvider {
+                id: "mock".into(), name: "Mock".into(), api_url: format!("http://{addr}"),
+                default_model: "m".into(), api_key: String::new(), enabled: true,
+            }]).unwrap();
+            // 预写 seed 标记跳过示例导入，让角色列表只含夹具。
+            fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
+            write_characters(&h, &[fixture_character("c1", "mock", 1000)]).unwrap();
+
+            // 1) 长历史触发机械摘要：锚点（已摘要条数）落盘。
+            let p1 = send_message(h.clone(), app.state(), "c1".into(), long_history(40), "req-s1".into(), None).await.unwrap();
+            assert!(p1.summary_used, "长历史应产生并使用摘要");
+            assert!(p1.kept_messages < 40, "超预算的前缀应被摘要掉");
+            let n1 = read_summaries(&env.dir).get("c1").expect("摘要状态落盘").summarized_messages;
+            assert!(n1 > 0 && n1 < 40, "锚点应指向被摘要的前缀：{n1}");
+
+            // 2) 历史被大量删除（3 条 < 已摘要 {n1}）：锚点必须整体重置，
+            //    否则新消息会被当作已摘要跳过、模型收到空上下文（审查修复的回归点）。
+            let short = vec![chat_msg("user", "嗨"), chat_msg("assistant", "在"), chat_msg("user", "聊两句")];
+            let p2 = send_message(h.clone(), app.state(), "c1".into(), short.clone(), "req-s2".into(), None).await.unwrap();
+            assert_eq!(p2.kept_messages, 3, "锚点重置后 3 条全部保留，而不是被吞");
+            assert!(!p2.summary_used, "重置后没有摘要可用");
+            assert!(read_summaries(&env.dir).get("c1").is_none(), "悬空的摘要条目应被清除");
+
+            // 3) 清空会话必须级联清除摘要状态。
+            send_message(h.clone(), app.state(), "c1".into(), long_history(40), "req-s3".into(), None).await.unwrap();
+            assert!(read_summaries(&env.dir).get("c1").is_some());
+            save_conversation(h.clone(), "c1".into(), short).unwrap();
+            clear_conversation(h.clone(), "c1".into()).unwrap();
+            assert!(read_summaries(&env.dir).get("c1").is_none(), "清空会话级联清除摘要锚点");
+            let convs: HashMap<String, Vec<ChatMessage>> = read_json(&env.dir.join("conversations.json"));
+            assert!(convs.get("c1").is_none());
+        });
+    }
+
+    #[test]
+    fn clear_group_conversation_drops_only_that_groups_summaries() {
+        let env = test_env::scoped_data_dir("cmd-group-clear");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        let mut summaries: HashMap<String, ConversationSummary> = HashMap::new();
+        for key in ["g1:a", "g1:b", "g2:a"] {
+            summaries.insert(key.into(), ConversationSummary { summary: "旧摘要".into(), summarized_messages: 5, updated_at: 1, polished_messages: 0 });
+        }
+        write_json(&env.dir.join("group_summaries.json"), &summaries, "群聊摘要").unwrap();
+        let mut convs: HashMap<String, Vec<GroupMessage>> = HashMap::new();
+        for gid in ["g1", "g2"] {
+            convs.insert(gid.into(), vec![GroupMessage { id: format!("{gid}-m"), sender_type: "user".into(), sender_name: "我".into(), content: "hi".into(), ..Default::default() }]);
+        }
+        write_json(&env.dir.join("group_conversations.json"), &convs, "群聊对话").unwrap();
+
+        clear_group_conversation(h.clone(), "g1".into()).unwrap();
+
+        let after: HashMap<String, ConversationSummary> = read_json(&env.dir.join("group_summaries.json"));
+        assert_eq!(after.len(), 1, "只清 g1 前缀的摘要：{:?}", after.keys().collect::<Vec<_>>());
+        assert!(after.contains_key("g2:a"), "其他群的摘要不受影响");
+        let convs_after: HashMap<String, Vec<GroupMessage>> = read_json(&env.dir.join("group_conversations.json"));
+        assert!(convs_after.get("g1").is_none());
+        assert!(convs_after.get("g2").is_some());
+    }
+
+    #[test]
+    fn delete_character_cascades_all_owned_data() {
+        let env = test_env::scoped_data_dir("cmd-del-char");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
+        write_characters(&h, &[
+            fixture_character("c1", "deepseek", 6000),
+            fixture_character("c2", "deepseek", 6000),
+            fixture_character("c3", "deepseek", 6000),
+        ]).unwrap();
+        write_json(&env.dir.join("groups.json"), &vec![GroupChat {
+            id: "g1".into(), name: "群".into(), avatar: String::new(),
+            member_ids: vec!["c1".into(), "c2".into(), "c3".into()],
+            auto_rounds: 1, speaking_mode: "sequential".into(), next_speaker_id: None,
+            shared_memory_enabled: true, quieter: false, natural_flow: false,
+        }], "群聊").unwrap();
+        let mut convs: HashMap<String, Vec<ChatMessage>> = HashMap::new();
+        convs.insert("c1".into(), vec![chat_msg("user", "hi")]);
+        convs.insert("c2".into(), vec![chat_msg("user", "yo")]);
+        write_json(&env.dir.join("conversations.json"), &convs, "对话").unwrap();
+        let mem = |id: &str, cid: &str| Memory {
+            id: id.into(), scope: "character_private".into(), character_id: Some(cid.into()), group_id: None,
+            kind: "user_fact".into(), content: format!("{cid} 的记忆"), confidence: 0.8, importance: 0.6,
+            created_at: 1, updated_at: 1, archived: false, source: String::new(),
+        };
+        write_json(&env.dir.join("memories.json"), &vec![mem("m1", "c1"), mem("m2", "c2")], "记忆").unwrap();
+        let entry = ConversationSummary { summary: "s".into(), summarized_messages: 2, updated_at: 1, polished_messages: 0 };
+        let mut sums: HashMap<String, ConversationSummary> = HashMap::new();
+        sums.insert("c1".into(), entry.clone());
+        sums.insert("c2".into(), entry);
+        write_json(&env.dir.join("conversation_summaries.json"), &sums, "对话摘要").unwrap();
+        let branch = |label: &str| Branch { id: format!("br-{label}"), label: label.into(), created_at: 1, history: serde_json::json!([]) };
+        let mut branches: HashMap<String, Vec<Branch>> = HashMap::new();
+        branches.insert("d:c1".into(), vec![branch("一")]);
+        branches.insert("d:c2".into(), vec![branch("二")]);
+        write_json(&env.dir.join("branches.json"), &branches, "会话分支").unwrap();
+        let doc = |id: &str, cid: &str| KnowledgeDocument { id: id.into(), character_id: cid.into(), name: format!("{cid}.txt"), source_type: "txt".into(), created_at: 1, chunk_count: 1 };
+        write_json(&env.dir.join("knowledge_documents.json"), &vec![doc("d1", "c1"), doc("d2", "c2")], "资料文档").unwrap();
+        let chunk = |id: &str, doc_id: &str, cid: &str| KnowledgeChunk { id: id.into(), document_id: doc_id.into(), character_id: cid.into(), ordinal: 0, text: "文本".into(), vector: HashMap::new(), dense: vec![], vector_source: String::new() };
+        write_json(&env.dir.join("knowledge_chunks.json"), &vec![chunk("k1", "d1", "c1"), chunk("k2", "d2", "c2")], "向量索引").unwrap();
+
+        let remaining = delete_character(h.clone(), "c1".into()).unwrap();
+
+        assert_eq!(remaining.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["c2", "c3"]);
+        let groups: Vec<GroupChat> = read_json(&env.dir.join("groups.json"));
+        assert_eq!(groups[0].member_ids, vec!["c2".to_string(), "c3".to_string()], "群成员级联移除");
+        let convs: HashMap<String, Vec<ChatMessage>> = read_json(&env.dir.join("conversations.json"));
+        assert!(convs.get("c1").is_none() && convs.get("c2").is_some());
+        let mems: Vec<Memory> = read_json(&env.dir.join("memories.json"));
+        assert!(mems.iter().all(|m| m.character_id.as_deref() != Some("c1")), "私有记忆级联清除");
+        assert!(mems.iter().any(|m| m.character_id.as_deref() == Some("c2")));
+        let sums: HashMap<String, ConversationSummary> = read_json(&env.dir.join("conversation_summaries.json"));
+        assert!(sums.get("c1").is_none() && sums.get("c2").is_some(), "摘要级联清除");
+        let branches: HashMap<String, Vec<Branch>> = read_json(&env.dir.join("branches.json"));
+        assert!(branches.get("d:c1").is_none() && branches.get("d:c2").is_some(), "分支级联清除");
+        let docs: Vec<KnowledgeDocument> = read_json(&env.dir.join("knowledge_documents.json"));
+        assert!(docs.iter().all(|d| d.character_id != "c1") && docs.iter().any(|d| d.character_id == "c2"));
+        let chunks: Vec<KnowledgeChunk> = read_json(&env.dir.join("knowledge_chunks.json"));
+        assert!(chunks.iter().all(|c| c.character_id != "c1") && chunks.iter().any(|c| c.character_id == "c2"), "资料块级联清除");
+    }
+
+    #[test]
+    fn ensure_providers_moves_plaintext_keys_into_secrets() {
+        let env = test_env::scoped_data_dir("cmd-plainkey");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        // 老版本数据：ai_providers.json 里带明文 key。
+        fs::write(env.dir.join("ai_providers.json"), serde_json::json!([{
+            "id": "deepseek", "name": "DeepSeek",
+            "api_url": "https://api.deepseek.com/chat/completions",
+            "default_model": "deepseek-chat", "api_key": "sk-plain-old", "enabled": true
+        }]).to_string()).unwrap();
+
+        let providers = ensure_providers(&h).unwrap();
+
+        let dp = providers.iter().find(|p| p.id == "deepseek").unwrap();
+        assert_eq!(dp.api_key, "sk-plain-old", "内存中的 provider 注水了 key");
+        let raw = fs::read_to_string(env.dir.join("ai_providers.json")).unwrap();
+        assert!(!raw.contains("sk-plain-old"), "JSON 不再含明文 key");
+        assert_eq!(secrets::get_secret(&h, "deepseek").as_deref(), Some("sk-plain-old"), "key 迁入 secrets 层");
+    }
+
+    #[test]
+    fn example_characters_seed_once_and_respect_deletion() {
+        let env = test_env::scoped_data_dir("cmd-seed");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        // 预置一个退役示例，验证升级时被清理。
+        write_json(&env.dir.join("characters.json"), &vec![fixture_character("example-zhao-tiezui", "deepseek", 6000)], "角色").unwrap();
+
+        let list = read_characters(&h).unwrap();
+        assert!(list.iter().any(|c| c.id == "peter"), "首启 seed 示例角色");
+        assert!(!list.iter().any(|c| c.id == "example-zhao-tiezui"), "退役示例被清理");
+
+        // 删除示例后不得复活（seed 标记幂等）。
+        delete_character(h.clone(), "peter".into()).unwrap();
+        let after = read_characters(&h).unwrap();
+        assert!(!after.iter().any(|c| c.id == "peter"), "删除的示例角色不再复活");
+    }
+}
