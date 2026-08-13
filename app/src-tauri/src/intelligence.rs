@@ -272,8 +272,13 @@ fn similarity(a: &str, b: &str) -> f32 {
     if union==0 {0.0} else {intersection as f32/union as f32}
 }
 
-pub fn is_repetitive(candidate: &str, recent: &[String]) -> bool {
-    let c=normalize(candidate); recent.iter().any(|r| similarity(&c, &normalize(r)) > 0.76)
+/// 群聊防复读护栏 v2：复读一拍可以是幽默（复读机梗、+1、跟着笑一声），
+/// 但同一句话在近期窗口里第三次出现就是循环故障而不是玩梗。
+/// 候选与最近角色发言逐条比对，相似条数 ≥2 才判为连环复读——
+/// 直线复读链和 A/B 交替循环都会在第三拍被拦，单拍复读与老梗 callback 放行。
+pub fn is_runaway_repetition(candidate: &str, recent: &[String]) -> bool {
+    let c = normalize(candidate);
+    recent.iter().filter(|r| similarity(&c, &normalize(r)) > 0.76).count() >= 2
 }
 
 pub fn chunk_text(text: &str, chunk_chars: usize, overlap: usize) -> Vec<String> {
@@ -744,7 +749,25 @@ mod tests { use super::*;
  }
  #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
  #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string())];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
- #[test] fn repetition_flags_near_duplicate(){let recent=vec!["我今天去钓鱼了很开心".to_string()];assert!(is_repetitive("我今天去钓鱼了，很开心",&recent));assert!(!is_repetitive("完全不同的另一句话题",&recent));}
+ #[test] fn single_echo_is_allowed_for_humor(){
+  let recent=vec!["这就是传说中的复读机吗".to_string()];
+  assert!(!is_runaway_repetition("这就是传说中的复读机吗！",&recent),"单拍复读是幽默，放行");
+  assert!(!is_runaway_repetition("完全不同的另一句话题",&recent));
+ }
+ #[test] fn runaway_chain_is_blocked_at_third_beat(){
+  let recent=vec!["这就是传说中的复读机吗？".to_string(),"这就是传说中的复读机吗".to_string()];
+  assert!(is_runaway_repetition("这就是传说中的复读机吗。",&recent),"同一句第三次出现，拦");
+  assert!(!is_runaway_repetition("你们两个够了啊",&recent),"新内容不受影响");
+ }
+ #[test] fn alternating_loop_is_blocked(){
+  // A/B 两句交替循环：候选与第 2、4 条相似（各出现过一次），第三次出现拦截。
+  let recent=vec!["哈哈这也行".to_string(),"就要这样说".to_string(),"哈哈这也行呀".to_string(),"就要这样说！".to_string()];
+  assert!(is_runaway_repetition("就要这样说",&recent));
+ }
+ #[test] fn distant_callback_is_allowed(){
+  let recent=vec!["刚才那个梗太好笑了".to_string(),"今晚谁做饭".to_string(),"明天去哪玩".to_string(),"经典复读机名场面".to_string()];
+  assert!(!is_runaway_repetition("经典复读机名场面！",&recent),"隔了几条的老梗 callback 不是循环");
+ }
  #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0,archived:false,source:String::new()}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
  fn mem(id:&str,owner:&str,content:&str,importance:f32,confidence:f32,updated_at:i64)->Memory{Memory{id:id.into(),scope:"character_private".into(),character_id:Some(owner.into()),group_id:None,kind:"preference".into(),content:content.into(),confidence,importance,created_at:updated_at,updated_at,archived:false,source:String::new()}}
  #[test] fn memory_decay_half_life_and_floor(){assert!((memory_decay(0.0)-1.0).abs()<1e-6);assert!((memory_decay(90.0)-0.5).abs()<0.01);assert_eq!(memory_decay(100_000.0),0.2);}
