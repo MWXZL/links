@@ -2,8 +2,8 @@
 
 本地桌面 AI 角色聊天：多接口、单聊/群聊、记忆、本地 RAG、表情与发图。
 
-- 当前版本：**1.9.0**（安装包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
-- 1.9.0 一次性发布 **v1.2–v1.9** 全部功能（见 `产品计划书.md` / `app/CHANGELOG.md` 1.9.0 段）：跨会话搜索、群 @ 点名、记忆、本地 RAG、增量渲染、会话分支、角色模板、角色关系图，以及语言跟随、深色模式、会话排序/置顶、草稿保留、用户身份、系统通知等 IM 体验改进。
+- 当前版本：**2.0.0**（安装包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
+- 1.9.0 一次性发布了 **v1.2–v1.9** 全部功能（跨会话搜索、群 @ 点名、记忆、本地 RAG、增量渲染、会话分支、角色模板、角色关系图、深色模式等）；**2.0.0** 主打对话质量：记忆自动整理（合并/衰减/归档）、RAG 升级（可选外部 embedding 接口 + PDF 导入）、群聊智能编排（话题相关度 + 关系倾向，群高级项）。详见 `app/CHANGELOG.md`。
 
 ## 目录心智模型
 
@@ -58,8 +58,8 @@ app\src-tauri\target\release\character-theater.exe
 或安装包：
 
 ```text
-app\src-tauri\target\release\bundle\nsis\角色剧场_1.9.0_x64-setup.exe
-app\src-tauri\target\release\bundle\msi\角色剧场_1.9.0_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\nsis\角色剧场_2.0.0_x64-setup.exe
+app\src-tauri\target\release\bundle\msi\角色剧场_2.0.0_x64_zh-CN.msi
 ```
 
 ## 验证与发布
