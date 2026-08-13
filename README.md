@@ -2,8 +2,8 @@
 
 本地桌面 AI 角色聊天：多接口、单聊/群聊、记忆、本地 RAG、表情与发图。
 
-- 当前版本：**2.1.0**（安装包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
-- 1.9.0 一次性发布了 **v1.2–v1.9** 全部功能（跨会话搜索、群 @ 点名、记忆、本地 RAG、增量渲染、会话分支、角色模板、角色关系图、深色模式等）；**2.0.0** 主打对话质量：记忆自动整理（合并/衰减/归档）、RAG 升级（可选外部 embedding 接口 + PDF 导入）、群聊智能编排（话题相关度 + 关系倾向，群高级项）；**2.1.0** 主打规模化性能：启动轻量预览、后端跨会话搜索、长历史分批加载。详见 `app/CHANGELOG.md`。
+- 当前版本：**3.0.0**（安装包/便携包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
+- 版本脉络：**1.9.0** 一次性发布 v1.2–v1.9 全部功能；**2.0.0** 对话质量（记忆整理、RAG 升级、群聊智能编排）；**2.1.0** 规模化性能（轻量预览、后端搜索、分批加载）；**3.0.0** 对话质量二期（LLM 记忆提取、LLM 摘要润色、便携 zip、智能编排语义化）+ 全项目审查 31 项修复（分支数据损坏、摘要锚点、备份安全、CSP 收紧等）。**人工冒烟请只用 3.0.0**——更早的安装包都带已知严重缺陷。详见 `app/CHANGELOG.md`。
 
 ## 待办提醒（勿忘）
 
@@ -62,8 +62,14 @@ app\src-tauri\target\release\character-theater.exe
 或安装包：
 
 ```text
-app\src-tauri\target\release\bundle\nsis\角色剧场_2.1.0_x64-setup.exe
-app\src-tauri\target\release\bundle\msi\角色剧场_2.1.0_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\nsis\角色剧场_3.0.0_x64-setup.exe
+app\src-tauri\target\release\bundle\msi\角色剧场_3.0.0_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\portable\角色剧场_3.0.0_portable.zip
+```
+
+（便携版解压到任意目录，双击 exe 即用，数据存同目录 `data/`。）
+
+```text
 ```
 
 ## 验证与发布
