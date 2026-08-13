@@ -1,7 +1,7 @@
 {
   "name": "character-theater",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
