@@ -11,7 +11,7 @@ import { BUILTIN_EMOJIS,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, searchConversation, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById, normalizeTimestamps, dropGreetingOnly } from "./domain";
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -268,5 +268,24 @@ describe("session preview helpers", () => {
     expect(greetingFor({ id: "custom", greeting: "Salut!" }, "follow")).toBe("Salut!");
     expect(greetingFor({ id: "peter", greeting: "" }, "zh")).toContain("嘿嘿");
   });
+
+  it("normalizes legacy millisecond timestamps to seconds", () => {
+    const out = normalizeTimestamps([{ role: "assistant", content: "hi", ts: 1784175370630 }]);
+    expect(out[0].ts).toBe(1784175370);
+    expect(out[0].ts).toBeLessThan(2e9);
+  });
+  it("keeps already-second timestamps untouched", () => {
+    const out = normalizeTimestamps([{ role: "user", content: "hi", ts: 1784175370 }]);
+    expect(out[0].ts).toBe(1784175370);
+  });
+  it("drops a conversation that only holds the greeting", () => {
+    const out = dropGreetingOnly([{ role: "assistant", content: "Hello", ts: 1 }]);
+    expect(out).toEqual([]);
+  });
+  it("keeps a conversation once the user has spoken", () => {
+    const out = dropGreetingOnly([{ role: "assistant", content: "Hello", ts: 1 }, { role: "user", content: "hi", ts: 2 }]);
+    expect(out.length).toBe(2);
+  });
+
 
 });

@@ -461,6 +461,23 @@ export function greetingFor(c: { id: string; greeting?: string }, lang: ChatLang
   return c.greeting?.trim() || "你好！";
 }
 
+/** Legacy builds persisted message timestamps in milliseconds; normalize to seconds. */
+export function normalizeTimestamps<T extends { ts?: number }>(history: T[]): T[] {
+  return (history || []).map((m) => {
+    const ts = typeof m.ts === "number" && m.ts > 1e12 ? Math.floor(m.ts / 1000) : m.ts;
+    return ts === m.ts ? m : { ...m, ts };
+  });
+}
+
+/**
+ * 一个只含开场白、还没有任何用户发言的会话不算真对话：
+ * 返回空数组，让界面按当前语言重新渲染开场白（内置角色跟随中/英）。
+ */
+export function dropGreetingOnly<T extends { role?: string }>(history: T[]): T[] {
+  const hasUser = history.some((m) => m.role === "user");
+  return hasUser ? history : [];
+}
+
 /** 角色模板：从模板一键创建角色时预填的人设素材。 */
 export interface CharacterTemplate {
   id: string;
