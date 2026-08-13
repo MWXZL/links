@@ -476,28 +476,35 @@ pub fn plan_natural_speaker_ids(
     out
 }
 
-/// 智能编排用的成员信号，由调用方从群历史与记忆中提取。
+/// 智能编排用的成员信号，由调用方从群历史、记忆与（可选的）embedding 接口提取。
 pub struct MemberSignal {
     pub id: String,
-    /// 该成员最近的发言（最多取几条即可）。
-    pub recent_texts: Vec<String>,
+    /// 话题相关度 0..1：配置外部 embedding 时为语义余弦，否则为词面 n-gram（仅排序用）。
+    pub topic_score: f32,
     /// 与上一位发言角色存在关系记忆（任一方的记忆里提到对方名字）。
     pub related_to_last: bool,
+    /// 该成员近期是否发过言；没有发言历史的新成员不参与沉默裁剪，避免永久沉默。
+    pub has_history: bool,
 }
 
-const FLOW_SILENCE_THRESHOLD: f32 = 0.06;
-const FLOW_RELATION_BONUS: f32 = 0.3;
+/// 2026-08-13 实测校准：真实闲聊语料上词面 n-gram 无区分度（同/跨话题中位相关度都是 0），
+/// 因此沉默裁剪只在话题分来自语义 embedding 时启用；词面分只影响排序。
+/// 语义裁剪用相对判据（低于榜首 60% 且低于绝对下限），对不同 embedding 模型的分布尺度稳健。
+const FLOW_SEMANTIC_FLOOR: f32 = 0.15;
+const FLOW_RELATIVE_CUT: f32 = 0.6;
+const FLOW_RELATION_BONUS: f32 = 0.15;
 
-/// 话题相关度：成员最近发言与当前话题的最大 n-gram 相似度。
-fn topic_affinity(query: &str, texts: &[String]) -> f32 {
+/// 词面话题相关度（回退排序用）：成员近期发言与当前话题的最大 n-gram 相似度。
+pub fn topic_affinity(query: &str, texts: &[String]) -> f32 {
     let qn = normalize(query);
     if qn.is_empty() { return 0.0; }
     texts.iter().map(|t| similarity(&normalize(t), &qn)).fold(0.0, f32::max)
 }
 
 /// 智能编排（群高级项，默认关）：点名/指定仍然最优先；其余成员按
-/// 「话题相关度 + 关系倾向」排序，明显跟不上话题的本轮沉默，节奏更像真群。
-/// 全员都没有信号（如新群没历史）时不裁剪，退回旧的全员顺序，避免冷场。
+/// 「话题相关度 + 关系加成」排序。`semantic` 为真（话题分来自 embedding）时，
+/// 明显跟不上话题的成员本轮沉默：分数低于榜首的 60% 且低于 0.15，
+/// 有关系记忆或没有发言历史的成员豁免。非语义模式只排序、不裁剪。
 pub fn plan_natural_flow_ids(
     member_ids: &[String],
     members: &[(String, String)],
@@ -508,22 +515,28 @@ pub fn plan_natural_flow_ids(
     seed: usize,
     quieter: bool,
     signals: &[MemberSignal],
+    semantic: bool,
 ) -> Vec<String> {
     let waves = waves.clamp(1, 3);
     if member_ids.is_empty() {
         return vec![];
     }
     let (priority, rest) = split_priority(member_ids, members, last_text, mode, next_speaker_id, seed);
-    let score_of = |id: &String| -> f32 {
-        signals.iter().find(|s| &s.id == id).map(|s| {
-            topic_affinity(last_text, &s.recent_texts) + if s.related_to_last { FLOW_RELATION_BONUS } else { 0.0 }
-        }).unwrap_or(0.0)
-    };
-    let mut scored: Vec<(String, f32)> = rest.iter().map(|id| (id.clone(), score_of(id))).collect();
+    let signal_of = |id: &String| signals.iter().find(|s| &s.id == id);
+    let mut scored: Vec<(String, f32)> = rest.iter().map(|id| {
+        let s = signal_of(id);
+        let score = s.map(|s| s.topic_score + if s.related_to_last { FLOW_RELATION_BONUS } else { 0.0 }).unwrap_or(0.0);
+        (id.clone(), score)
+    }).collect();
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let any_signal = scored.iter().any(|(_, s)| *s >= FLOW_SILENCE_THRESHOLD);
-    let mut rest_ids: Vec<String> = if any_signal {
-        scored.iter().filter(|(_, s)| *s >= FLOW_SILENCE_THRESHOLD).map(|(id, _)| id.clone()).collect()
+    let top = scored.first().map(|(_, s)| *s).unwrap_or(0.0);
+    let cut = (top * FLOW_RELATIVE_CUT).max(FLOW_SEMANTIC_FLOOR);
+    let mut rest_ids: Vec<String> = if semantic && top >= FLOW_SEMANTIC_FLOOR {
+        scored.iter().filter(|(id, score)| {
+            let s = signal_of(id);
+            let exempt = s.map(|s| s.related_to_last || !s.has_history).unwrap_or(true);
+            exempt || *score >= cut
+        }).map(|(id, _)| id.clone()).collect()
     } else {
         scored.into_iter().map(|(id, _)| id).collect()
     };
@@ -809,34 +822,54 @@ mod tests { use super::*;
   assert_eq!(loud[0],"b");
   assert_eq!(loud.len(),3);
 }
- fn signal(id:&str,texts:&[&str],related:bool)->MemberSignal{MemberSignal{id:id.into(),recent_texts:texts.iter().map(|t|t.to_string()).collect(),related_to_last:related}}
- #[test] fn natural_flow_ranks_relation_and_topic_and_silences_offtopic(){
+ fn signal(id:&str,topic:f32,related:bool,has_history:bool)->MemberSignal{MemberSignal{id:id.into(),topic_score:topic,related_to_last:related,has_history}}
+ #[test] fn natural_flow_semantic_ranks_and_silences_offtopic(){
   let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
   let ids:Vec<String>=vec!["a".into(),"b".into(),"c".into()];
   let signals=vec![
-   signal("a",&[],true),                    // 与上一位发言者有关系记忆
-   signal("b",&["我们聊红茶吧"],false),      // 最近发言贴合话题
-   signal("c",&["足球比赛真精彩"],false),    // 完全跑题
+   signal("a",0.10,true,true),   // 话题分低但与上一位发言者有关系记忆 → 豁免裁剪
+   signal("b",0.50,false,true),  // 语义贴合话题 → 榜首
+   signal("c",0.10,false,true),  // 明显跑题（低于榜首 60% 且低于下限）→ 沉默
   ];
-  let plan=plan_natural_flow_ids(&ids,&members,"红茶哪种好",1,"sequential",None,0,false,&signals);
-  assert_eq!(plan,vec!["a".to_string(),"b".to_string()],"关系加成第一、话题相关第二、跑题者沉默");
+  let plan=plan_natural_flow_ids(&ids,&members,"晚饭吃什么",1,"sequential",None,0,false,&signals,true);
+  assert_eq!(plan,vec!["b".to_string(),"a".to_string()],"话题最贴的最先、关系成员保留、跑题者沉默");
+ }
+ #[test] fn natural_flow_semantic_floor_and_newcomer_exemption(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
+  let ids:Vec<String>=vec!["a".into(),"b".into(),"c".into()];
+  // 榜首都没过绝对下限（大家都在闲聊）→ 不裁剪
+  let low=vec![signal("a",0.10,false,true),signal("b",0.08,false,true),signal("c",0.0,false,true)];
+  assert_eq!(plan_natural_flow_ids(&ids,&members,"随便聊聊",1,"sequential",None,0,false,&low,true).len(),3);
+  // 新成员没有发言历史 → 豁免裁剪，不会永久沉默
+  let newcomer=vec![signal("a",0.60,false,true),signal("b",0.0,false,false),signal("c",0.05,false,true)];
+  let plan=plan_natural_flow_ids(&ids,&members,"聊聊健身",1,"sequential",None,0,false,&newcomer,true);
+  assert!(plan.contains(&"b".to_string()),"新成员保留");
+  assert!(!plan.contains(&"c".to_string()),"有历史且跑题的成员沉默");
+ }
+ #[test] fn natural_flow_lexical_mode_sorts_but_never_silences(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
+  let ids:Vec<String>=vec!["a".into(),"b".into()];
+  // 词面模式（未配置 embedding）：实测词面相似度无区分度，只排序、绝不裁剪
+  let signals=vec![signal("a",0.0,false,true),signal("b",0.9,false,true)];
+  let plan=plan_natural_flow_ids(&ids,&members,"新话题开张",2,"sequential",None,0,false,&signals,false);
+  assert_eq!(plan.len(),4,"非语义模式不裁剪，按轮数重复全员");
+  assert_eq!(plan[0],"b","但仍按话题分排序");
  }
  #[test] fn natural_flow_mention_still_first_and_quieter_wins(){
   let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
   let ids:Vec<String>=vec!["a".into(),"b".into(),"c".into()];
-  let signals=vec![signal("a",&["我们聊红茶吧"],true),signal("b",&[],false),signal("c",&[],false)];
-  let plan=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,false,&signals);
+  let signals=vec![signal("a",0.5,true,true),signal("b",0.0,false,true),signal("c",0.0,false,true)];
+  let plan=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,false,&signals,false);
   assert_eq!(plan[0],"c","点名成员永远最先");
   assert!(plan.contains(&"a".to_string()));
-  let quiet=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,true,&signals);
+  let quiet=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,true,&signals,false);
   assert_eq!(quiet,vec!["c".to_string()],"更安静叠加时只有被点名的人回应");
  }
- #[test] fn natural_flow_without_signals_keeps_everyone(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
-  let ids:Vec<String>=vec!["a".into(),"b".into()];
-  let signals=vec![signal("a",&[],false),signal("b",&[],false)];
-  let plan=plan_natural_flow_ids(&ids,&members,"新话题开张",2,"sequential",None,0,false,&signals);
-  assert_eq!(plan.len(),4,"没有任何信号时不裁剪，按轮数重复全员");
+ #[test] fn topic_affinity_matches_shared_words_only(){
+  // 记录实测结论：词面相似度只在复读同词时有效（"红茶"对"红茶"），
+  // 语义级同话题（"烧烤店"对"火锅"）词面为 0——这就是裁剪只信语义分的原因。
+  assert!(topic_affinity("红茶哪种好",&["我们聊红茶吧".into()])>0.06);
+  assert_eq!(topic_affinity("有没有好吃的烧烤店",&["今晚吃了火锅毛肚绝了".into()]),0.0);
  }
  #[test] fn natural_flow_hint_only_when_enabled(){assert!(natural_flow_hint(true).contains("话题"));assert_eq!(natural_flow_hint(false),"");}
  #[test] fn parse_memory_candidates_tolerates_fences_and_junk(){

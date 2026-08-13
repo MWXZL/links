@@ -479,7 +479,7 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  let messages=vec![serde_json::json!({"role":"system","content":system}),serde_json::json!({"role":"user","content":user_content})];let output=stream_completion(&app,&state,&p,&c.model,c.temperature,messages,&request_id).await?;if is_repetitive(&output,&recent){return Err("检测到回复与近期内容高度重复，已停止后续轮次；请点击继续重试".into());}Ok(())
 }
 
-#[tauri::command] fn plan_group_speakers(app:AppHandle,group_id:String,history:Vec<GroupMessage>,rounds:u8)->Result<Vec<String>,String>{
+#[tauri::command] async fn plan_group_speakers(app:AppHandle,group_id:String,history:Vec<GroupMessage>,rounds:u8)->Result<Vec<String>,String>{
  let g=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|g.id==group_id).ok_or("找不到群聊")?;
  let chars=read_characters(&app)?;
  let members=g.member_ids.iter().filter_map(|id|chars.iter().find(|c|&c.id==id).map(|c|(id.clone(),c.name.clone()))).collect::<Vec<_>>();
@@ -490,19 +490,37 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  if !g.natural_flow{
   return Ok(plan_natural_speaker_ids(&g.member_ids,&members,last,waves,&g.speaking_mode,g.next_speaker_id.as_deref(),seed,g.quieter));
  }
- // 智能编排：从群历史与记忆提取成员信号（最近发言 + 与上一位发言者的关系记忆）。
+ // 智能编排：每成员近 3 条发言拼接作对照文本；配置外部 embedding 时用语义余弦
+ // 一批算话题分（实测词面 n-gram 在真实闲聊上无区分度），失败或未配置回退词面分（仅排序不裁剪）。
  let mems=read_memories(&app).unwrap_or_default();
  let last_speaker=history.iter().rev().find(|m|m.sender_type=="character").and_then(|m|m.sender_id.clone());
  let name_of=|id:&String|chars.iter().find(|c|&c.id==id).map(|c|c.name.clone()).unwrap_or_default();
- let signals:Vec<MemberSignal>=g.member_ids.iter().map(|id|{
-  let recent_texts:Vec<String>=history.iter().rev().filter(|m|m.sender_id.as_ref()==Some(id)).take(3).map(|m|m.content.clone()).collect();
+ let member_texts:Vec<String>=g.member_ids.iter().map(|id|history.iter().rev().filter(|m|m.sender_id.as_ref()==Some(id)).take(3).map(|m|m.content.clone()).collect::<Vec<_>>().join(" ")).collect();
+ let mut scores=vec![0.0f32;g.member_ids.len()];
+ let mut semantic=false;
+ let cfg=read_rag_config(&app);
+ if !embedding_source(&cfg).is_empty()&&!last.trim().is_empty(){
+  if let Ok(provider)=configured_provider(&app,&cfg.embedding_provider_id){
+   let mut inputs=vec![last.to_string()];
+   // 空近况用占位符对齐批次；其得分保持 0（下面按 has_history 豁免裁剪）。
+   inputs.extend(member_texts.iter().map(|t|if t.trim().is_empty(){"。".to_string()}else{t.clone()}));
+   if let Ok(vecs)=fetch_embeddings(&provider,&cfg.embedding_model,&inputs).await{
+    if vecs.len()==inputs.len(){
+     for i in 0..g.member_ids.len(){if !member_texts[i].trim().is_empty(){scores[i]=dense_cosine(&vecs[0],&vecs[i+1]).max(0.0);}}
+     semantic=true;
+    }
+   }
+  }
+ }
+ if !semantic{for i in 0..g.member_ids.len(){scores[i]=topic_affinity(last,&[member_texts[i].clone()]);}}
+ let signals:Vec<MemberSignal>=g.member_ids.iter().enumerate().map(|(i,id)|{
   let related_to_last=last_speaker.as_ref().filter(|ls|*ls!=id).map(|ls|{
    let a=name_of(id);let b=name_of(ls);
    !a.is_empty()&&!b.is_empty()&&mems.iter().any(|m|!m.archived&&((m.character_id.as_ref()==Some(id)&&m.content.contains(&b))||(m.character_id.as_ref()==Some(ls)&&m.content.contains(&a))))
   }).unwrap_or(false);
-  MemberSignal{id:id.clone(),recent_texts,related_to_last}
+  MemberSignal{id:id.clone(),topic_score:scores[i],related_to_last,has_history:!member_texts[i].trim().is_empty()}
  }).collect();
- Ok(plan_natural_flow_ids(&g.member_ids,&members,last,waves,&g.speaking_mode,g.next_speaker_id.as_deref(),seed,g.quieter,&signals))
+ Ok(plan_natural_flow_ids(&g.member_ids,&members,last,waves,&g.speaking_mode,g.next_speaker_id.as_deref(),seed,g.quieter,&signals,semantic))
 }
 #[tauri::command] fn list_session_previews(app:AppHandle)->Result<Vec<SessionPreview>,String>{
  let mut out=Vec::new();
