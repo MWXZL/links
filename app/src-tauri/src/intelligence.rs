@@ -364,6 +364,35 @@ pub fn mentioned_members(text:&str, members:&[(String,String)])->Vec<String>{
     hits.into_iter().map(|(_, id)| id).collect()
 }
 
+/// 按发言模式拆出「优先发言者」（@ 点名、用户指定、主持人随机点将）与其余成员。
+fn split_priority(
+    member_ids: &[String],
+    members: &[(String, String)],
+    last_text: &str,
+    mode: &str,
+    next_speaker_id: Option<&str>,
+    seed: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut priority: Vec<String> = mentioned_members(last_text, members);
+    if mode == "user_selected" {
+        if let Some(id) = next_speaker_id.filter(|id| member_ids.iter().any(|m| m == *id)) {
+            priority.retain(|x| x != id);
+            priority.insert(0, id.to_string());
+        } else if priority.is_empty() {
+            priority.push(member_ids[0].clone());
+        }
+    } else if mode == "moderator" && priority.is_empty() {
+        let idx = seed % member_ids.len();
+        priority.push(member_ids[idx].clone());
+    }
+    let rest: Vec<String> = member_ids
+        .iter()
+        .filter(|id| !priority.iter().any(|p| p == *id))
+        .cloned()
+        .collect();
+    (priority, rest)
+}
+
 /// Natural group chat: @ targets first (emphasis), others may still interject. No exclusive mic.
 pub fn plan_natural_speaker_ids(
     member_ids: &[String],
@@ -379,24 +408,7 @@ pub fn plan_natural_speaker_ids(
     if member_ids.is_empty() {
         return vec![];
     }
-    let mentioned = mentioned_members(last_text, members);
-    let mut priority: Vec<String> = mentioned;
-    if mode == "user_selected" {
-        if let Some(id) = next_speaker_id.filter(|id| member_ids.iter().any(|m| m == *id)) {
-            priority.retain(|x| x != id);
-            priority.insert(0, id.to_string());
-        } else if priority.is_empty() {
-            priority.push(member_ids[0].clone());
-        }
-    } else if mode == "moderator" && priority.is_empty() {
-        let idx = seed % member_ids.len();
-        priority.push(member_ids[idx].clone());
-    }
-    let mut rest: Vec<String> = member_ids
-        .iter()
-        .filter(|id| !priority.iter().any(|p| p == *id))
-        .cloned()
-        .collect();
+    let (priority, mut rest) = split_priority(member_ids, members, last_text, mode, next_speaker_id, seed);
     if mode == "random" && !rest.is_empty() {
         let n = rest.len();
         rest.rotate_left(seed % n);
@@ -414,6 +426,79 @@ pub fn plan_natural_speaker_ids(
         out.extend(wave_order.clone());
     }
     out
+}
+
+/// 智能编排用的成员信号，由调用方从群历史与记忆中提取。
+pub struct MemberSignal {
+    pub id: String,
+    /// 该成员最近的发言（最多取几条即可）。
+    pub recent_texts: Vec<String>,
+    /// 与上一位发言角色存在关系记忆（任一方的记忆里提到对方名字）。
+    pub related_to_last: bool,
+}
+
+const FLOW_SILENCE_THRESHOLD: f32 = 0.06;
+const FLOW_RELATION_BONUS: f32 = 0.3;
+
+/// 话题相关度：成员最近发言与当前话题的最大 n-gram 相似度。
+fn topic_affinity(query: &str, texts: &[String]) -> f32 {
+    let qn = normalize(query);
+    if qn.is_empty() { return 0.0; }
+    texts.iter().map(|t| similarity(&normalize(t), &qn)).fold(0.0, f32::max)
+}
+
+/// 智能编排（群高级项，默认关）：点名/指定仍然最优先；其余成员按
+/// 「话题相关度 + 关系倾向」排序，明显跟不上话题的本轮沉默，节奏更像真群。
+/// 全员都没有信号（如新群没历史）时不裁剪，退回旧的全员顺序，避免冷场。
+pub fn plan_natural_flow_ids(
+    member_ids: &[String],
+    members: &[(String, String)],
+    last_text: &str,
+    waves: usize,
+    mode: &str,
+    next_speaker_id: Option<&str>,
+    seed: usize,
+    quieter: bool,
+    signals: &[MemberSignal],
+) -> Vec<String> {
+    let waves = waves.clamp(1, 3);
+    if member_ids.is_empty() {
+        return vec![];
+    }
+    let (priority, rest) = split_priority(member_ids, members, last_text, mode, next_speaker_id, seed);
+    let score_of = |id: &String| -> f32 {
+        signals.iter().find(|s| &s.id == id).map(|s| {
+            topic_affinity(last_text, &s.recent_texts) + if s.related_to_last { FLOW_RELATION_BONUS } else { 0.0 }
+        }).unwrap_or(0.0)
+    };
+    let mut scored: Vec<(String, f32)> = rest.iter().map(|id| (id.clone(), score_of(id))).collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let any_signal = scored.iter().any(|(_, s)| *s >= FLOW_SILENCE_THRESHOLD);
+    let mut rest_ids: Vec<String> = if any_signal {
+        scored.iter().filter(|(_, s)| *s >= FLOW_SILENCE_THRESHOLD).map(|(id, _)| id.clone()).collect()
+    } else {
+        scored.into_iter().map(|(id, _)| id).collect()
+    };
+    if quieter && !priority.is_empty() {
+        rest_ids.clear();
+    }
+    let mut wave_order = priority;
+    wave_order.extend(rest_ids);
+    if wave_order.is_empty() {
+        return member_ids.to_vec();
+    }
+    let mut out = Vec::new();
+    for _ in 0..waves {
+        out.extend(wave_order.clone());
+    }
+    out
+}
+
+/// 智能编排开启时附加到群 system prompt 的话题延续提示。
+pub fn natural_flow_hint(enabled: bool) -> &'static str {
+    if enabled {
+        "\n\n【话题】顺着当前话题接话，不要突然另起新话题；和你有交情的成员发言时可以自然呼应对方。"
+    } else { "" }
 }
 
 pub fn summarize_group(messages: &[GroupMessage], max_chars: usize) -> String {
@@ -628,6 +713,37 @@ mod tests { use super::*;
   let loud=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,false);
   assert_eq!(loud[0],"b");
   assert_eq!(loud.len(),3);
-}#[test] fn vision_whitelist_and_deepseek_default(){assert!(!supports_vision("deepseek-chat"));assert!(!supports_vision("deepseek-reasoner"));assert!(supports_vision("gpt-4o-mini"));assert!(supports_vision("gemini-2.0-flash"));assert!(supports_vision("qwen-vl-max"));assert!(!supports_vision("qwen-plus"));}
+}
+ fn signal(id:&str,texts:&[&str],related:bool)->MemberSignal{MemberSignal{id:id.into(),recent_texts:texts.iter().map(|t|t.to_string()).collect(),related_to_last:related}}
+ #[test] fn natural_flow_ranks_relation_and_topic_and_silences_offtopic(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
+  let ids:Vec<String>=vec!["a".into(),"b".into(),"c".into()];
+  let signals=vec![
+   signal("a",&[],true),                    // 与上一位发言者有关系记忆
+   signal("b",&["我们聊红茶吧"],false),      // 最近发言贴合话题
+   signal("c",&["足球比赛真精彩"],false),    // 完全跑题
+  ];
+  let plan=plan_natural_flow_ids(&ids,&members,"红茶哪种好",1,"sequential",None,0,false,&signals);
+  assert_eq!(plan,vec!["a".to_string(),"b".to_string()],"关系加成第一、话题相关第二、跑题者沉默");
+ }
+ #[test] fn natural_flow_mention_still_first_and_quieter_wins(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into())];
+  let ids:Vec<String>=vec!["a".into(),"b".into(),"c".into()];
+  let signals=vec![signal("a",&["我们聊红茶吧"],true),signal("b",&[],false),signal("c",&[],false)];
+  let plan=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,false,&signals);
+  assert_eq!(plan[0],"c","点名成员永远最先");
+  assert!(plan.contains(&"a".to_string()));
+  let quiet=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,true,&signals);
+  assert_eq!(quiet,vec!["c".to_string()],"更安静叠加时只有被点名的人回应");
+ }
+ #[test] fn natural_flow_without_signals_keeps_everyone(){
+  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
+  let ids:Vec<String>=vec!["a".into(),"b".into()];
+  let signals=vec![signal("a",&[],false),signal("b",&[],false)];
+  let plan=plan_natural_flow_ids(&ids,&members,"新话题开张",2,"sequential",None,0,false,&signals);
+  assert_eq!(plan.len(),4,"没有任何信号时不裁剪，按轮数重复全员");
+ }
+ #[test] fn natural_flow_hint_only_when_enabled(){assert!(natural_flow_hint(true).contains("话题"));assert_eq!(natural_flow_hint(false),"");}
+ #[test] fn vision_whitelist_and_deepseek_default(){assert!(!supports_vision("deepseek-chat"));assert!(!supports_vision("deepseek-reasoner"));assert!(supports_vision("gpt-4o-mini"));assert!(supports_vision("gemini-2.0-flash"));assert!(supports_vision("qwen-vl-max"));assert!(!supports_vision("qwen-plus"));}
  #[test] fn no_vision_hint_mentions_files(){let atts=vec![crate::models::MessageAttachment{id:"1".into(),name:"a.png".into(),mime:"image/png".into(),path:"x".into(),size:Some(1)}];let h=no_vision_image_hint(&atts,true);assert!(h.contains("a.png"));assert!(h.contains("没有视觉能力"));}
 }

@@ -133,6 +133,9 @@ pub struct GroupChat {
     /// reply — non-mentioned members stay quiet. Off by default (old behavior).
     #[serde(default)]
     pub quieter: bool,
+    /// v2.0：智能编排——按话题相关度与角色关系决定谁接话、谁沉默。默认关（旧群行为不变）。
+    #[serde(default)]
+    pub natural_flow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
