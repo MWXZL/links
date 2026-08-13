@@ -79,7 +79,11 @@ const NAME_EMOJI = new Map(BUILTIN_EMOJIS.map((item) => [item.name, item.emoji])
  */
 export function renderEmojiTags(text: string): string {
   if (!text) return text;
-  return text.replace(/\[表情:([^\]]{1,12})\]/g, (whole, name: string) => NAME_EMOJI.get(name) ?? whole);
+  // 代码段里的字面 [表情:x] 保持原样（用户可能在贴代码或教程），只替换正文部分。
+  return text
+    .split(/(<pre class="md-code">[\s\S]*?<\/pre>|<code class="md-inline">[\s\S]*?<\/code>)/g)
+    .map((seg, i) => i % 2 === 1 ? seg : seg.replace(/\[表情:([^\]]{1,12})\]/g, (whole, name: string) => NAME_EMOJI.get(name) ?? whole))
+    .join("");
 }
 
 export function groupModeName(v: GroupChat["speaking_mode"]): string {
@@ -118,10 +122,13 @@ export function renderMarkdownLite(src: string): string {
   };
   const inline = (t: string) => {
     let s = esc(t);
-    s = s.replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>');
+    // 行内代码先抽成占位符，避免其内容被后面的粗体/斜体/@ 正则二次解析。
+    const codes: string[] = [];
+    s = s.replace(/`([^`]+)`/g, (_m, c: string) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
     s = s.replace(/(@|＠)([\p{L}\p{N}_·\-]{1,32})/gu, '<span class="md-at">$1$2</span>');
+    s = s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => `<code class="md-inline">${codes[Number(i)]}</code>`);
     return s;
   };
   for (const line of lines) {

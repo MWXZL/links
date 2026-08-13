@@ -171,6 +171,19 @@ describe("session preview helpers", () => {
     expect(renderEmojiTags("[表情:不存在的]")).toBe("[表情:不存在的]");
     expect(renderEmojiTags("纯文字")).toBe("纯文字");
   });
+  it("emoji tags stay literal inside rendered code segments", () => {
+    const html = '<code class="md-inline">[表情:笑脸]</code>外面[表情:笑脸]';
+    expect(renderEmojiTags(html)).toBe('<code class="md-inline">[表情:笑脸]</code>外面😊');
+    const pre = '<pre class="md-code"><code>[表情:点赞]</code></pre>';
+    expect(renderEmojiTags(pre)).toBe(pre);
+  });
+  it("inline code content is not re-parsed by markdown", () => {
+    const html = renderMarkdownLite("`a**b**c` 和 `x@y`");
+    expect(html).toContain("a**b**c");
+    expect(html).not.toContain("<strong>");
+    expect(html).toContain("x@y");
+    expect(html).not.toContain("md-at");
+  });
   it("font scale clamps to known steps, defaults to medium", () => {
     expect(clampFontScale("small")).toBe("small");
     expect(clampFontScale("large")).toBe("large");
