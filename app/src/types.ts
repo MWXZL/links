@@ -10,6 +10,8 @@ export interface GroupMessage { id:string; sender_type:"user"|"character"; sende
 export interface Memory { id:string; scope:string; character_id?:string|null; group_id?:string|null; kind:string; content:string; confidence:number; importance:number; created_at:number; updated_at:number; archived?:boolean }
 export interface ConsolidationReport { merged:number; archived:number; kept:number }
 export interface RagConfig { embedding_provider_id:string; embedding_model:string }
+export interface SessionPreview { kind:"direct"|"group"; id:string; sender_type:string; sender_name:string; text:string; ts?:number|null }
+export interface SessionSearchHit { kind:"direct"|"group"; id:string; snippet:string; count:number }
 export interface KnowledgeDocument { id:string; character_id:string; name:string; source_type:string; created_at:number; chunk_count:number }
 export interface RetrievalHit { chunk_id:string; document_id:string; document_name:string; text:string; score:number }
 export interface StreamChunk { request_id:string; delta:string }

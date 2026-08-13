@@ -501,6 +501,53 @@ pub fn natural_flow_hint(enabled: bool) -> &'static str {
     } else { "" }
 }
 
+/// 旧版本把消息时间戳存成毫秒；统一归一化成秒。
+pub fn normalize_ts(ts: Option<i64>) -> Option<i64> {
+    ts.map(|t| if t > 1_000_000_000_000 { t / 1000 } else { t })
+}
+
+/// 单聊侧栏预览（不把全文运给前端）：只有开场白、没有用户发言的会话视为空；
+/// 取最后一条有内容或带附件的消息。返回 (sender_type, text, ts)。
+pub fn direct_preview(history: &[ChatMessage]) -> Option<(String, String, Option<i64>)> {
+    if !history.iter().any(|m| m.role == "user") { return None; }
+    let last = history.iter().rev().find(|m| !m.content.trim().is_empty() || !m.attachments.is_empty())?;
+    let text = if last.content.trim().is_empty() { "【图片】".to_string() } else { last.content.clone() };
+    let sender = if last.role == "user" { "user" } else { "character" };
+    Some((sender.into(), text, normalize_ts(last.ts)))
+}
+
+/// 群聊侧栏预览：跳过空消息与「（保持沉默）/（未发言）」占位。
+/// 返回 (sender_type, sender_name, text, ts)。
+pub fn group_preview(history: &[GroupMessage]) -> Option<(String, String, String, Option<i64>)> {
+    let last = history.iter().rev().find(|m| {
+        let c = m.content.trim();
+        !c.is_empty() && c != "（保持沉默）" && c != "（未发言）"
+    })?;
+    Some((last.sender_type.clone(), last.sender_name.clone(), last.content.clone(), normalize_ts(last.ts)))
+}
+
+/// 跨会话搜索：大小写不敏感的包含匹配。命中时返回
+/// 命中处前后各 `window` 个字符的片段（裁剪处加省略号）与非重叠命中次数。
+pub fn search_snippet(full_text: &str, query: &str, window: usize) -> Option<(String, usize)> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() { return None; }
+    let body: String = full_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = body.to_lowercase();
+    let at = lower.find(&q)?;
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while let Some(p) = lower[i..].find(&q) { count += 1; i += p + q.len(); }
+    let chars: Vec<char> = body.chars().collect();
+    let char_at = lower[..at].chars().count();
+    let q_chars = q.chars().count();
+    let start = char_at.saturating_sub(window);
+    let end = (char_at + q_chars + window).min(chars.len());
+    let mut snippet: String = chars[start..end].iter().collect();
+    if start > 0 { snippet = format!("…{snippet}"); }
+    if end < chars.len() { snippet.push('…'); }
+    Some((snippet, count))
+}
+
 pub fn summarize_group(messages: &[GroupMessage], max_chars: usize) -> String {
     let joined = messages.iter().map(|m| { let mut body=expand_builtin_emojis(&m.content); let att=attachment_summary(&m.attachments); if !att.is_empty(){ if body.trim().is_empty(){body=att;} else {body=format!("{body} {att}");} } format!("{}: {}", m.sender_name, body.split_whitespace().collect::<Vec<_>>().join(" ")) }).collect::<Vec<_>>().join("；");
     if joined.chars().count() <= max_chars { joined } else { joined.chars().take(max_chars).collect::<String>() + "…" }
@@ -744,6 +791,37 @@ mod tests { use super::*;
   assert_eq!(plan.len(),4,"没有任何信号时不裁剪，按轮数重复全员");
  }
  #[test] fn natural_flow_hint_only_when_enabled(){assert!(natural_flow_hint(true).contains("话题"));assert_eq!(natural_flow_hint(false),"");}
+ #[test] fn direct_preview_rules(){
+  let greeting_only=vec![ChatMessage{role:"assistant".into(),content:"你好".into(),ts:Some(1),..Default::default()}];
+  assert!(direct_preview(&greeting_only).is_none(),"仅开场白视为空会话");
+  let mixed=vec![
+   ChatMessage{role:"user".into(),content:"在吗".into(),ts:Some(1_784_175_370_630),..Default::default()},
+   ChatMessage{role:"assistant".into(),content:"".into(),attachments:vec![crate::models::MessageAttachment{id:"a".into(),name:"p.png".into(),mime:"image/png".into(),path:"x".into(),size:None}],ts:Some(2),..Default::default()},
+  ];
+  let(sender,text,ts)=direct_preview(&mixed).unwrap();
+  assert_eq!(sender,"character");assert_eq!(text,"【图片】");assert_eq!(ts,Some(2));
+  let user_last=vec![ChatMessage{role:"user".into(),content:"哈喽".into(),ts:Some(1_784_175_370_630),..Default::default()}];
+  let(s2,_,ts2)=direct_preview(&user_last).unwrap();
+  assert_eq!(s2,"user");assert_eq!(ts2,Some(1_784_175_370),"毫秒时间戳归一化为秒");
+ }
+ #[test] fn group_preview_skips_placeholders(){
+  let h=vec![
+   GroupMessage{id:"1".into(),sender_type:"user".into(),sender_id:None,sender_name:"我".into(),content:"大家好".into(),ts:Some(1),..Default::default()},
+   GroupMessage{id:"2".into(),sender_type:"character".into(),sender_id:Some("a".into()),sender_name:"Alice".into(),content:"（保持沉默）".into(),ts:Some(2),..Default::default()},
+  ];
+  let(sender_type,name,text,_)=group_preview(&h).unwrap();
+  assert_eq!(sender_type,"user");assert_eq!(name,"我");assert_eq!(text,"大家好");
+ }
+ #[test] fn search_snippet_windows_counts_and_cases(){
+  assert!(search_snippet("完全无关的内容","红茶",12).is_none());
+  let long=format!("{}红茶很好喝{}红茶再来一杯","前面一大段无关文字这里继续铺垫足够长度","中间隔开一些文字然后");
+  let(snippet,count)=search_snippet(&long,"红茶",6).unwrap();
+  assert_eq!(count,2);
+  assert!(snippet.starts_with('…')&&snippet.ends_with('…'),"两端裁剪加省略号: {snippet}");
+  assert!(snippet.contains("红茶"));
+  let(en,_)=search_snippet("Hello TEA time","tea",4).unwrap();
+  assert!(en.contains("TEA"),"保留原文大小写: {en}");
+ }
  #[test] fn vision_whitelist_and_deepseek_default(){assert!(!supports_vision("deepseek-chat"));assert!(!supports_vision("deepseek-reasoner"));assert!(supports_vision("gpt-4o-mini"));assert!(supports_vision("gemini-2.0-flash"));assert!(supports_vision("qwen-vl-max"));assert!(!supports_vision("qwen-plus"));}
  #[test] fn no_vision_hint_mentions_files(){let atts=vec![crate::models::MessageAttachment{id:"1".into(),name:"a.png".into(),mime:"image/png".into(),path:"x".into(),size:Some(1)}];let h=no_vision_image_hint(&atts,true);assert!(h.contains("a.png"));assert!(h.contains("没有视觉能力"));}
 }

@@ -216,6 +216,26 @@ pub struct KnowledgeChunk {
     pub vector_source: String,
 }
 
+/// 侧栏会话预览（v2.1）：启动时只回传每个会话的最后一条可预览消息，不再全量载入全文。
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionPreview {
+    pub kind: String,
+    pub id: String,
+    pub sender_type: String,
+    pub sender_name: String,
+    pub text: String,
+    pub ts: Option<i64>,
+}
+
+/// 跨会话搜索命中（v2.1）：后端扫描，前端只拿片段。
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionSearchHit {
+    pub kind: String,
+    pub id: String,
+    pub snippet: String,
+    pub count: usize,
+}
+
 /// RAG embedding 配置：provider 为空表示使用内置本地 n-gram 向量。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RagConfig {

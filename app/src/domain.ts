@@ -362,35 +362,6 @@ export function commonModelsFor(providerId: string, defaultModel?: string): stri
 }
 
 /**
- * Find the first message whose content matches the query (case-insensitive),
- * returning a condensed one-line snippet centered on the hit plus the total
- * number of matching messages (v1.4.1 cross-session search).
- *
- * Returns null when nothing matches, so callers can fall back to name-only
- * filtering. The snippet trims whitespace and adds ellipses around the hit so
- * long messages don't flood the sidebar subline.
- */
-export function searchConversation(
-  fullText: string,
-  query: string,
-  window = 12,
-): { snippet: string; count: number } | null {
-  const q = query.trim().toLowerCase();
-  if (!q) return null;
-  const body = (fullText || "").replace(/\s+/g, " ").trim();
-  const lower = body.toLowerCase();
-  const at = lower.indexOf(q);
-  if (at < 0) return null;
-  // Count non-overlapping occurrences so the sidebar can hint at frequency.
-  let count = 0;
-  for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, i + q.length)) count++;
-  const start = Math.max(0, at - window);
-  const end = Math.min(body.length, at + q.length + window);
-  const snippet = (start > 0 ? "…" : "") + body.slice(start, end) + (end < body.length ? "…" : "");
-  return { snippet, count };
-}
-
-/**
  * Scaled-down dimensions that fit within `max` on the longer edge, preserving
  * aspect ratio (v1.4.5 image compression). Images already within bounds are
  * returned unchanged, so small images are never upscaled.
