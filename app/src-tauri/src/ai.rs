@@ -143,6 +143,27 @@ pub async fn stream_completion(app:&AppHandle,state:&AppState,provider:&AiProvid
 
 const STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
 
+/// 从字节缓冲取出全部完整行并解析 SSE 事件（纯函数，供测试）。
+/// 返回 (增量文本列表, 是否读到 [DONE])；不完整的行（含被分片截断的
+/// 多字节 UTF-8 字符）留在缓冲里等下一个分片。
+fn drain_sse_deltas(buf: &mut Vec<u8>) -> (Vec<String>, bool) {
+    let mut deltas = Vec::new();
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+        let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let data = data.trim();
+        if data == "[DONE]" { return (deltas, true); }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
+            let delta = value.pointer("/choices/0/delta/content").and_then(|v| v.as_str())
+                .or_else(|| value.pointer("/choices/0/message/content").and_then(|v| v.as_str()))
+                .unwrap_or_default();
+            if !delta.is_empty() { deltas.push(delta.to_string()); }
+        }
+    }
+    (deltas, false)
+}
+
 async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,flag:&AtomicBool)->Result<String,String>{
     let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"stream":true});
     let client=build_stream_client(20,&provider.api_url)?;
@@ -175,15 +196,12 @@ async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature
         let chunk=chunk.map_err(|e|format!("读取流失败: {e}"))?;
         last_data=Instant::now();
         buf.extend_from_slice(&chunk);
-        while let Some(pos)=buf.iter().position(|&b|b==b'\n'){
-            let line_bytes:Vec<u8>=buf.drain(..=pos).collect();
-            let line=String::from_utf8_lossy(&line_bytes).trim().to_string();
-            let Some(data)=line.strip_prefix("data:") else{continue}; let data=data.trim(); if data=="[DONE]"{return Ok(output);}
-            if let Ok(value)=serde_json::from_str::<serde_json::Value>(data){
-                let delta=value.pointer("/choices/0/delta/content").and_then(|v|v.as_str()).or_else(||value.pointer("/choices/0/message/content").and_then(|v|v.as_str())).unwrap_or_default();
-                if !delta.is_empty(){output.push_str(delta);app.emit("stream-chunk",StreamChunk{request_id:request_id.into(),delta:delta.into()}).map_err(|e|format!("emit 失败: {e}"))?;}
-            }
+        let(deltas,done)=drain_sse_deltas(&mut buf);
+        for delta in deltas{
+            output.push_str(&delta);
+            app.emit("stream-chunk",StreamChunk{request_id:request_id.into(),delta}).map_err(|e|format!("emit 失败: {e}"))?;
         }
+        if done{return Ok(output);}
     } Ok(output)
 }
 
@@ -221,6 +239,37 @@ mod tests {
         assert!(state.cancel("active"));
         assert!(flag.load(Ordering::SeqCst));
         state.finish("active");
+    }
+
+    #[test]
+    fn sse_survives_utf8_split_across_chunks() {
+        let line = "data: {\"choices\":[{\"delta\":{\"content\":\"你好世界\"}}]}\n".as_bytes();
+        // 在「好」的多字节序列中间切开，模拟网络分片。
+        let cut = line.iter().position(|&b| b == 0xBD).unwrap_or(14) + 1;
+        let mut buf: Vec<u8> = line[..cut].to_vec();
+        let (d1, done1) = drain_sse_deltas(&mut buf);
+        assert!(d1.is_empty() && !done1, "半行不产出增量");
+        buf.extend_from_slice(&line[cut..]);
+        let (d2, _) = drain_sse_deltas(&mut buf);
+        assert_eq!(d2, vec!["你好世界".to_string()], "跨分片拼回完整字符，无乱码");
+    }
+
+    #[test]
+    fn sse_handles_prefix_split_done_and_noise() {
+        let mut buf: Vec<u8> = b"da".to_vec();
+        let (d, _) = drain_sse_deltas(&mut buf);
+        assert!(d.is_empty());
+        buf.extend_from_slice(b"ta: {\"choices\":[{\"delta\":{\"content\":\"A\"}}]}\nevent: ping\n\ndata: [DONE]\ndata: {\"choices\":[{\"delta\":{\"content\":\"B\"}}]}\n");
+        let (d, done) = drain_sse_deltas(&mut buf);
+        assert_eq!(d, vec!["A".to_string()], "data: 前缀跨分片可拼回；杂行与空行被忽略；DONE 之后不再产出");
+        assert!(done);
+    }
+
+    #[test]
+    fn sse_falls_back_to_message_content_shape() {
+        let mut buf: Vec<u8> = b"data: {\"choices\":[{\"message\":{\"content\":\"whole\"}}]}\n".to_vec();
+        let (d, _) = drain_sse_deltas(&mut buf);
+        assert_eq!(d, vec!["whole".to_string()]);
     }
 
     #[tokio::test]

@@ -69,7 +69,7 @@ fn load_character(app:&AppHandle,id:&str)->Result<Character,String>{read_charact
  let mut mems=read_memories(&app)?;let before=mems.len();mems.retain(|m|m.character_id.as_deref()!=Some(&id));if mems.len()!=before{save_memories(&app,&mems)?;}
  let mut docs=read_docs(&app)?;let dbefore=docs.len();docs.retain(|d|d.character_id!=id);
  let mut chunks=read_chunks(&app)?;let cbefore=chunks.len();chunks.retain(|c|c.character_id!=id);
- if docs.len()!=dbefore||chunks.len()!=cbefore{write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;}
+ if docs.len()!=dbefore||chunks.len()!=cbefore{write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;invalidate_chunk_cache();}
  let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary>=read_json_checked(&sp)?;if summaries.remove(&id).is_some(){write_json(&sp,&summaries,"对话摘要")?;}
  let bp=path(&app,"branches.json")?;let mut branches:HashMap<String,Vec<Branch>>=read_json_checked(&bp)?;if branches.remove(&format!("d:{id}")).is_some(){write_json(&bp,&branches,"会话分支")?;}
  Ok(list)}
@@ -210,6 +210,30 @@ fn memory_context(app:&AppHandle,character:&Character,group_id:Option<&str>)->(S
 fn read_docs(app:&AppHandle)->Result<Vec<KnowledgeDocument>,String>{read_json_checked(&path(app,"knowledge_documents.json")?)}
 fn read_chunks(app:&AppHandle)->Result<Vec<KnowledgeChunk>,String>{read_json_checked(&path(app,"knowledge_chunks.json")?)}
 
+type ChunkCacheEntry=(std::path::PathBuf,(std::time::SystemTime,u64),std::sync::Arc<Vec<KnowledgeChunk>>);
+static CHUNK_CACHE:std::sync::OnceLock<std::sync::Mutex<Option<ChunkCacheEntry>>>=std::sync::OnceLock::new();
+/// 检索热路径专用：按文件 mtime+大小缓存资料块解析结果。
+/// 千块级资料库的 n-gram 向量 JSON 解析要数百毫秒，不缓存的话每条消息都要重来一遍。
+/// 写路径写盘后显式失效；文件被外部改动也会因元数据变化自动失效。
+fn read_chunks_cached_at(p:&std::path::Path)->std::sync::Arc<Vec<KnowledgeChunk>>{
+ let stamp=fs::metadata(p).ok().and_then(|m|m.modified().ok().map(|t|(t,m.len())));
+ let cache=CHUNK_CACHE.get_or_init(||std::sync::Mutex::new(None));
+ if let Some(stamp)=stamp{
+  if let Ok(guard)=cache.lock(){
+   if let Some((cp,cs,data))=guard.as_ref(){
+    if cp==p&&*cs==stamp{return data.clone();}
+   }
+  }
+ }
+ let fresh:Vec<KnowledgeChunk>=read_json(p);
+ let arc=std::sync::Arc::new(fresh);
+ if let Some(stamp)=stamp{
+  if let Ok(mut guard)=cache.lock(){*guard=Some((p.to_path_buf(),stamp,arc.clone()));}
+ }
+ arc
+}
+fn invalidate_chunk_cache(){if let Some(c)=CHUNK_CACHE.get(){if let Ok(mut g)=c.lock(){*g=None;}}}
+
 fn read_rag_config(app:&AppHandle)->RagConfig{path(app,"rag_config.json").map(|p|read_json(&p)).unwrap_or_default()}
 /// 稠密向量的「来源」标识；配置不完整时为空串，表示使用本地 n-gram。
 fn embedding_source(cfg:&RagConfig)->String{if cfg.embedding_provider_id.trim().is_empty()||cfg.embedding_model.trim().is_empty(){String::new()}else{format!("{}:{}",cfg.embedding_provider_id.trim(),cfg.embedding_model.trim())}}
@@ -243,6 +267,7 @@ async fn import_knowledge_text(app:&AppHandle,character_id:String,name:String,so
  docs.push(KnowledgeDocument{id,character_id:character_id.clone(),name,source_type,created_at:now(),chunk_count:pieces.len()});
  write_json(&path(app,"knowledge_documents.json")?,&docs,"资料文档")?;
  write_json(&path(app,"knowledge_chunks.json")?,&chunks,"向量索引")?;
+ invalidate_chunk_cache();
  Ok(docs.into_iter().filter(|d|d.character_id==character_id).collect())
 }
 #[tauri::command] async fn import_knowledge_document(app:AppHandle,character_id:String,name:String,source_type:String,content:String)->Result<Vec<KnowledgeDocument>,String>{import_knowledge_text(&app,character_id,name,source_type,content).await}
@@ -267,6 +292,7 @@ async fn import_knowledge_text(app:&AppHandle,character_id:String,name:String,so
   for c in chunks.iter_mut(){c.dense=vec![];c.vector_source=String::new();}
   let total=chunks.len();
   write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;
+  invalidate_chunk_cache();
   return Ok(total);
  }
  let provider=configured_provider(&app,&cfg.embedding_provider_id)?;
@@ -282,14 +308,15 @@ async fn import_knowledge_text(app:&AppHandle,character_id:String,name:String,so
   if let Some(d)=dense_by_id.get(&c.id){c.dense=d.clone();c.vector_source=source.clone();updated+=1;}
  }
  write_json(&path(&app,"knowledge_chunks.json")?,&fresh,"向量索引")?;
+ invalidate_chunk_cache();
  Ok(updated)
 }
-#[tauri::command] fn delete_knowledge_document(app:AppHandle,id:String)->Result<(),String>{let mut docs=read_docs(&app)?;docs.retain(|d|d.id!=id);let mut chunks=read_chunks(&app)?;chunks.retain(|c|c.document_id!=id);write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")}
+#[tauri::command] fn delete_knowledge_document(app:AppHandle,id:String)->Result<(),String>{let mut docs=read_docs(&app)?;docs.retain(|d|d.id!=id);let mut chunks=read_chunks(&app)?;chunks.retain(|c|c.document_id!=id);write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;invalidate_chunk_cache();Ok(())}
 #[tauri::command] async fn debug_retrieval(app:AppHandle,character_id:String,query:String,limit:Option<usize>)->Result<Vec<RetrievalHit>,String>{Ok(hybrid_hits(&app,&character_id,&query,limit.unwrap_or(5).clamp(1,10)).await)}
 /// 检索入口：该角色存在与当前源一致的稠密块时才花一次网络调用嵌入查询，
 /// 嵌入失败或未配置外部接口都走本地 n-gram。
 async fn hybrid_hits(app:&AppHandle,character_id:&str,query:&str,limit:usize)->Vec<RetrievalHit>{
- let chunks=read_chunks(app).unwrap_or_default();
+ let chunks=match path(app,"knowledge_chunks.json"){Ok(p)=>read_chunks_cached_at(&p),Err(_)=>std::sync::Arc::new(Vec::new())};
  let cfg=read_rag_config(app);let source=embedding_source(&cfg);
  let query_dense=if !source.is_empty()&&chunks.iter().any(|c|c.character_id==character_id&&c.vector_source==source&&!c.dense.is_empty()){
   dense_vectors_for(app,&cfg,&[query.to_string()]).await.and_then(|mut v|if v.is_empty(){None}else{Some(v.remove(0))})
@@ -309,9 +336,14 @@ fn attachments_dir(app:&AppHandle)->Result<std::path::PathBuf,String>{
  Ok(dir)
 }
 
+/// 附件相对路径校验（纯函数，供测试）：拒绝空路径、父目录、绝对路径与盘符/流分隔符。
+fn is_safe_attachment_rel(relative:&str)->bool{
+ let rel=relative.replace('\\',"/");
+ !(rel.is_empty()||rel.contains("..")||rel.starts_with('/')||rel.contains(':'))
+}
 fn resolve_attachment_path(app:&AppHandle, relative:&str)->Result<std::path::PathBuf,String>{
  let rel=relative.replace('\\',"/");
- if rel.is_empty()||rel.contains("..")||rel.starts_with('/')||rel.contains(':'){
+ if !is_safe_attachment_rel(relative){
   return Err("非法附件路径".into());
  }
  let base=attachments_dir(app)?;
@@ -619,4 +651,31 @@ pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_
  assert_eq!(deleted,1); assert_eq!(names,vec!["orphan.jpg".to_string()]); assert!(freed>0);
  assert!(dir.join("keep.png").exists()); assert!(!dir.join("orphan.jpg").exists());
  let _=fs::remove_dir_all(&dir);
+}#[test]fn chunk_cache_hits_and_invalidates_on_change(){
+ let dir=std::env::temp_dir().join(format!("ct_ckcache_{}",std::process::id()));
+ let _=fs::remove_dir_all(&dir);fs::create_dir_all(&dir).unwrap();
+ let p=dir.join("knowledge_chunks.json");
+ let mk=|text:&str|vec![KnowledgeChunk{id:"c1".into(),document_id:"d".into(),character_id:"a".into(),ordinal:0,text:text.into(),vector:HashMap::new(),dense:vec![],vector_source:String::new()}];
+ write_json(&p,&mk("第一版"),"t").unwrap();
+ let a=read_chunks_cached_at(&p);
+ let b=read_chunks_cached_at(&p);
+ assert!(std::sync::Arc::ptr_eq(&a,&b),"文件未变化时命中缓存（同一份 Arc）");
+ write_json(&p,&mk("第二版更长的内容"),"t").unwrap();
+ let c=read_chunks_cached_at(&p);
+ assert_eq!(c[0].text,"第二版更长的内容","文件变化后自动取到新数据");
+ invalidate_chunk_cache();
+ let d=read_chunks_cached_at(&p);
+ assert_eq!(d[0].text,"第二版更长的内容");
+ let _=fs::remove_dir_all(dir);
+}
+#[test]fn attachment_rel_path_rejects_traversal(){
+ assert!(is_safe_attachment_rel("img.png"));
+ assert!(is_safe_attachment_rel("sub/img.png"));
+ assert!(!is_safe_attachment_rel(""));
+ assert!(!is_safe_attachment_rel("../secrets.dat"));
+ assert!(!is_safe_attachment_rel("a/../../x"));
+ assert!(!is_safe_attachment_rel("/etc/passwd"));
+ assert!(!is_safe_attachment_rel("C:\\Windows\\evil.exe"));
+ assert!(!is_safe_attachment_rel("..\\up.png"));
+ assert!(!is_safe_attachment_rel("img.png:stream"));
 }#[test]fn legacy_character_defaults(){let v=serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});let c:Character=serde_json::from_value(v).unwrap();assert_eq!(c.provider_id,"deepseek");assert!(c.memory_enabled);}#[test]fn presets(){let ids:HashSet<_>=default_providers().into_iter().map(|p|p.id).collect();for id in ["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom"]{assert!(ids.contains(id));}}}
