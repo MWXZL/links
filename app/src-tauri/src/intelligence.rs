@@ -1,4 +1,4 @@
-use crate::models::{ChatMessage, GroupMessage, KnowledgeChunk, KnowledgeDocument, Memory, RetrievalHit};
+use crate::models::{ChatMessage, ConsolidationReport, GroupMessage, KnowledgeChunk, KnowledgeDocument, Memory, RetrievalHit};
 use std::collections::{HashMap, HashSet};
 
 /// Built-in emoticons: UI keeps emoji; outbound model text uses [表情:name]. Never vision.
@@ -146,6 +146,59 @@ pub fn extract_memory_candidates(text: &str) -> Vec<(String, String)> {
 pub fn dedupe_memories(existing: &[Memory], content: &str) -> bool {
     let normalized = normalize(content);
     existing.iter().any(|m| similarity(&normalize(&m.content), &normalized) > 0.82)
+}
+
+const CONSOLIDATE_SIMILARITY: f32 = 0.82;
+const ARCHIVE_MIN_AGE_DAYS: f32 = 30.0;
+const ARCHIVE_SCORE_THRESHOLD: f32 = 0.15;
+const DAY_SECS: f32 = 86_400.0;
+
+/// 记忆时效衰减：距最近更新越久权重越低。半衰期 90 天；下限 0.2，旧而重要的记忆不会彻底消失。
+pub fn memory_decay(age_days: f32) -> f32 {
+    0.5_f32.powf(age_days.max(0.0) / 90.0).max(0.2)
+}
+
+/// 记忆有效分 = 重要度 × 置信度 × 时效衰减；注入排序与归档判断共用这一个分数。
+pub fn effective_memory_score(m: &Memory, now: i64) -> f32 {
+    let age_days = (now - m.updated_at).max(0) as f32 / DAY_SECS;
+    m.importance * m.confidence * memory_decay(age_days)
+}
+
+/// 整理一批记忆：
+/// 1) 同一归属（角色/群）内合并近似重复——保留有效分最高的一条，吸收较高的重要度/置信度、最早的创建时间与最近的更新时间；
+/// 2) 超过 30 天未更新且有效分过低的记忆归档（不删除，可在面板恢复）。
+/// 已归档的记忆原样保留，不参与合并。
+pub fn consolidate(mut list: Vec<Memory>, now: i64) -> (Vec<Memory>, ConsolidationReport) {
+    list.sort_by(|a, b| effective_memory_score(b, now).partial_cmp(&effective_memory_score(a, now)).unwrap_or(std::cmp::Ordering::Equal));
+    let mut kept: Vec<Memory> = Vec::with_capacity(list.len());
+    let mut merged = 0usize;
+    for m in list {
+        if m.archived { kept.push(m); continue; }
+        let normalized = normalize(&m.content);
+        if let Some(target) = kept.iter_mut().find(|t| {
+            !t.archived && t.character_id == m.character_id && t.group_id == m.group_id
+                && similarity(&normalize(&t.content), &normalized) > CONSOLIDATE_SIMILARITY
+        }) {
+            target.importance = target.importance.max(m.importance);
+            target.confidence = target.confidence.max(m.confidence);
+            target.created_at = target.created_at.min(m.created_at);
+            target.updated_at = target.updated_at.max(m.updated_at);
+            merged += 1;
+        } else {
+            kept.push(m);
+        }
+    }
+    let mut archived = 0usize;
+    for m in kept.iter_mut() {
+        if m.archived { continue; }
+        let age_days = (now - m.updated_at).max(0) as f32 / DAY_SECS;
+        if age_days > ARCHIVE_MIN_AGE_DAYS && effective_memory_score(m, now) < ARCHIVE_SCORE_THRESHOLD {
+            m.archived = true;
+            archived += 1;
+        }
+    }
+    let active = kept.iter().filter(|m| !m.archived).count();
+    (kept, ConsolidationReport { merged, archived, kept: active })
 }
 
 fn normalize(text: &str) -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace() && !"，。！？,.!?;；：:".contains(*c)).collect() }
@@ -455,7 +508,37 @@ mod tests { use super::*;
  #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
  #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string())];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
  #[test] fn repetition_flags_near_duplicate(){let recent=vec!["我今天去钓鱼了很开心".to_string()];assert!(is_repetitive("我今天去钓鱼了，很开心",&recent));assert!(!is_repetitive("完全不同的另一句话题",&recent));}
- #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
+ #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0,archived:false}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
+ fn mem(id:&str,owner:&str,content:&str,importance:f32,confidence:f32,updated_at:i64)->Memory{Memory{id:id.into(),scope:"character_private".into(),character_id:Some(owner.into()),group_id:None,kind:"preference".into(),content:content.into(),confidence,importance,created_at:updated_at,updated_at,archived:false}}
+ #[test] fn memory_decay_half_life_and_floor(){assert!((memory_decay(0.0)-1.0).abs()<1e-6);assert!((memory_decay(90.0)-0.5).abs()<0.01);assert_eq!(memory_decay(100_000.0),0.2);}
+ #[test] fn consolidate_merges_similar_within_same_owner(){
+  let now=200*86_400;
+  let a=mem("a","c","用户喜欢红茶",0.9,0.9,now-86_400);
+  let mut b=mem("b","c","用户喜欢红茶！",0.3,0.95,now-5*86_400);b.created_at=1;
+  let other_owner=mem("x","d","用户喜欢红茶",0.9,0.9,now-86_400);
+  let(kept,report)=consolidate(vec![a,b,other_owner],now);
+  assert_eq!(report.merged,1);assert_eq!(kept.len(),2,"不同归属不合并");
+  let survivor=kept.iter().find(|m|m.character_id.as_deref()==Some("c")).unwrap();
+  assert_eq!(survivor.id,"a","保留有效分更高的一条");
+  assert_eq!(survivor.importance,0.9);assert_eq!(survivor.confidence,0.95);assert_eq!(survivor.created_at,1,"吸收最早创建时间");
+ }
+ #[test] fn consolidate_archives_stale_low_value_only(){
+  let now=200*86_400;
+  let stale_low=mem("s","c","旧的不重要小事",0.2,0.5,now-40*86_400);
+  let stale_high=mem("h","c","用户对花生严重过敏",0.9,0.9,now-40*86_400);
+  let fresh_low=mem("f","c","刚记下的一件小事",0.2,0.5,now-86_400);
+  let(kept,report)=consolidate(vec![stale_low,stale_high,fresh_low],now);
+  assert_eq!(report.archived,1);assert_eq!(report.kept,2);
+  assert!(kept.iter().find(|m|m.id=="s").unwrap().archived,"超 30 天且低分才归档");
+  assert!(!kept.iter().find(|m|m.id=="h").unwrap().archived,"重要记忆不归档");
+  assert!(!kept.iter().find(|m|m.id=="f").unwrap().archived,"新记忆不归档");
+ }
+ #[test] fn effective_score_prefers_recent(){
+  let now=200*86_400;
+  let fresh=mem("f","c","甲",0.6,0.8,now);
+  let old=mem("o","c","乙",0.6,0.8,now-180*86_400);
+  assert!(effective_memory_score(&fresh,now)>effective_memory_score(&old,now));
+ }
  #[test] fn chunk_text_overlaps_and_covers(){let text:String=(0..2000).map(|i|char::from_u32(0x4e00+(i%100) as u32).unwrap()).collect();let chunks=chunk_text(&text,800,120);assert!(chunks.len()>=3);assert!(chunks.iter().all(|c|c.chars().count()<=800));}
  #[test] fn group_transcript_respects_budget(){let h:Vec<GroupMessage>=(0..30).map(|i|GroupMessage{id:format!("g{i}"),sender_type:"character".into(),sender_id:Some("c".into()),sender_name:"角色".into(),content:format!("第{i}句话内容比较长一点用来占用预算"),attachments:vec![],ts:None,..Default::default()}).collect();let t=group_transcript(&h,80);assert!(!t.is_empty());assert!(t.contains(&format!("第{}句",29)));assert!(estimate_tokens(&t)<=200);}
  #[test] fn expand_catalog_emoji_to_labels(){assert_eq!(expand_builtin_emojis("今天开心😊"),"今天开心[表情:笑脸]");assert_eq!(expand_builtin_emojis("👍很好"),"[表情:点赞]很好");assert_eq!(expand_builtin_emojis("😂😭"),"[表情:大笑][表情:大哭]");}

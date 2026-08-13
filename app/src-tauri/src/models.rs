@@ -173,6 +173,17 @@ pub struct Memory {
     pub importance: f32,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 归档记忆不再注入上下文，但保留在库里，可随时恢复或删除。
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// 「整理记忆」的结果汇总，回传给前端做提示。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsolidationReport {
+    pub merged: usize,
+    pub archived: usize,
+    pub kept: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
