@@ -567,8 +567,10 @@ fn text_query_from_history(history:&[ChatMessage])->String{
  Ok(ContextPreview{estimated_tokens:kept.iter().map(|m|estimate_tokens(&expand_builtin_emojis(&m.content))+if message_has_images(&m.attachments){800}else{0}).sum(),budget:c.context_budget,summary_used:!summary.is_empty(),kept_messages:kept.len(),memory_hits:mem_hits,knowledge_hits:rag_hits})
 }
 
-/// 返回 Ok(true)=发言保留；Ok(false)=触发连环复读护栏，前端应静默跳过该发言者
-/// （轮次继续，不再报错停轮）。单拍复读放行，见 is_runaway_repetition。
+/// 返回 Ok(true)=发言保留；Ok(false)=触发防复读护栏，前端应静默跳过该发言者
+/// （轮次继续，不再报错停轮）。护栏只防「一个人多次发重复消息」：
+/// 与自己近期发言雷同才拦；跟别人复读不限次数、不假设有多少成员参与玩梗，
+/// 见 is_self_repetition。
 #[tauri::command] async fn send_group_message(app:AppHandle,state:State<'_,AppState>,group_id:String,speaker_id:String,history:Vec<GroupMessage>,request_id:String,language:Option<String>)->Result<bool,String>{
  let g:GroupChat=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|g.id==group_id).ok_or("找不到群聊")?;if !g.member_ids.contains(&speaker_id){return Err("该角色不在群聊中".into());}let c=load_character(&app,&speaker_id)?;let p=configured_provider(&app,&c.provider_id)?;let query={let last=history.last();if let Some(m)=last{let mut q=expand_builtin_emojis(&m.content);let att=attachment_summary(&m.attachments);if !att.is_empty(){if q.trim().is_empty(){q=att;}else{q=format!("{q} {att}");}}q}else{String::new()}};if let Some(u)=history.iter().rev().find(|m|m.sender_type=="user"){let mut mem=expand_builtin_emojis(&u.content);let att=attachment_summary(&u.attachments);if !att.is_empty(){if mem.trim().is_empty(){mem=att;}else{mem=format!("{mem} {att}");}}maybe_capture_memory(&app,&c.id,if g.shared_memory_enabled{Some(&g.id)}else{None},&mem)?;}
  let chars=read_characters(&app)?;let members=g.member_ids.iter().filter_map(|id|chars.iter().find(|c|&c.id==id)).map(|c|c.name.clone()).collect::<Vec<_>>().join("、");let recent=history.iter().rev().filter(|m|m.sender_type=="character").take(4).map(|m|expand_builtin_emojis(&m.content)).collect::<Vec<_>>();let has_emoji=history.iter().any(|m|contains_builtin_emoji(&m.content));
@@ -592,7 +594,11 @@ fn text_query_from_history(history:&[ChatMessage])->String{
   let hint=no_vision_image_hint(&u.attachments, !u.content.trim().is_empty());
   serde_json::json!(format!("{hint}\n{user_text}"))
  } else { serde_json::json!(user_text) };
- let messages=vec![serde_json::json!({"role":"system","content":system}),serde_json::json!({"role":"user","content":user_content})];let output=stream_completion(&app,&state,&p,&c.model,c.temperature,messages,&request_id).await?;if is_runaway_repetition(&output,&recent){return Ok(false);}Ok(true)
+ let messages=vec![serde_json::json!({"role":"system","content":system}),serde_json::json!({"role":"user","content":user_content})];let output=stream_completion(&app,&state,&p,&c.model,c.temperature,messages,&request_id).await?;
+ // 防复读只看发言者自己：与本人最近 3 条发言雷同才拦（转圈=卡死循环）；
+ // 跟别人的话不限次数，复读机式玩梗放行。
+ let own_recent:Vec<String>=history.iter().rev().filter(|m|m.sender_type=="character"&&m.sender_id.as_deref()==Some(c.id.as_str())).take(3).map(|m|expand_builtin_emojis(&m.content)).collect();
+ if is_self_repetition(&output,&own_recent){return Ok(false);}Ok(true)
 }
 
 #[tauri::command] async fn plan_group_speakers(app:AppHandle,group_id:String,history:Vec<GroupMessage>,rounds:u8)->Result<Vec<String>,String>{
@@ -949,7 +955,7 @@ mod command_tests {
     }
 
     #[test]
-    fn group_repetition_guard_allows_one_echo_and_suppresses_chains() {
+    fn group_repetition_guard_blocks_only_self_repeats() {
         let env = test_env::scoped_data_dir("cmd-group-echo");
         let app = crate::test_app();
         let h = app.handle().clone();
@@ -960,10 +966,14 @@ mod command_tests {
                 default_model: "m".into(), api_key: String::new(), enabled: true,
             }]).unwrap();
             fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
-            write_characters(&h, &[fixture_character("c1", "mock", 6000), fixture_character("c2", "mock", 6000)]).unwrap();
+            write_characters(&h, &[
+                fixture_character("c1", "mock", 6000),
+                fixture_character("c2", "mock", 6000),
+                fixture_character("c3", "mock", 6000),
+            ]).unwrap();
             write_json(&env.dir.join("groups.json"), &vec![GroupChat {
                 id: "g1".into(), name: "回声群".into(), avatar: String::new(),
-                member_ids: vec!["c1".into(), "c2".into()],
+                member_ids: vec!["c1".into(), "c2".into(), "c3".into()],
                 auto_rounds: 1, speaking_mode: "sequential".into(), next_speaker_id: None,
                 shared_memory_enabled: true, quieter: false, natural_flow: false,
             }], "群聊").unwrap();
@@ -976,19 +986,24 @@ mod command_tests {
                 ..Default::default()
             };
 
-            // 第一拍复读：c1 已说过「好的」，c2 回同一句 → 放行（幽默空间）。
-            let history1 = vec![gmsg("m1", None, "开场聊两句"), gmsg("m2", Some("c1"), "好的")];
-            let kept = send_group_message(h.clone(), app.state(), "g1".into(), "c2".into(), history1, "req-echo-1".into(), None).await.unwrap();
-            assert!(kept, "单拍复读应保留");
-
-            // 第三拍：近期已有两条「好的」，再来一条 → 返回 Ok(false) 让前端静默跳过。
-            let history2 = vec![
+            // 复读浪潮：前面已有两人说了「好的」，c3 跟拍同一句仍然放行——
+            // 跟别人复读不限次数（旧的计数式护栏会在这里误拦）。
+            let wave = vec![
                 gmsg("m1", None, "开场聊两句"),
                 gmsg("m2", Some("c1"), "好的"),
                 gmsg("m3", Some("c2"), "好的！"),
             ];
-            let kept = send_group_message(h.clone(), app.state(), "g1".into(), "c1".into(), history2, "req-echo-2".into(), None).await.unwrap();
-            assert!(!kept, "连环复读应返回跳过信号而不是报错");
+            let kept = send_group_message(h.clone(), app.state(), "g1".into(), "c3".into(), wave, "req-echo-1".into(), None).await.unwrap();
+            assert!(kept, "跟别人复读（第几拍都一样）应保留");
+
+            // 同一人转圈：c1 自己最近已说过「好的」，再说一遍 → Ok(false) 静默跳过。
+            let looped = vec![
+                gmsg("m1", None, "开场聊两句"),
+                gmsg("m2", Some("c1"), "好的"),
+                gmsg("m3", Some("c2"), "好的！"),
+            ];
+            let kept = send_group_message(h.clone(), app.state(), "g1".into(), "c1".into(), looped, "req-echo-2".into(), None).await.unwrap();
+            assert!(!kept, "一个人重复自己最近的发言应返回跳过信号");
         });
     }
 }

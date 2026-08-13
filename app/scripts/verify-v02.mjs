@@ -7,7 +7,7 @@ import fs from "node:fs";import path from "node:path";const root=process.cwd();c
 ["Token budgeting uses tiktoken and persistent summaries",files.intel.includes("tiktoken_rs")&&files.lib.includes("conversation_summaries.json")&&files.lib.includes("budget_chat")],
 ["Corrupt JSON restores its backup",files.storage.includes("corrupt-")&&files.storage.includes("fs::copy(&backup, path)")],
 ["All five group speaking modes exist",["sequential","random","user_selected","role_selected","moderator"].every(x=>all.includes(x))],
-["Group mentions, silence and repetition controls exist",files.intel.includes("mentioned_member")&&files.lib.includes("is_runaway_repetition")&&(files.main.includes("groupHistory.pop()")||files.main.includes("保持沉默")||files.lib.includes("保持沉默"))],
+["Group mentions, silence and repetition controls exist",files.intel.includes("mentioned_member")&&files.lib.includes("is_self_repetition")&&(files.main.includes("groupHistory.pop()")||files.main.includes("保持沉默")||files.lib.includes("保持沉默"))],
 ["Long-term memories support CRUD and automatic extraction",["list_memories","save_memory","delete_memory","maybe_capture_memory"].every(x=>files.lib.includes(x))&&files.html.includes('id="memory-overlay"')],
 ["Private and shared memory scopes exist",files.lib.includes("character_private")&&files.lib.includes("group_shared")&&files.models.includes("shared_memory_enabled")],
 ["RAG imports TXT Markdown JSON and builds local vectors",files.lib.includes("import_knowledge_document")&&files.intel.includes("pub fn embed")&&files.intel.includes("flatten_json")],

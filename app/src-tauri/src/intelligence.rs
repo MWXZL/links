@@ -272,13 +272,14 @@ fn similarity(a: &str, b: &str) -> f32 {
     if union==0 {0.0} else {intersection as f32/union as f32}
 }
 
-/// 群聊防复读护栏 v2：复读一拍可以是幽默（复读机梗、+1、跟着笑一声），
-/// 但同一句话在近期窗口里第三次出现就是循环故障而不是玩梗。
-/// 候选与最近角色发言逐条比对，相似条数 ≥2 才判为连环复读——
-/// 直线复读链和 A/B 交替循环都会在第三拍被拦，单拍复读与老梗 callback 放行。
-pub fn is_runaway_repetition(candidate: &str, recent: &[String]) -> bool {
+/// 群聊防复读护栏 v2：只防「一个人多次发重复消息」。
+/// 跟别人复读永远放行（复读机式玩梗不设限、也不假设有多少成员参与）；
+/// 只在发言者与**自己**的近期发言雷同时拦截——失控循环在有限成员下
+/// 必然出现某个人重复自己，而正常玩梗每人只需跟一次。
+/// 传入的 own_recent 必须只含该发言者本人的最近若干条消息。
+pub fn is_self_repetition(candidate: &str, own_recent: &[String]) -> bool {
     let c = normalize(candidate);
-    recent.iter().filter(|r| similarity(&c, &normalize(r)) > 0.76).count() >= 2
+    own_recent.iter().any(|r| similarity(&c, &normalize(r)) > 0.76)
 }
 
 pub fn chunk_text(text: &str, chunk_chars: usize, overlap: usize) -> Vec<String> {
@@ -749,24 +750,22 @@ mod tests { use super::*;
  }
  #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
  #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string())];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
- #[test] fn single_echo_is_allowed_for_humor(){
-  let recent=vec!["这就是传说中的复读机吗".to_string()];
-  assert!(!is_runaway_repetition("这就是传说中的复读机吗！",&recent),"单拍复读是幽默，放行");
-  assert!(!is_runaway_repetition("完全不同的另一句话题",&recent));
+ #[test] fn echo_wave_is_never_blocked_for_first_timers(){
+  // 复读浪潮：别人说过多少遍都不管，只要这位发言者自己没说过就放行——
+  // own_recent 只含本人消息，全群逐个跟拍时每个新加入者的 own_recent 都无雷同。
+  assert!(!is_self_repetition("这就是传说中的复读机吗",&[]),"没说过话的成员随便跟拍");
+  let own=vec!["我先说点别的".to_string()];
+  assert!(!is_self_repetition("这就是传说中的复读机吗！",&own),"说过别的话也不影响跟拍");
  }
- #[test] fn runaway_chain_is_blocked_at_third_beat(){
-  let recent=vec!["这就是传说中的复读机吗？".to_string(),"这就是传说中的复读机吗".to_string()];
-  assert!(is_runaway_repetition("这就是传说中的复读机吗。",&recent),"同一句第三次出现，拦");
-  assert!(!is_runaway_repetition("你们两个够了啊",&recent),"新内容不受影响");
+ #[test] fn speaker_repeating_own_line_is_blocked(){
+  let own=vec!["这就是传说中的复读机吗".to_string()];
+  assert!(is_self_repetition("这就是传说中的复读机吗！",&own),"同一人第二次说同一句=转圈，拦");
+  assert!(is_self_repetition("这就是传说中的复读机吗",&own),"原样重复必拦");
+  assert!(!is_self_repetition("换个话题聊聊今晚吃什么",&own),"自己说新内容不受影响");
  }
- #[test] fn alternating_loop_is_blocked(){
-  // A/B 两句交替循环：候选与第 2、4 条相似（各出现过一次），第三次出现拦截。
-  let recent=vec!["哈哈这也行".to_string(),"就要这样说".to_string(),"哈哈这也行呀".to_string(),"就要这样说！".to_string()];
-  assert!(is_runaway_repetition("就要这样说",&recent));
- }
- #[test] fn distant_callback_is_allowed(){
-  let recent=vec!["刚才那个梗太好笑了".to_string(),"今晚谁做饭".to_string(),"明天去哪玩".to_string(),"经典复读机名场面".to_string()];
-  assert!(!is_runaway_repetition("经典复读机名场面！",&recent),"隔了几条的老梗 callback 不是循环");
+ #[test] fn punctuation_variants_still_count_as_repeat(){
+  let own=vec!["哈哈哈哈".to_string()];
+  assert!(is_self_repetition("哈哈哈哈哈！",&own),"标点与长度微调不改变雷同判定");
  }
  #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0,archived:false,source:String::new()}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
  fn mem(id:&str,owner:&str,content:&str,importance:f32,confidence:f32,updated_at:i64)->Memory{Memory{id:id.into(),scope:"character_private".into(),character_id:Some(owner.into()),group_id:None,kind:"preference".into(),content:content.into(),confidence,importance,created_at:updated_at,updated_at,archived:false,source:String::new()}}
