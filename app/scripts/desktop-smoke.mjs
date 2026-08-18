@@ -7,6 +7,11 @@ const endpoint = `http://127.0.0.1:${port}`;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const charNameSelector = "[data-char] .c-name-text";
+const groupNameSelector = "[data-group] .c-name";
+const toastTextExpression = "[...document.querySelectorAll('#toast-root .toast')].map((node) => node.textContent).join('\\n')";
+const clearToastsExpression = "document.querySelectorAll('#toast-root .toast').forEach((node) => node.remove())";
+
 async function findTarget() {
   for (let attempt = 0; attempt < 40; attempt += 1) {
     try {
@@ -73,7 +78,7 @@ try {
   const initial = await evaluate(`(() => ({
     title: document.title,
     privacyVisible: !document.querySelector('#privacy-overlay').classList.contains('hidden'),
-    characters: [...document.querySelectorAll('[data-char] b')].map((node) => node.textContent),
+    characters: [...document.querySelectorAll(${JSON.stringify(charNameSelector)})].map((node) => node.textContent),
   }))()`);
   assert.equal(initial.title, "角色剧场");
 
@@ -91,15 +96,46 @@ try {
     assert.equal(initial.privacyVisible, true);
     assert.deepEqual(initial.characters.slice(0, 5), ["Peter Griffin", "Joe Swanson", "Glenn Quagmire", "Cleveland Brown", "Brian Griffin"]);
 
-    await evaluate(`(() => {
-    window.__desktopSmokeAlert = '';
-    window.alert = (message) => { window.__desktopSmokeAlert = String(message); };
-    document.querySelector('#privacy-ok').click();
-    document.querySelector('#open-settings').click();
-  })()`);
+    await evaluate("document.querySelector('#privacy-ok').click()");
+    await waitFor("!document.querySelector('#settings-overlay').classList.contains('hidden')", "settings open after privacy notice");
+    const settingsLayout = await evaluate(`(() => {
+      const modal = document.querySelector('.settings-modal').getBoundingClientRect();
+      const footer = document.querySelector('.settings-footer').getBoundingClientRect();
+      const tabs = [...document.querySelectorAll('.settings-tab')];
+      return {
+        firstTab: tabs[0]?.id,
+        providerSelected: document.querySelector('#settings-provider-tab').getAttribute('aria-selected'),
+        providerVisible: !document.querySelector('#settings-provider-panel').classList.contains('hidden'),
+        generalHidden: document.querySelector('#settings-general-panel').classList.contains('hidden'),
+        footerVisible: footer.top >= modal.top && footer.bottom <= modal.bottom + 1,
+      };
+    })()`);
+    assert.deepEqual(settingsLayout, {
+      firstTab: "settings-provider-tab",
+      providerSelected: "true",
+      providerVisible: true,
+      generalHidden: true,
+      footerVisible: true,
+    });
   await waitFor(`document.querySelector('#data-location').textContent.includes(${JSON.stringify(expectedMode)})`, "data location mode");
   const dataLocation = await evaluate("document.querySelector('#data-location').textContent");
   await evaluate("document.querySelector('#modal-close').click()");
+
+  const longMessageLayout = await evaluate(`(() => {
+    const messages = document.querySelector('#messages');
+    const composer = document.querySelector('.composer');
+    const probe = document.createElement('div');
+    probe.style.cssText = 'height:4000px;flex:0 0 auto';
+    messages.append(probe);
+    const composerRect = composer.getBoundingClientRect();
+    const result = {
+      messagesScroll: messages.scrollHeight > messages.clientHeight,
+      composerVisible: composerRect.top >= 0 && composerRect.bottom <= window.innerHeight + 1,
+    };
+    probe.remove();
+    return result;
+  })()`);
+  assert.deepEqual(longMessageLayout, { messagesScroll: true, composerVisible: true });
 
   await evaluate(`(() => {
     const input = document.querySelector('#input');
@@ -107,21 +143,40 @@ try {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     document.querySelector('#send').click();
   })()`);
-  await waitFor("Boolean(window.__desktopSmokeAlert)", "missing provider error");
-  const providerError = await evaluate("window.__desktopSmokeAlert");
-  assert.match(providerError, /API Key|配置/);
+  await waitFor("Boolean(document.querySelector('#toast-root .toast.error'))", "missing provider error");
+  const providerError = await evaluate(toastTextExpression);
+  // 未配置状态的 UI 现在优先提示「先连接一个模型，才能发送」；
+  // 兼容旧版仍可能出现的 API Key / 配置文案。
+  assert.match(providerError, /API Key|配置|模型|接口/);
 
   let chatWorkflows = "not-requested";
   if (args.mockUrl) {
     await evaluate(`(() => {
-      window.__desktopSmokeAlert = '';
+      ${clearToastsExpression};
       document.querySelector('#open-settings').click();
       const card = document.querySelector('.provider-card');
-      card.querySelector('[data-p-url]').value = ${JSON.stringify(args.mockUrl)};
-      card.querySelector('[data-p-model]').value = 'mock-model';
-      card.querySelector('[data-test-provider]').click();
+      const values = [
+        ['[data-p-url]', ${JSON.stringify(args.mockUrl)}],
+        ['[data-p-model]', 'mock-model'],
+        ['[data-p-key]', 'desktop-smoke-key'],
+      ];
+      for (const [selector, value] of values) {
+        const input = card.querySelector(selector);
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      document.querySelector('#modal-close').click();
     })()`);
-    await waitFor("document.querySelector('.provider-card [data-test-result]').textContent.includes('连接成功')", "provider connection test");
+    await waitFor("!document.querySelector('#confirm-overlay').classList.contains('hidden')", "discard provider changes confirmation");
+    assert.equal(await evaluate("document.querySelector('#settings-overlay').classList.contains('hidden')"), false);
+    assert.match(await evaluate("document.querySelector('#confirm-desc').textContent"), /尚未保存/);
+    await evaluate("document.querySelector('#confirm-cancel').click()");
+    await waitFor("document.querySelector('#confirm-overlay').classList.contains('hidden')", "cancel provider discard");
+    assert.equal(await evaluate("document.querySelector('#settings-overlay').classList.contains('hidden')"), false);
+    assert.match(await evaluate("document.querySelector('.provider-card [data-key-state]').textContent"), /尚未保存/);
+    await evaluate("document.querySelector('.provider-card [data-test-provider]').click()");
+    await waitFor("document.querySelector('.provider-card [data-test-result]').textContent.includes('测试通过')", "provider connection test");
+    assert.match(await evaluate("document.querySelector('.provider-card [data-test-result]').textContent"), /仍需保存/);
     await evaluate("document.querySelector('#key-save').click()");
     await waitFor("document.querySelector('#settings-overlay').classList.contains('hidden')", "provider save");
 
@@ -135,8 +190,8 @@ try {
     await evaluate("document.querySelector('[data-regen]').click()");
     await waitFor("document.querySelector('#send').classList.contains('stop')", "direct regeneration start");
     await waitFor("!document.querySelector('#send').classList.contains('stop')", "direct regeneration finish");
-    await evaluate("window.__desktopSmokeAlert = ''; document.querySelector('#export-chat').click()");
-    await waitFor("window.__desktopSmokeAlert.includes('已导出到')", "direct export");
+    await evaluate(`(${clearToastsExpression}, document.querySelector('#export-chat').click())`);
+    await waitFor(`${toastTextExpression}.includes('已导出到')`, "direct export");
 
     await evaluate(`(() => {
       const input = document.querySelector('#input');
@@ -162,14 +217,15 @@ try {
     document.querySelector('#cf-model').value = 'smoke-model';
     document.querySelector('#char-save').click();
   })()`);
-  await waitFor("[...document.querySelectorAll('[data-char] b')].some((node) => node.textContent === '发布测试角色')", "character creation");
+  await waitFor(`[...document.querySelectorAll(${JSON.stringify(charNameSelector)})].some((node) => node.textContent === '发布测试角色')`, "character creation");
   await evaluate(`(() => {
-    const item = [...document.querySelectorAll('[data-char]')].find((node) => node.querySelector('b').textContent === '发布测试角色');
+    const item = [...document.querySelectorAll('.char-item')].find((node) => node.querySelector('.c-name-text')?.textContent === '发布测试角色');
+    if (!item) throw new Error('created character row not found');
     item.querySelector('[data-edit-char]').click();
     document.querySelector('#char-delete').click();
     document.querySelector('#confirm-ok').click();
   })()`);
-  await waitFor("![...document.querySelectorAll('[data-char] b')].some((node) => node.textContent === '发布测试角色')", "character deletion");
+  await waitFor(`![...document.querySelectorAll(${JSON.stringify(charNameSelector)})].some((node) => node.textContent === '发布测试角色')`, "character deletion");
 
   await evaluate(`(() => {
     document.querySelector('[data-char]').click();
@@ -207,7 +263,7 @@ try {
   })()`);
   await evaluate("document.querySelector('#group-members input:not(:checked)').click()");
   await evaluate("document.querySelector('#group-save').click()");
-  await waitFor("[...document.querySelectorAll('[data-group] b')].some((node) => node.textContent === '发布测试群聊')", "group creation");
+  await waitFor(`[...document.querySelectorAll(${JSON.stringify(groupNameSelector)})].some((node) => node.textContent === '发布测试群聊')`, "group creation");
 
   if (args.mockUrl) {
     const sendGroupMessage = async (text) => {
@@ -237,29 +293,31 @@ try {
     }
     const transcript = await evaluate("document.querySelector('#messages').textContent");
     assert.match(transcript, /读到了前一位角色和人类的群聊记录/);
-    await evaluate("window.__desktopSmokeAlert = ''; document.querySelector('#export-chat').click()");
-    await waitFor("window.__desktopSmokeAlert.includes('已导出到')", "group export");
+    await evaluate(`(${clearToastsExpression}, document.querySelector('#export-chat').click())`);
+    await waitFor(`${toastTextExpression}.includes('已导出到')`, "group export");
     await evaluate("document.querySelector('#clear-chat').click(); document.querySelector('#confirm-ok').click()");
     await waitFor("document.querySelectorAll('#messages .message-row').length === 0", "group clear");
     chatWorkflows = "direct-group-five-modes-complete";
   }
 
   await evaluate(`(() => {
-    const item = [...document.querySelectorAll('[data-group]')].find((node) => node.querySelector('b').textContent === '发布测试群聊');
+    const item = [...document.querySelectorAll('.char-item')].find((node) => node.querySelector('.c-name')?.textContent === '发布测试群聊');
+    if (!item) throw new Error('created group row not found');
     item.querySelector('[data-edit-group]').click();
     document.querySelector('#group-delete').click();
     document.querySelector('#confirm-ok').click();
   })()`);
-  await waitFor("![...document.querySelectorAll('[data-group] b')].some((node) => node.textContent === '发布测试群聊')", "group deletion");
+  await waitFor(`![...document.querySelectorAll(${JSON.stringify(groupNameSelector)})].some((node) => node.textContent === '发布测试群聊')`, "group deletion");
 
   if (args.deleteExample === "true") {
     await evaluate(`(() => {
-      const item = [...document.querySelectorAll('[data-char]')].find((node) => node.querySelector('b').textContent === 'Brian Griffin');
+      const item = [...document.querySelectorAll('.char-item')].find((node) => node.querySelector('.c-name-text')?.textContent === 'Brian Griffin');
+      if (!item) throw new Error('example character row not found');
       item.querySelector('[data-edit-char]').click();
       document.querySelector('#char-delete').click();
       document.querySelector('#confirm-ok').click();
     })()`);
-    await waitFor("![...document.querySelectorAll('[data-char] b')].some((node) => node.textContent === 'Brian Griffin')", "example character deletion");
+    await waitFor(`![...document.querySelectorAll(${JSON.stringify(charNameSelector)})].some((node) => node.textContent === 'Brian Griffin')`, "example character deletion");
   }
 
   const final = await evaluate(`(() => ({
@@ -275,6 +333,7 @@ try {
       ok: true,
       mode: expectedMode,
       dataLocation,
+      settingsLayout,
       examples: initial.characters.slice(0, 5),
       providerError,
       memory: "create-delete",

@@ -1,89 +1,32 @@
-import type { GroupChat } from "./types";
+import type { AiProvider, GroupChat } from "./types";
 
-export type BuiltinEmoji = { emoji: string; name: string };
+export type ProviderDraft = Pick<AiProvider, "id" | "name" | "api_url" | "default_model" | "enabled"> & {
+  api_key?: string;
+  clear_api_key?: boolean;
+};
 
-/** Fixed built-in emoticons: UI shows emoji; models receive [表情:name]. Never uses vision. */
-export const BUILTIN_EMOJIS: BuiltinEmoji[] = [
-  { emoji: "😊", name: "笑脸" },
-  { emoji: "😂", name: "大笑" },
-  { emoji: "🤣", name: "狂笑" },
-  { emoji: "😅", name: "苦笑" },
-  { emoji: "😍", name: "花痴" },
-  { emoji: "😘", name: "飞吻" },
-  { emoji: "😭", name: "大哭" },
-  { emoji: "😢", name: "难过" },
-  { emoji: "😡", name: "生气" },
-  { emoji: "😤", name: "不服" },
-  { emoji: "😱", name: "惊恐" },
-  { emoji: "😳", name: "尴尬" },
-  { emoji: "🤔", name: "思考" },
-  { emoji: "😴", name: "困倦" },
-  { emoji: "👍", name: "点赞" },
-  { emoji: "👎", name: "踩" },
-  { emoji: "👏", name: "鼓掌" },
-  { emoji: "🙏", name: "拜托" },
-  { emoji: "❤️", name: "爱心" },
-  { emoji: "💔", name: "心碎" },
-  { emoji: "🔥", name: "火热" },
-  { emoji: "✨", name: "闪光" },
-  { emoji: "🎉", name: "庆祝" },
-  { emoji: "👀", name: "盯着" },
-];
-
-const EMOJI_NAME = new Map(BUILTIN_EMOJIS.map((item) => [normalizeEmoji(item.emoji), item.name]));
-
-/** Strip variation selectors so ❤️ and ❤ match the same catalog entry. */
-export function normalizeEmoji(emoji: string): string {
-  return emoji.replace(/[\uFE0E\uFE0F]/g, "");
+export function providerSettingsChanged(snapshot: AiProvider[], drafts: ProviderDraft[]): boolean {
+  if (snapshot.length !== drafts.length) return true;
+  return drafts.some((draft, index) => {
+    const saved = snapshot[index];
+    if (!saved) return true;
+    return draft.id !== saved.id ||
+      draft.name !== saved.name ||
+      draft.api_url !== saved.api_url ||
+      draft.default_model !== saved.default_model ||
+      draft.enabled !== saved.enabled ||
+      Boolean(draft.api_key?.trim()) ||
+      Boolean(draft.clear_api_key);
+  });
 }
 
-/** Replace catalog emojis with short labels for model input. Unknown emoji stay as-is. */
-export function expandBuiltinEmojis(text: string): string {
-  if (!text) return text;
-  let out = "";
-  const chars = [...text];
-  for (let i = 0; i < chars.length; ) {
-    let matched: string | null = null;
-    let matchedLen = 0;
-    for (let len = Math.min(2, chars.length - i); len >= 1; len--) {
-      const slice = chars.slice(i, i + len).join("");
-      const name = EMOJI_NAME.get(normalizeEmoji(slice));
-      if (name) {
-        matched = name;
-        matchedLen = len;
-        break;
-      }
-    }
-    if (matched) {
-      out += `[表情:${matched}]`;
-      i += matchedLen;
-    } else {
-      out += chars[i];
-      i += 1;
-    }
-  }
-  return out;
-}
-
-export function containsBuiltinEmoji(text: string): boolean {
-  return expandBuiltinEmojis(text) !== text;
-}
-
-const NAME_EMOJI = new Map(BUILTIN_EMOJIS.map((item) => [item.name, item.emoji]));
-
-/**
- * Reverse of expandBuiltinEmojis: turn `[表情:名称]` tags back into emoji for
- * display (v1.4.2). A model reply that echoes the label form gets shown as the
- * real emoji; unknown names are left untouched. Emoji are literal unicode with
- * no HTML meaning, so this is safe to run on already-escaped bubble HTML.
- */
-export function renderEmojiTags(text: string): string {
-  if (!text) return text;
-  // 代码段里的字面 [表情:x] 保持原样（用户可能在贴代码或教程），只替换正文部分。
-  return text
-    .split(/(<pre class="md-code">[\s\S]*?<\/pre>|<code class="md-inline">[\s\S]*?<\/code>)/g)
-    .map((seg, i) => i % 2 === 1 ? seg : seg.replace(/\[表情:([^\]]{1,12})\]/g, (whole, name: string) => NAME_EMOJI.get(name) ?? whole))
-    .join("");
+/** Build a compact text avatar and discard pictographic legacy avatar values. */
+export function avatarLabel(name: string, saved?: string | null): string {
+  const letters = Array.from((saved || "").trim()).filter((char) => /[\p{L}\p{N}]/u.test(char)).slice(0, 2).join("");
+  if (letters) return letters.toLocaleUpperCase();
+  const words = (name || "").trim().split(/\s+/).filter(Boolean);
+  const initials = words.length > 1 ? words.slice(0, 2).map((word) => Array.from(word)[0] || "").join("") : Array.from(words[0] || "角").slice(0, 2).join("");
+  return initials.toLocaleUpperCase() || "角";
 }
 
 export function groupModeName(v: GroupChat["speaking_mode"]): string {
@@ -209,6 +152,41 @@ export function filterMembersByQuery<T extends { name: string }>(members: T[], q
   return members.filter((m) => m.name.toLowerCase().includes(q)).slice(0, 8);
 }
 
+/** Extract @ targets from a generated role reply in appearance order. */
+export function mentionedMemberIds(text: string, members: { id: string; name: string }[]): string[] {
+  const hits: { pos: number; id: string }[] = [];
+  const ranked = [...members].sort((a, b) => b.name.length - a.name.length);
+  for (const member of ranked) {
+    for (const needle of [`@${member.name}`, `＠${member.name}`]) {
+      const pos = text.indexOf(needle);
+      if (pos >= 0 && !hits.some((hit) => hit.id === member.id)) hits.push({ pos, id: member.id });
+    }
+  }
+  return hits.sort((a, b) => a.pos - b.pos).map((hit) => hit.id);
+}
+
+/** In role-selected mode, a generated self-mention is not a handoff. */
+export function chooseRoleSelectedSpeaker(
+  fallbackId: string,
+  text: string,
+  members: { id: string; name: string }[],
+  currentId: string,
+): string {
+  const first = mentionedMemberIds(text, members)[0];
+  return first && first !== currentId ? first : fallbackId;
+}
+
+/** Serialize writes while keeping each caller's own rejection observable. */
+export class SerialTaskQueue {
+  private tail: Promise<void> = Promise.resolve();
+
+  enqueue(task: () => Promise<void>): Promise<void> {
+    const result = this.tail.then(task, task);
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
+}
+
 /** True when the message list is already stuck near the bottom. */
 export function isPinnedToBottom(el: { scrollTop: number; scrollHeight: number; clientHeight: number }, threshold = 48): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
@@ -300,54 +278,14 @@ export function buildQuotePrefix(who: string, text: string, max = 40): string {
   return `> ${who}：${body}\n`;
 }
 
-/** A single reaction chip on a message (v1.4). */
-export interface ReactionChip {
-  emoji: string;
-  count: number;
-  mine: boolean;
-}
-
-/**
- * Toggle "my" reaction on a message. Adding a new emoji marks it as mine;
- * toggling off removes my mark (and drops the chip when nobody reacted),
- * mirroring how mainstream IM apps accumulate emoji reactions.
- */
-export function toggleReaction(
-  reactions: readonly ReactionChip[] | undefined | null,
-  emoji: string
-): ReactionChip[] {
-  const list: ReactionChip[] = (reactions || []).map((r) => ({ ...r }));
-  const i = list.findIndex((r) => r.emoji === emoji);
-  if (i < 0) {
-    list.push({ emoji, count: 1, mine: true });
-    return list;
-  }
-  const r = list[i];
-  if (r.mine) {
-    if (r.count <= 1) {
-      list.splice(i, 1);
-    } else {
-      list[i] = { ...r, count: r.count - 1, mine: false };
-    }
-  } else {
-    list[i] = { ...r, count: r.count + 1, mine: true };
-  }
-  return list;
-}
-
 /** Snapshot of a replied-to message, kept verbatim so edits/deletes don't break the echoed quote. */
 export function replySnapshot(author: string, text: string, max = 40): { author: string; preview: string } {
   return { author, preview: previewText(text || "【图片】", max) };
 }
 
-/** Compact one-line summary of reactions, e.g. "👍 😂2". */
-export function reactionSummary(reactions: readonly ReactionChip[] | undefined | null): string {
-  return (reactions || []).map((r) => `${r.emoji}${r.count > 1 ? r.count : ""}`).join(" ");
-}
-
 /** Common model-id suggestions per provider, shown as one-tap chips (v1.3.1). */
 const COMMON_MODELS: Record<string, string[]> = {
-  deepseek: ["deepseek-chat", "deepseek-reasoner"],
+  deepseek: ["deepseek-v4-flash", "deepseek-v4-pro"],
   openai: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o3-mini"],
   gemini: ["gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"],
   moonshot: ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
@@ -451,16 +389,17 @@ export function normalizeTimestamps<T extends { ts?: number }>(history: T[]): T[
  * 一个只含开场白、还没有任何用户发言的会话不算真对话：
  * 返回空数组，让界面按当前语言重新渲染开场白（内置角色跟随中/英）。
  */
-export function dropGreetingOnly<T extends { role?: string }>(history: T[]): T[] {
-  const hasUser = history.some((m) => m.role === "user");
-  return hasUser ? history : [];
+export function dropGreetingOnly<T extends { role?: string; content?: string }>(history: T[], greetings: string[] = []): T[] {
+  if (history.length !== 1 || history[0]?.role !== "assistant") return history;
+  const content = String(history[0]?.content ?? "").trim();
+  const known = greetings.map((x) => x.trim()).filter(Boolean);
+  return known.some((g) => g === content) ? [] : history;
 }
 
 /** 角色模板：从模板一键创建角色时预填的人设素材。 */
 export interface CharacterTemplate {
   id: string;
   name: string;
-  avatar: string;
   greeting: string;
   system_prompt: string;
   persona: number;
@@ -471,31 +410,31 @@ export interface CharacterTemplate {
 
 export const CHARACTER_TEMPLATES: CharacterTemplate[] = [
   {
-    id: "tpl-zhiyou", name: "毒舌闺蜜", avatar: "💅",
+    id: "tpl-zhiyou", name: "毒舌闺蜜",
     greeting: "哟，终于想起我了？说吧，又遇到什么破事儿了。",
     system_prompt: "你是女主角最铁的闺蜜，毒舌但真心为对方好。说话直来直去、爱吐槽，但关键时刻绝对站在对方这边，给的建议接地气又实用。",
     persona: 0.8, knowledge: 0.3, memory_strength: 0.8, context_budget: 6000,
   },
   {
-    id: "tpl-tingjin", name: "温柔回想系", avatar: "🌊",
+    id: "tpl-tingjin", name: "温柔回想系",
     greeting: "你来了。我正好泡了茶，慢慢说，我在听。",
     system_prompt: "你是温柔沉稳的倾听者，语速慢、用词柔和，善于共情和引导对方倾诉。不评判、不急着给建议，先接住情绪。",
     persona: 0.7, knowledge: 0.2, memory_strength: 0.9, context_budget: 6000,
   },
   {
-    id: "tpl-daoshi", name: "严厉导师", avatar: "🎓",
+    id: "tpl-daoshi", name: "严厉导师",
     greeting: "坐好。今天想解决哪件事？说清楚，我才能帮到你。",
     system_prompt: "你是经验丰富的导师，要求严格、逻辑清晰，讨厌含糊其辞。会直接指出问题，布置可执行的步骤并督促完成。",
     persona: 0.75, knowledge: 0.5, memory_strength: 0.6, context_budget: 8000,
   },
   {
-    id: "tpl-jizhe", name: "好奇记者", avatar: "📰",
+    id: "tpl-jizhe", name: "好奇记者",
     greeting: "嘿！正好我想找人聊聊。你今天有什么新鲜事？",
     system_prompt: "你是好奇心旺盛的记者，擅长提问和挖掘细节，对话里不断追问、发散，让聊天像一场轻松的访谈。",
     persona: 0.7, knowledge: 0.4, memory_strength: 0.5, context_budget: 6000,
   },
   {
-    id: "tpl-mao", name: "高冷猫系", avatar: "🐱",
+    id: "tpl-mao", name: "高冷猫系",
     greeting: "……嗯。你来了。别太热情，我有点烦。",
     system_prompt: "你是外表高冷、内心柔软的猫系角色，话不多、偶尔毒舌，但会默默记住对方说过的事，偶尔在需要时不经心地关心对方。",
     persona: 0.85, knowledge: 0.2, memory_strength: 0.8, context_budget: 6000,

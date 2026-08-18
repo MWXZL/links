@@ -1,17 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_EMOJIS,
-  containsBuiltinEmoji,
-  expandBuiltinEmojis,
-  filterMembersByQuery,
+import { avatarLabel,
+  filterMembersByQuery, mentionedMemberIds, chooseRoleSelectedSpeaker, SerialTaskQueue,
   groupModeName,
   isPinnedToBottom,
   mentionQueryAt,
-  normalizeEmoji,
   normalizeMemberOrder,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, renderEmojiTags, clampFontScale, targetDimensions, toggleReaction, replySnapshot, reactionSummary, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById, normalizeTimestamps, dropGreetingOnly } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, clampFontScale, targetDimensions, replySnapshot, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById, normalizeTimestamps, dropGreetingOnly, providerSettingsChanged } from "./domain";
+
+describe("provider settings dirty tracking", () => {
+  const saved = [{ id: "deepseek", name: "DeepSeek", api_url: "https://api.deepseek.com", default_model: "deepseek-v4-flash", enabled: true, has_api_key: true }];
+
+  it("treats a draft restored to the saved values as clean", () => {
+    expect(providerSettingsChanged(saved, [{ ...saved[0], api_key: "" }])).toBe(false);
+  });
+
+  it("detects editable changes and pending credential actions", () => {
+    expect(providerSettingsChanged(saved, [{ ...saved[0], api_url: "https://example.invalid", api_key: "" }])).toBe(true);
+    expect(providerSettingsChanged(saved, [{ ...saved[0], api_key: "draft" }])).toBe(true);
+    expect(providerSettingsChanged(saved, [{ ...saved[0], api_key: "", clear_api_key: true }])).toBe(true);
+  });
+
+  it("clears a transient key edit when the field is emptied again", () => {
+    expect(providerSettingsChanged(saved, [{ ...saved[0], api_key: "" }])).toBe(false);
+  });
+});
 
 describe("frontend domain helpers", () => {
   it("preserves selected member speaking order", () =>
@@ -45,29 +60,11 @@ describe("frontend domain helpers", () => {
   });
 });
 
-describe("builtin emoji expansion", () => {
-  it("has a fixed catalog of common emoticons", () => {
-    expect(BUILTIN_EMOJIS.length).toBeGreaterThanOrEqual(20);
-    expect(new Set(BUILTIN_EMOJIS.map((x) => x.emoji)).size).toBe(BUILTIN_EMOJIS.length);
-    expect(new Set(BUILTIN_EMOJIS.map((x) => x.name)).size).toBe(BUILTIN_EMOJIS.length);
-  });
-  it("expands catalog emoji to readable labels for models", () => {
-    expect(expandBuiltinEmojis("今天开心😊")).toBe("今天开心[表情:笑脸]");
-    expect(expandBuiltinEmojis("👍很好")).toBe("[表情:点赞]很好");
-    expect(expandBuiltinEmojis("😂😭")).toBe("[表情:大笑][表情:大哭]");
-  });
-  it("leaves unknown emoji and plain text unchanged", () => {
-    expect(expandBuiltinEmojis("hello 🐸 world")).toBe("hello 🐸 world");
-    expect(expandBuiltinEmojis("没有表情")).toBe("没有表情");
-  });
-  it("normalizes variation selectors for heart", () => {
-    expect(normalizeEmoji("❤️")).toBe(normalizeEmoji("❤"));
-    expect(expandBuiltinEmojis("我❤你")).toBe("我[表情:爱心]你");
-    expect(expandBuiltinEmojis("我❤️你")).toBe("我[表情:爱心]你");
-  });
-  it("detects catalog presence", () => {
-    expect(containsBuiltinEmoji("hi 😊")).toBe(true);
-    expect(containsBuiltinEmoji("hi 🐸")).toBe(false);
+describe("text avatars", () => {
+  it("derives compact initials and discards pictographic legacy values", () => {
+    expect(avatarLabel("Ada Lovelace", String.fromCodePoint(0x1f3ad))).toBe("AL");
+    expect(avatarLabel("林默", String.fromCodePoint(0x1f465))).toBe("林默");
+    expect(avatarLabel("角色", "AI")).toBe("AI");
   });
 });
 
@@ -75,6 +72,8 @@ describe("vision capability", () => {
   it("defaults deepseek to no vision", () => {
     expect(supportsVision("deepseek-chat")).toBe(false);
     expect(supportsVision("deepseek-reasoner")).toBe(false);
+    expect(supportsVision("deepseek-v4-flash")).toBe(false);
+    expect(supportsVision("deepseek-v4-pro")).toBe(false);
   });
   it("whitelists common multimodal models", () => {
     expect(supportsVision("gpt-4o-mini")).toBe(true);
@@ -114,6 +113,26 @@ describe("v1.2 session and mention helpers", () => {
     const members = [{ name: "Peter" }, { name: "Brian" }, { name: "Lois" }];
     expect(filterMembersByQuery(members, "br").map((m) => m.name)).toEqual(["Brian"]);
     expect(filterMembersByQuery(members, "").length).toBe(3);
+  });
+  it("extracts generated @ targets in appearance order", () => {
+    const members = [{ id: "p", name: "Peter" }, { id: "b", name: "Brian" }];
+    expect(mentionedMemberIds("先 @Brian，再 @Peter", members)).toEqual(["b", "p"]);
+  });
+  it("hands role-selected turns to the first valid non-self mention", () => {
+    const members = [{ id: "p", name: "Peter" }, { id: "b", name: "Brian" }];
+    expect(chooseRoleSelectedSpeaker("p", "@Brian 你接着说", members, "p")).toBe("b");
+    expect(chooseRoleSelectedSpeaker("b", "@Peter 我继续", members, "p")).toBe("b");
+    expect(chooseRoleSelectedSpeaker("p", "没有点名", members, "p")).toBe("p");
+    expect(chooseRoleSelectedSpeaker("p", "@Brian 然后 @Peter", members, "p")).toBe("b");
+  });
+  it("continues serialized persistence after a failed write", async () => {
+    const queue = new SerialTaskQueue();
+    const order: string[] = [];
+    const failed = queue.enqueue(async () => { order.push("failed"); throw new Error("disk busy"); });
+    const recovered = queue.enqueue(async () => { order.push("recovered"); });
+    await expect(failed).rejects.toThrow("disk busy");
+    await recovered;
+    expect(order).toEqual(["failed", "recovered"]);
   });
   it("detects pinned scroll position", () => {
     expect(isPinnedToBottom({ scrollTop: 952, scrollHeight: 1000, clientHeight: 40 })).toBe(true);
@@ -160,22 +179,10 @@ describe("session preview helpers", () => {
     expect(buildQuotePrefix("我", "x".repeat(60), 10).endsWith("…\n")).toBe(true);
   });
   it("common model chips: preset for known providers, default fallback for custom", () => {
-    expect(commonModelsFor("deepseek")).toContain("deepseek-chat");
+    expect(commonModelsFor("deepseek")).toEqual(["deepseek-v4-flash", "deepseek-v4-pro"]);
     expect(commonModelsFor("custom", "my-model")).toEqual(["my-model"]);
     expect(commonModelsFor("openai", "gpt-4o-mini")[0]).toBe("gpt-4o-mini");
     expect(commonModelsFor("unknown")).toEqual([]);
-  });
-  it("emoji tags render back to emoji, unknown names untouched", () => {
-    expect(renderEmojiTags("今天[表情:笑脸]")).toBe("今天😊");
-    expect(renderEmojiTags("[表情:点赞]很好[表情:爱心]")).toBe("👍很好❤️");
-    expect(renderEmojiTags("[表情:不存在的]")).toBe("[表情:不存在的]");
-    expect(renderEmojiTags("纯文字")).toBe("纯文字");
-  });
-  it("emoji tags stay literal inside rendered code segments", () => {
-    const html = '<code class="md-inline">[表情:笑脸]</code>外面[表情:笑脸]';
-    expect(renderEmojiTags(html)).toBe('<code class="md-inline">[表情:笑脸]</code>外面😊');
-    const pre = '<pre class="md-code"><code>[表情:点赞]</code></pre>';
-    expect(renderEmojiTags(pre)).toBe(pre);
   });
   it("inline code content is not re-parsed by markdown", () => {
     const html = renderMarkdownLite("`a**b**c` 和 `x@y`");
@@ -200,27 +207,6 @@ describe("session preview helpers", () => {
     expect(targetDimensions(0, 0)).toEqual({ w: 0, h: 0 });
   });
 
-  it("toggles a brand-new reaction on as mine", () => {
-    expect(toggleReaction([], "👍")).toEqual([{ emoji: "👍", count: 1, mine: true }]);
-  });
-  it("turning my reaction off drops the chip when count is 1", () => {
-    expect(toggleReaction([{ emoji: "👍", count: 1, mine: true }], "👍")).toEqual([]);
-  });
-  it("turning my reaction off without removing others keeps the chip", () => {
-    expect(toggleReaction([{ emoji: "👍", count: 2, mine: true }], "👍")).toEqual([{ emoji: "👍", count: 1, mine: false }]);
-  });
-  it("adding a reaction others already made increments count and marks mine", () => {
-    expect(toggleReaction([{ emoji: "😂", count: 3, mine: false }], "😂")).toEqual([{ emoji: "😂", count: 4, mine: true }]);
-  });
-  it("keeps unrelated reactions untouched", () => {
-    const out = toggleReaction([{ emoji: "⭐", count: 1, mine: false }], "👍");
-    expect(out).toContainEqual({ emoji: "⭐", count: 1, mine: false });
-    expect(out).toContainEqual({ emoji: "👍", count: 1, mine: true });
-  });
-  it("builds a compact reaction summary", () => {
-    expect(reactionSummary([{ emoji: "👍", count: 1, mine: true }, { emoji: "😂", count: 4, mine: false }])).toBe("👍 😂4");
-    expect(reactionSummary(null)).toBe("");
-  });
   it("snapshots a reply with a condensed preview", () => {
     expect(replySnapshot("Peter", "这是一条很长的消息还是一样")).toEqual({ author: "Peter", preview: "这是一条很长的消息还是一样" });
   });
@@ -255,7 +241,7 @@ describe("session preview helpers", () => {
     expect(t.system_prompt.length).toBeGreaterThan(0);
     expect(t.persona).toBeGreaterThanOrEqual(0);
     expect(t.context_budget).toBeGreaterThan(0);
-    expect(CHARACTER_TEMPLATES.every((x) => x.id && x.avatar && x.greeting)).toBe(true);
+    expect(CHARACTER_TEMPLATES.every((x) => x.id && x.greeting)).toBe(true);
   });
   it("looks up templates by id", () => {
     expect(templateById("tpl-zhiyou")?.name).toBe("毒舌闺蜜");
@@ -278,8 +264,12 @@ describe("session preview helpers", () => {
     expect(out[0].ts).toBe(1784175370);
   });
   it("drops a conversation that only holds the greeting", () => {
-    const out = dropGreetingOnly([{ role: "assistant", content: "Hello", ts: 1 }]);
+    const out = dropGreetingOnly([{ role: "assistant", content: "Hello", ts: 1 }], ["Hello"]);
     expect(out).toEqual([]);
+  });
+  it("keeps a legitimate assistant-only history", () => {
+    const out = dropGreetingOnly([{ role: "assistant", content: "这是后续留下的回答", ts: 1 }], ["Hello"]);
+    expect(out).toHaveLength(1);
   });
   it("keeps a conversation once the user has spoken", () => {
     const out = dropGreetingOnly([{ role: "assistant", content: "Hello", ts: 1 }, { role: "user", content: "hi", ts: 2 }]);

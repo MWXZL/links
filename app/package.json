@@ -1,7 +1,7 @@
 {
   "name": "character-theater",
   "private": true,
-  "version": "3.0.0",
+  "version": "3.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,18 +10,22 @@
     "tauri": "tauri",
     "verify": "node scripts/verify-v02.mjs",
     "test": "vitest run",
-    "verify:all": "npm run build && npm test && npm run verify && node scripts/e2e-mock.mjs && node scripts/verify-eval.mjs && node scripts/verify-release.mjs",
+    "verify:scripts": "node --check scripts/live-release-acceptance.mjs",
+    "verify:all": "npm run build && npm test && npm run verify && npm run verify:scripts && node scripts/e2e-mock.mjs && node scripts/verify-eval.mjs && node scripts/verify-release.mjs",
     "release:build": "npm run verify:all && cargo test --manifest-path src-tauri/Cargo.toml && tauri build && node scripts/make-portable.mjs",
-    "release:verify": "node scripts/verify-release.mjs --artifacts"
+    "release:verify": "node scripts/verify-release.mjs --artifacts",
+    "release:acceptance": "node scripts/live-release-acceptance.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-notification": "^2.3.3",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/plugin-opener": "^2",
+    "lucide": "^0.544.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "adm-zip": "^0.6.0",
+    "happy-dom": "^20.11.2",
     "typescript": "~5.6.2",
     "vite": "^6.0.3",
     "vitest": "^4.1.10"

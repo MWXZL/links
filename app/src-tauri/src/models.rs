@@ -49,13 +49,6 @@ pub struct ReplyRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct MessageReaction {
-    pub emoji: String,
-    pub count: u32,
-    pub mine: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
@@ -72,8 +65,6 @@ pub struct ChatMessage {
     /// Snapshot of the message this one replies to (v1.4 quote echo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyRef>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reactions: Vec<MessageReaction>,
     #[serde(default)]
     pub starred: bool,
     #[serde(default = "default_true")]
@@ -152,8 +143,6 @@ pub struct GroupMessage {
     pub ts: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyRef>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reactions: Vec<MessageReaction>,
     #[serde(default)]
     pub starred: bool,
     #[serde(default = "default_true")]
@@ -268,9 +257,9 @@ pub struct ConversationSummary {
 }
 
 #[derive(Serialize, Clone)]
-pub struct StreamChunk { pub request_id: String, pub delta: String }
+pub struct StreamChunk { pub request_id: String, pub delta: String, }
 #[derive(Serialize, Clone)]
-pub struct StreamDone { pub request_id: String, pub cancelled: bool }
+pub struct StreamDone { pub request_id: String, pub cancelled: bool, }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderTestResult {
@@ -321,19 +310,19 @@ mod tests {
     #[test]
     fn branch_history_roundtrips_chat_and_group() {
         let chat: Vec<ChatMessage> = vec![
-            ChatMessage{id:Some("m1".into()),role:"user".into(),content:"hi".into(),ts:Some(1),..Default::default()},
+            ChatMessage{id:Some("m1".into()),role:"user".into(),content:"hi".into(),ts:Some(1),..Default::default()}
         ];
         let g: Vec<GroupMessage> = vec![
-            GroupMessage{id:"g1".into(),sender_type:"character".into(),sender_name:"Peter".into(),content:"yo".into(),ts:Some(1),read:true,..Default::default()},
+            GroupMessage{id:"g1".into(),sender_type:"character".into(),sender_name:"Peter".into(),content:"yo".into(),ts:Some(1),read:true,..Default::default()}
         ];
-        let b = Branch{id:"br-1".into(),label:"分支".into(),created_at:1,history:serde_json::to_value(&chat).unwrap()};
+        let b = Branch{id:"br-1".into(),label:"分支".into(),created_at:1,history:serde_json::to_value(&chat).unwrap(),};
         let j = serde_json::to_string(&b).unwrap();
         let back: Branch = serde_json::from_str(&j).unwrap();
         assert_eq!(back.label, "分支");
         assert_eq!(back.history.as_array().unwrap().len(), 1);
         let h: Vec<ChatMessage> = serde_json::from_value(back.history).unwrap();
         assert_eq!(h[0].content, "hi");
-        let b2 = Branch{id:"br-2".into(),label:"g".into(),created_at:2,history:serde_json::to_value(&g).unwrap()};
+        let b2 = Branch{id:"br-2".into(),label:"g".into(),created_at:2,history:serde_json::to_value(&g).unwrap(),};
         let j2 = serde_json::to_string(&b2).unwrap();
         let back2: Branch = serde_json::from_str(&j2).unwrap();
         let h2: Vec<GroupMessage> = serde_json::from_value(back2.history).unwrap();

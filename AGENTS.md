@@ -18,12 +18,12 @@
 - DOM 工具：`app/src/ui/dom.ts`
 - Tauri 命令：`app/src-tauri/src/lib.rs`
 - 流式网络：`app/src-tauri/src/ai.rs`
-- 群聊/表情/视觉：`app/src-tauri/src/intelligence.rs`
+- 群聊/视觉：`app/src-tauri/src/intelligence.rs`
 
 ## 体验硬约束（v1.2+）
 
 - 聊天像 IM，不像导演台
-- 规则在设置里定；输入区只保留说话、表情、图、@、发送/停止
+- 规则在设置里定；输入区只保留说话、图、@、发送/停止
 - 不要加发送前「将有 N 人回应」或模式快捷条
 
 ## 清理约定

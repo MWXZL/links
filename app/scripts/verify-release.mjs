@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import AdmZip from "adm-zip";
 
 const root = process.cwd();
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
@@ -37,7 +38,7 @@ if (process.argv.includes("--artifacts")) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (/\.(exe|msi)$/i.test(entry.name) && entry.name.includes(pkg.version)) artifacts.push(full);
+      else if (/\.(exe|msi|zip)$/i.test(entry.name) && entry.name.includes(pkg.version)) artifacts.push(full);
     }
   };
   const scanInput = (entry) => {
@@ -54,6 +55,8 @@ if (process.argv.includes("--artifacts")) {
   walk(bundleDir);
   assert.ok(artifacts.some((file) => file.toLowerCase().endsWith(".exe")), "缺少 NSIS EXE");
   assert.ok(artifacts.some((file) => file.toLowerCase().endsWith(".msi")), "缺少 MSI");
+  const portable = artifacts.find((file) => file.toLowerCase().endsWith("portable.zip"));
+  assert.ok(portable, "缺少 Windows 便携包 portable.zip");
   for (const file of artifacts) {
     const stat = fs.statSync(file);
     assert.ok(stat.size > 500_000 && stat.size < 100_000_000, `安装包体积异常: ${file}`);
@@ -61,4 +64,9 @@ if (process.argv.includes("--artifacts")) {
     const sha256 = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
     console.log(`ARTIFACT_OK ${path.relative(root, file)} ${stat.size} bytes sha256=${sha256}`);
   }
+  const portableEntries = new Set(new AdmZip(portable).getEntries().map((entry) => entry.entryName));
+  for (const required of ["character-theater.exe", "portable.txt", "说明.txt"]) {
+    assert.ok(portableEntries.has(required), `便携包缺少文件: ${required}`);
+  }
+  console.log(`PORTABLE_CONTENT_OK ${path.relative(root, portable)} exe marker readme`);
 }

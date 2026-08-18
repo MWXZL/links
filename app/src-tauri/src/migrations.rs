@@ -8,14 +8,15 @@
 //! `ensure_example_character` 里的示例 marker）。这里把“需要一次性、按版本推进”的迁移
 //! 收拢；仍然幂等的就地逻辑（示例角色 seed、secrets 注水）保留在原处，二者不冲突。
 
-use crate::storage::{data_path, read_json, write_json};
-use crate::AppHandle;
+use crate::models::{AiProvider, Character};
+use crate::storage::{data_path, read_json, read_json_checked, write_json};
+use crate::{AppHandle, DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_MODEL, DEEPSEEK_LEGACY_CHAT_URL};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
 /// 当前数据格式版本。新增迁移步骤时 +1，并在 `run_migrations` 里补对应分支。
-pub const CURRENT_DATA_VERSION: u32 = 2;
+pub const CURRENT_DATA_VERSION: u32 = 3;
 const VERSION_FILE: &str = "data_version.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -30,7 +31,7 @@ fn read_version(app: &AppHandle) -> u32 {
 }
 
 fn write_version(app: &AppHandle, version: u32) -> Result<(), String> {
-    write_json(&data_path(app, VERSION_FILE)?, &DataVersion { version }, "数据版本")
+    write_json(&data_path(app, VERSION_FILE)?, &DataVersion { version }, "数据版本",)
 }
 
 /// 判断是否为首次启动（全新数据目录，没有任何核心数据文件）。
@@ -58,6 +59,8 @@ pub fn run_migrations(app: &AppHandle) -> Result<(), String> {
             0 => migrate_v0_to_v1(app)?,
             // v1 -> v2：迁移遗留 deepseek_key.txt 到 secrets 层（若 ensure_providers 尚未处理）。
             1 => migrate_v1_to_v2(app)?,
+            // v2 -> v3：只迁移仍使用官方旧默认值的 DeepSeek 配置；代理和自定义模型保持原样。
+            2 => migrate_v2_to_v3(app)?,
             _ => break,
         }
         version += 1;
@@ -74,7 +77,7 @@ fn migrate_v0_to_v1(app: &AppHandle) -> Result<(), String> {
 }
 
 fn cleanup_tmp_files(dir: &Path) {
-    if let Ok(entries) = fs::read_dir(&dir) {
+    if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().map(|e| e == "tmp").unwrap_or(false) {
@@ -97,6 +100,72 @@ fn migrate_v1_to_v2(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn official_deepseek_legacy_default(provider: &AiProvider) -> bool {
+    let url = provider.api_url.trim().trim_end_matches('/');
+    provider.id == "deepseek"
+        && matches!(url, DEEPSEEK_BASE_URL | DEEPSEEK_LEGACY_CHAT_URL)
+        && matches!(
+            provider.default_model.trim(),
+            "deepseek-chat" | "deepseek-reasoner"
+        )
+}
+
+fn migrate_deepseek_defaults(
+    providers: &mut [AiProvider],
+    characters: &mut [Character],
+) -> (bool, bool) {
+    // 空 provider 列表代表旧版尚未生成预设；启动后会生成官方默认配置，因此可迁移旧角色。
+    // 一旦存在 provider，则必须明确仍是“官方地址 + 旧默认模型”才迁移，绝不猜测代理或自定义配置。
+    let migrate_characters =
+        providers.is_empty() || providers.iter().any(official_deepseek_legacy_default);
+    let mut characters_changed = false;
+    if migrate_characters {
+        for character in characters {
+            if character.provider_id == "deepseek"
+                && matches!(
+                    character.model.trim(),
+                    "deepseek-chat" | "deepseek-reasoner"
+                )
+            {
+                character.model = DEEPSEEK_DEFAULT_MODEL.into();
+                characters_changed = true;
+            }
+        }
+    }
+
+    let mut providers_changed = false;
+    for provider in providers {
+        if official_deepseek_legacy_default(provider) {
+            provider.api_url = DEEPSEEK_BASE_URL.into();
+            provider.default_model = DEEPSEEK_DEFAULT_MODEL.into();
+            providers_changed = true;
+        }
+    }
+    (providers_changed, characters_changed)
+}
+
+/// v2 -> v3：DeepSeek 官方预设改为 base URL + 新默认模型。
+///
+/// 先写角色、再写 provider：若第二次写入失败，数据版本不会推进，重试会幂等补齐；
+/// 新角色模型配旧官方地址仍可请求，因此短暂混合状态也是可用的。
+fn migrate_v2_to_v3(app: &AppHandle) -> Result<(), String> {
+    let providers_path = data_path(app, "ai_providers.json")?;
+    let characters_path = data_path(app, "characters.json")?;
+    let mut providers: Vec<AiProvider> = read_json_checked(&providers_path)?;
+    let mut characters: Vec<Character> = read_json_checked(&characters_path)?;
+    let (providers_changed, characters_changed) =
+        migrate_deepseek_defaults(&mut providers, &mut characters);
+
+    if characters_changed {
+        write_json(&characters_path, &characters, "角色")?;
+    }
+    if providers_changed {
+        // 保留历史 JSON 中可能仍存在的 key；ensure_providers 随后会把它安全迁入 secrets。
+        write_json(&providers_path, &providers, "AI 接口")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,7 +175,158 @@ mod tests {
     }
     #[test]
     fn current_version_is_monotonic() {
-        assert!(CURRENT_DATA_VERSION >= 2);
+        const {
+        assert!(CURRENT_DATA_VERSION >= 3);
+        }
+    }
+
+    fn provider(url: &str, model: &str) -> AiProvider {
+        AiProvider {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            api_url: url.into(),
+            default_model: model.into(),
+            api_key: String::new(),
+            enabled: true,
+        }
+    }
+
+    fn character(id: &str, provider_id: &str, model: &str) -> Character {
+        Character {
+            id: id.into(),
+            name: id.into(),
+            avatar: "C".into(),
+            greeting: String::new(),
+            provider_id: provider_id.into(),
+            model: model.into(),
+            temperature: 1.0,
+            system_prompt: String::new(),
+            weights: serde_json::json!({}),
+            memory_enabled: true,
+            memory_strength: 0.7,
+            context_budget: 6000,
+        }
+    }
+
+    #[test]
+    fn deepseek_defaults_migrate_only_for_official_legacy_configuration() {
+        let mut providers = vec![provider(DEEPSEEK_LEGACY_CHAT_URL, "deepseek-chat")];
+        let mut characters = vec![
+            character("legacy", "deepseek", "deepseek-reasoner"),
+            character("custom", "deepseek", "my-model"),
+            character("other", "openai", "deepseek-chat"),
+        ];
+
+        assert_eq!(
+            migrate_deepseek_defaults(&mut providers, &mut characters),
+            (true, true)
+        );
+        assert_eq!(providers[0].api_url, DEEPSEEK_BASE_URL);
+        assert_eq!(providers[0].default_model, DEEPSEEK_DEFAULT_MODEL);
+        assert_eq!(characters[0].model, DEEPSEEK_DEFAULT_MODEL);
+        assert_eq!(characters[1].model, "my-model");
+        assert_eq!(characters[ 2].model, "deepseek-chat");
+        assert_eq!(
+            migrate_deepseek_defaults(&mut providers, &mut characters),
+            (false, false)
+        );
+
+        for (url, default_model) in [
+            ("https://proxy.example/v1/chat/completions", "deepseek-chat"),
+            (DEEPSEEK_BASE_URL, "my-deepseek-model"),
+        ] {
+            let mut custom_providers = vec![provider(url, default_model)];
+            let mut custom_characters = vec![character("kept", "deepseek", "deepseek-chat")];
+            assert_eq!(
+                migrate_deepseek_defaults(&mut custom_providers, &mut custom_characters),
+                (false, false)
+            );
+            assert_eq!(custom_providers[0].api_url, url);
+            assert_eq!(custom_providers[0].default_model, default_model);
+            assert_eq!(custom_characters[0].model, "deepseek-chat");
+        }
+    }
+
+    #[test]
+    fn v2_to_v3_migrates_once_and_allows_manual_model_rollback() {
+        let env = crate::storage::test_env::scoped_data_dir("mig-deepseek-v3");
+        let app = crate::test_app();
+        let h = app.handle();
+        fs::write(env.dir.join("data_version.json"), "{\"version\":2}").unwrap();
+        write_json(
+            &env.dir.join("ai_providers.json"),
+            &[provider(DEEPSEEK_LEGACY_CHAT_URL, "deepseek-chat")],
+            "AI 接口",
+        )
+        .unwrap();
+        write_json(
+            &env.dir.join("characters.json"),
+            &[
+                character("legacy", "deepseek", "deepseek-reasoner"),
+                character("custom", "deepseek", "my-model"),
+            ],
+            "角色",
+        )
+        .unwrap();
+
+        run_migrations(h).unwrap();
+
+        assert_eq!(read_version(h), 3);
+        let providers: Vec<AiProvider> =
+            read_json_checked(&env.dir.join("ai_providers.json")).unwrap();
+        let mut characters: Vec<Character> =
+            read_json_checked(&env.dir.join("characters.json")).unwrap();
+        assert_eq!(providers[0].api_url, DEEPSEEK_BASE_URL);
+        assert_eq!(providers[0].default_model, DEEPSEEK_DEFAULT_MODEL);
+        assert_eq!(characters[0].model, DEEPSEEK_DEFAULT_MODEL);
+        assert_eq!(characters[1].model, "my-model");
+
+        characters[0].model = "deepseek-chat".into();
+        write_json(&env.dir.join("characters.json"), &characters, "角色").unwrap();
+        run_migrations(h).unwrap();
+        let rolled_back: Vec<Character> =
+            read_json_checked(&env.dir.join("characters.json")).unwrap();
+        assert_eq!(
+            rolled_back[0].model, "deepseek-chat",
+            "版本迁移后允许用户改回旧或自定义模型"
+        );
+    }
+
+    #[test]
+    fn v2_to_v3_advances_without_touching_custom_proxy() {
+        let env = crate::storage::test_env::scoped_data_dir("mig-deepseek-proxy");
+        let app = crate::test_app();
+        let h = app.handle();
+        fs::write(env.dir.join("data_version.json"), "{\"version\":2}").unwrap();
+        write_json(
+            &env.dir.join("ai_providers.json"),
+            &[provider(
+                "https://proxy.example/v1/chat/completions",
+                "deepseek-chat",
+            )],
+            "AI 接口",
+        )
+        .unwrap();
+        write_json(
+            &env.dir.join("characters.json"),
+            &[character("kept", "deepseek", "deepseek-chat")],
+            "角色",
+        )
+        .unwrap();
+
+        run_migrations(h).unwrap();
+
+        assert_eq!(read_version(h), 3);
+        let providers: Vec<AiProvider> =
+            read_json_checked(&env.dir.join("ai_providers.json")).unwrap();
+        let characters: Vec<Character> =
+            read_json_checked(&env.dir.join("characters.json")).unwrap();
+        assert_eq!(
+            providers[0].api_url,
+            "https://proxy.example/v1/chat/completions"
+        );
+        assert_eq!(providers[0].default_model, "deepseek-chat");
+        assert_eq!(characters[0].model, "deepseek-chat");
     }
 
     #[test]

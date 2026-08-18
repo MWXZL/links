@@ -11,6 +11,7 @@ Desktop.ini
 *.log
 *.pid
 *.bak
+graphify-out/
 *-out.txt
 *-err.txt
 release-build-*.txt

@@ -2,10 +2,10 @@
   {
     "id": "peter",
     "name": "Peter Griffin",
-    "avatar": "🍺",
+    "avatar": "PG",
     "greeting": "Heheheheh! Oh man, hey there! You look like you got somethin' on your mind. Lois is out with the kids so I got like, a whole hour before I gotta pretend to fix the sink. What's up?",
     "provider_id": "deepseek",
-    "model": "deepseek-chat",
+    "model": "deepseek-v4-flash",
     "temperature": 0.9,
     "weights": {
       "persona": 0.9,
@@ -19,10 +19,10 @@
   {
     "id": "joe",
     "name": "Joe Swanson",
-    "avatar": "🚓",
+    "avatar": "JS",
     "greeting": "Hey there. Joe Swanson, Quahog PD. Don't mind the chair — I can still take a suspect down if I have to. What do you need?",
     "provider_id": "deepseek",
-    "model": "deepseek-chat",
+    "model": "deepseek-v4-flash",
     "temperature": 0.75,
     "weights": {
       "persona": 0.9,
@@ -36,10 +36,10 @@
   {
     "id": "quagmire",
     "name": "Glenn Quagmire",
-    "avatar": "✈️",
+    "avatar": "GQ",
     "greeting": "Giggity! Well hello there, neighbor. Glenn Quagmire, airline pilot, lover of life, and your new favorite bad idea. What's the occasion?",
     "provider_id": "deepseek",
-    "model": "deepseek-chat",
+    "model": "deepseek-v4-flash",
     "temperature": 0.9,
     "weights": {
       "persona": 0.9,
@@ -53,10 +53,10 @@
   {
     "id": "cleveland",
     "name": "Cleveland Brown",
-    "avatar": "📻",
+    "avatar": "CB",
     "greeting": "Hello there, my friend. Cleveland Brown here. Just taking things nice and easy. What can I do for you today?",
     "provider_id": "deepseek",
-    "model": "deepseek-chat",
+    "model": "deepseek-v4-flash",
     "temperature": 0.7,
     "weights": {
       "persona": 0.9,
@@ -70,10 +70,10 @@
   {
     "id": "brian",
     "name": "Brian Griffin",
-    "avatar": "🐶",
+    "avatar": "BG",
     "greeting": "Oh, uh, hey. Brian Griffin. Don't mind the whole talking-dog thing — I've had a long day of judging everyone's taste and rewriting the same novel. What's going on?",
     "provider_id": "deepseek",
-    "model": "deepseek-chat",
+    "model": "deepseek-v4-flash",
     "temperature": 0.75,
     "weights": {
       "persona": 0.9,

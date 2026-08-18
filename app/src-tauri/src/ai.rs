@@ -1,13 +1,15 @@
 use crate::models::{AiProvider, ProviderTestResult, StreamChunk, StreamDone};
+use crate::AppHandle;
 use futures_util::StreamExt;
 use std::collections::HashMap;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}, Mutex};
+use std::future::Future;
+use std::sync::{ atomic::{AtomicBool, Ordering},
+    Arc, Mutex,};
 use std::time::{Duration, Instant};
-use crate::AppHandle;
 use tauri::Emitter;
 
 #[derive(Default)]
-pub struct AppState { pub cancellations: Mutex<HashMap<String, Arc<AtomicBool>>> }
+pub struct AppState { pub cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>, }
 
 impl AppState {
     fn begin(&self, id:&str)->Arc<AtomicBool>{
@@ -23,21 +25,64 @@ impl AppState {
     }
 }
 
+fn compact_provider_detail(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(value) => value
+            .pointer("/error/message")
+            .or_else(|| value.get("message"))
+            .or_else(|| value.get("error"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        Err(_) => Some(trimmed.to_owned()),
+    }?;
+    let compact = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return None;
+    }
+    let mut chars = compact.chars();
+    let detail: String = chars.by_ref().take(180).collect();
+    Some(if chars.next().is_some() {
+        format!("{detail}…")
+    } else {
+        detail
+    })
+}
+
 fn friendly_status(status:reqwest::StatusCode, body:&str, provider:&str)->String{
-    let detail: String=body.chars().take(400).collect();
+    if matches!(status.as_u16(), 401 | 403) {
+        return format!("{provider} 鉴权失败，请检查 API Key。");
+    }
+    let detail= compact_provider_detail(body).map(|v| format!("（{v}）")).unwrap_or_default();
     match status.as_u16(){
-        401|403=>format!("{provider} 鉴权失败，请检查 API Key。{detail}"),
         404=>format!("{provider} 地址或模型不存在，请检查请求 URL 和模型名。{detail}"),
         402=>format!("{provider} 余额不足或需要付费。{detail}"),
         429=>format!("{provider} 请求过于频繁或额度已用尽，请稍后重试。{detail}"),
         400=>format!("{provider} 拒绝了请求，请检查模型名与接口兼容性。{detail}"),
         500..=599=>format!("{provider} 服务暂时不可用（{status}），请稍后重试。{detail}"),
-        _=>format!("{provider} 返回错误 {status}: {detail}")
+        _=>format!("{provider} 返回错误 {status}。{detail}"),
     }
 }
 
-fn request_builder(client:&reqwest::Client, provider:&AiProvider, body:&serde_json::Value)->reqwest::RequestBuilder{
-    let mut request=client.post(&provider.api_url).header("Content-Type","application/json").json(body);
+pub fn chat_completions_url(api_url: &str) -> String {
+    let trimmed = api_url.trim().trim_end_matches('/');
+    let Ok(mut url) = reqwest::Url::parse(trimmed) else {
+        return trimmed.to_string();
+    };
+    let base_path = url.path().trim_end_matches('/').to_string();
+    let is_base =
+        base_path.is_empty() || base_path.ends_with("/v1") || base_path.ends_with("/openai");
+    if is_base {
+        url.set_path(&format!("{base_path}/chat/completions"));
+    }
+    url.to_string()
+}
+
+fn request_builder(client:&reqwest::Client, provider:&AiProvider, body:&serde_json::Value,)->reqwest::RequestBuilder{
+    let mut request=client.post(chat_completions_url(&provider.api_url)).header("Content-Type","application/json").json(body);
     if !provider.api_key.trim().is_empty(){request=request.header("Authorization",format!("Bearer {}",provider.api_key));} request
 }
 
@@ -49,7 +94,7 @@ fn is_loopback_url(url: &str) -> bool {
         || lower.contains("://0.0.0.0")
 }
 
-fn build_http_client(connect_secs: u64, timeout_secs: u64, api_url: &str) -> Result<reqwest::Client, String> {
+fn build_http_client(connect_secs: u64, timeout_secs: u64, api_url: &str,) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(connect_secs))
         .timeout(Duration::from_secs(timeout_secs));
@@ -71,10 +116,11 @@ fn build_stream_client(connect_secs: u64, api_url: &str) -> Result<reqwest::Clie
 }
 
 /// 一次性非流式补全：给记忆提取、摘要润色等后台小任务用，直接返回完整文本。
-pub async fn complete_once(provider:&AiProvider, model:&str, temperature:f32, messages:Vec<serde_json::Value>, max_tokens:u32)->Result<String,String>{
+pub async fn complete_once(provider:&AiProvider, model:&str, temperature:f32, messages:Vec<serde_json::Value>, max_tokens:u32,)->Result<String,String>{
     let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens,"stream":false});
     let client=build_http_client(15,120,&provider.api_url)?;
-    let response=request_builder(&client,provider,&body).send().await.map_err(|e|if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)})?;
+    let response=request_builder(&client,provider,&body).send().await.map_err(|e| {if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)
+            }})?;
     let status=response.status(); let text=response.text().await.unwrap_or_default();
     if !status.is_success(){return Err(friendly_status(status,&text,&provider.name));}
     let value:serde_json::Value=serde_json::from_str(&text).map_err(|_|format!("{} 响应不是有效 JSON",provider.name))?;
@@ -91,22 +137,24 @@ pub fn embeddings_url(chat_url: &str) -> String {
 }
 
 /// 调用 OpenAI 兼容 /embeddings，批量输入返回等长向量组（按 index 对齐，容忍乱序返回）。
-pub async fn fetch_embeddings(provider:&AiProvider, model:&str, inputs:&[String])->Result<Vec<Vec<f32>>,String>{
+pub async fn fetch_embeddings(provider:&AiProvider, model:&str, inputs:&[String],)->Result<Vec<Vec<f32>>,String>{
     if inputs.is_empty(){return Ok(vec![]);}
     let url=embeddings_url(&provider.api_url);
     let client=build_http_client(15,120,&url)?;
     let body=serde_json::json!({"model":model,"input":inputs});
     let mut request=client.post(&url).header("Content-Type","application/json").json(&body);
     if !provider.api_key.trim().is_empty(){request=request.header("Authorization",format!("Bearer {}",provider.api_key));}
-    let response=request.send().await.map_err(|e|if e.is_timeout(){format!("请求 {} embeddings 超时",provider.name)}else{format!("请求 {} embeddings 失败: {e}",provider.name)})?;
+    let response=request.send().await.map_err(|e| {if e.is_timeout(){format!("请求 {} embeddings 超时",provider.name)}else{format!("请求 {} embeddings 失败: {e}",provider.name)
+        }})?;
     let status=response.status(); let text=response.text().await.unwrap_or_default();
     if !status.is_success(){return Err(friendly_status(status,&text,&provider.name));}
     let value:serde_json::Value=serde_json::from_str(&text).map_err(|_|format!("{} embeddings 响应不是有效 JSON",provider.name))?;
-    let data=value.get("data").and_then(|v|v.as_array()).ok_or_else(||format!("{} embeddings 响应缺少 data，可能不支持该接口",provider.name))?;
-    let mut out:Vec<(usize,Vec<f32>)>=Vec::with_capacity(data.len());
+    let data=value.get("data").and_then(|v|v.as_array()).ok_or_else(|| {format!("{} embeddings 响应缺少 data，可能不支持该接口",provider.name)
+        })?;
+    let mut out:Vec<(usize,Vec<f32>)> =Vec::with_capacity(data.len());
     for item in data{
         let idx=item.get("index").and_then(|v|v.as_u64()).unwrap_or(out.len() as u64) as usize;
-        let emb:Vec<f32>=item.get("embedding").and_then(|v|v.as_array()).ok_or_else(||format!("{} embeddings 响应缺少 embedding 字段",provider.name))?
+        let emb:Vec<f32> =item.get("embedding").and_then(|v|v.as_array()).ok_or_else(||format!("{} embeddings 响应缺少 embedding 字段",provider.name))?
             .iter().map(|x|x.as_f64().unwrap_or(0.0) as f32).collect();
         out.push((idx,emb));
     }
@@ -115,7 +163,7 @@ pub async fn fetch_embeddings(provider:&AiProvider, model:&str, inputs:&[String]
     Ok(out.into_iter().map(|(_,v)|v).collect())
 }
 
-pub async fn test_connection(provider:&AiProvider, model:&str)->Result<ProviderTestResult,String>{
+pub async fn test_connection(provider:&AiProvider, model:&str,)->Result<ProviderTestResult,String>{
     let started=Instant::now();
     let client=build_http_client(10,30,&provider.api_url)?;
     let body=serde_json::json!({"model":model,"messages":[{"role":"user","content":"Reply with OK"}],"temperature":0,"max_tokens":8,"stream":false});
@@ -126,23 +174,44 @@ pub async fn test_connection(provider:&AiProvider, model:&str)->Result<ProviderT
     if !status.is_success(){return Err(friendly_status(status,&text,&provider.name));}
     let parsed:serde_json::Value=serde_json::from_str(&text).map_err(|_|format!("{} 已连接，但响应不是兼容的 JSON",provider.name))?;
     if parsed.get("choices").and_then(|v|v.get(0)).is_none(){return Err(format!("{} 已连接，但响应缺少 choices，可能不是 OpenAI 兼容接口",provider.name));}
-    Ok(ProviderTestResult{ok:true,message:"连接成功，模型可用".into(),latency_ms:started.elapsed().as_millis(),model:model.into()})
+    Ok(ProviderTestResult{ok:true,message:"连接成功，模型可用".into(),latency_ms:started.elapsed().as_millis(),model:model.into(),})
 }
 
-pub async fn stream_completion(app:&AppHandle,state:&AppState,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str)->Result<String,String>{
+pub async fn stream_completion(app:&AppHandle,state:&AppState,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,)->Result<String,String>{
     let flag=state.begin(request_id);
     if flag.load(Ordering::SeqCst){
         state.finish(request_id);
-        let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled:true});
+        let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled:true,},);
         return Ok(String::new());
     }
-    let result=stream_inner(app,provider,model,temperature,messages,request_id,&flag,Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS)).await;
+    let result=stream_inner(app,provider,model,temperature,messages,request_id,&flag,Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS),).await;
     let cancelled=flag.load(Ordering::SeqCst); state.finish(request_id);
-    let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled});
+    let _=app.emit("stream-done",StreamDone{request_id:request_id.into(),cancelled,},);
     result
 }
 
 const STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(80);
+
+/// 等待网络阶段时也周期检查取消标记。仅靠 bytes_stream 内的检查会让用户在
+/// 服务端迟迟不返回响应头，或兼容接口退化为整段 JSON 时一直卡在“停止中”。
+async fn await_or_cancel<F>(future: F, flag: &AtomicBool) -> Option<F::Output>
+where
+    F: Future,
+{
+    if flag.load(Ordering::SeqCst) {
+        return None;
+    }
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            value=&mut future=>return if flag.load(Ordering::SeqCst){None}else{Some(value)},
+            _=tokio::time::sleep(CANCEL_POLL_INTERVAL)=>{
+                if flag.load(Ordering::SeqCst){return None;}
+            }
+        }
+    }
+}
 
 /// 从字节缓冲取出全部完整行并解析 SSE 事件（纯函数，供测试）。
 /// 返回 (增量文本列表, 是否读到 [DONE])；不完整的行（含被分片截断的
@@ -152,12 +221,13 @@ fn drain_sse_deltas(buf: &mut Vec<u8>) -> (Vec<String>, bool) {
     while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
         let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
         let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-        let Some(data) = line.strip_prefix("data:") else { continue };
+        let Some(data) = line.strip_prefix("data:") else { continue; };
         let data = data.trim();
         if data == "[DONE]" { return (deltas, true); }
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
             let delta = value.pointer("/choices/0/delta/content").and_then(|v| v.as_str())
-                .or_else(|| value.pointer("/choices/0/message/content").and_then(|v| v.as_str()))
+                .or_else(|| { value.pointer("/choices/0/message/content").and_then(|v| v.as_str())
+                })
                 .unwrap_or_default();
             if !delta.is_empty() { deltas.push(delta.to_string()); }
         }
@@ -165,25 +235,38 @@ fn drain_sse_deltas(buf: &mut Vec<u8>) -> (Vec<String>, bool) {
     (deltas, false)
 }
 
-async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,flag:&AtomicBool,idle_timeout:Duration)->Result<String,String>{
+#[allow(clippy::too_many_arguments)] // 网络测试需单独注入 idle_timeout，其余参数对应一次补全请求。
+async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature:f32,messages:Vec<serde_json::Value>,request_id:&str,flag:&AtomicBool,idle_timeout:Duration,)->Result<String,String>{
     let body=serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"stream":true});
     let client=build_stream_client(20,&provider.api_url)?;
-    let response=request_builder(&client,provider,&body).send().await.map_err(|e|if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)})?;
-    let status=response.status(); if !status.is_success(){let text=response.text().await.unwrap_or_default();return Err(friendly_status(status,&text,&provider.name));}
+    let Some( response)=
+        await_or_cancel(request_builder(&client,provider,&body).send(), flag).await
+    else {
+        return Ok(String::new());
+    };
+    let response = response.map_err(|e| {if e.is_timeout(){format!("请求 {} 超时",provider.name)}else{format!("请求 {} 失败: {e}",provider.name)}
+    })?;
+    let status=response.status(); if !status.is_success(){let Some( text)= await_or_cancel(response.text(), flag).await else {
+            return Ok(String::new());
+        };return Err(friendly_status(status,&text.unwrap_or_default(),&provider.name,));}
     let content_type=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").to_string();
     if !content_type.contains("text/event-stream"){
-        let value:serde_json::Value=response.json().await.map_err(|e|format!("读取 {} 响应失败: {e}",provider.name))?;
+        let Some(value) = await_or_cancel(response.json(), flag).await else {
+            return Ok(String::new());
+        };
+        let value:serde_json::Value=
+            value.map_err(|e|format!("读取 {} 响应失败: {e}",provider.name))?;
         let text=value.pointer("/choices/0/message/content").and_then(|v|v.as_str()).unwrap_or_default().to_string();
-        if !text.is_empty(){app.emit("stream-chunk",StreamChunk{request_id:request_id.into(),delta:text.clone()}).map_err(|e|format!("emit 失败: {e}"))?;} return Ok(text)
+        if !text.is_empty(){app.emit("stream-chunk",StreamChunk{request_id:request_id.into(),delta:text.clone(),},).map_err(|e|format!("emit 失败: {e}"))?;} return Ok(text);
     }
     // 字节缓冲 + 仅按整行转换：网络分片可能把多字节 UTF-8 字符从中间截断，
     // 逐 chunk lossy 转换会产生成对的乱码替换符；完整行必然是完整 UTF-8。
-    let mut stream=response.bytes_stream(); let mut buf:Vec<u8>=Vec::new(); let mut output=String::new();
+    let mut stream=response.bytes_stream(); let mut buf:Vec<u8> =Vec::new(); let mut output=String::new();
     let mut last_data=Instant::now();
     loop {
         let next = tokio::select! {
             item = stream.next() => item,
-            _ = tokio::time::sleep(Duration::from_millis(80)) => {
+            _ = tokio::time::sleep(CANCEL_POLL_INTERVAL) => {
                 if flag.load(Ordering::SeqCst) { return Ok(output); }
                 // 空闲超时：慢推理长回复不受总时长限制，但两段数据之间不该沉默太久。
                 if last_data.elapsed() > idle_timeout {
@@ -200,7 +283,7 @@ async fn stream_inner(app:&AppHandle,provider:&AiProvider,model:&str,temperature
         let(deltas,done)=drain_sse_deltas(&mut buf);
         for delta in deltas{
             output.push_str(&delta);
-            app.emit("stream-chunk",StreamChunk{request_id:request_id.into(),delta}).map_err(|e|format!("emit 失败: {e}"))?;
+            app.emit("stream-chunk",StreamChunk{request_id:request_id.into(),delta,},).map_err(|e|format!("emit 失败: {e}"))?;
         }
         if done{return Ok(output);}
     } Ok(output)
@@ -240,6 +323,30 @@ mod tests {
         assert!(state.cancel("active"));
         assert!(flag.load(Ordering::SeqCst));
         state.finish("active");
+    }
+
+    #[test]
+    fn auth_errors_never_echo_provider_body_or_key_fragments() {
+        let body = r#"{"error":{"message":"invalid key FAKE-MASKED-KEY-FRAGMENT"}}"#;
+        for status in [
+            reqwest::StatusCode::UNAUTHORIZED,
+            reqwest::StatusCode::FORBIDDEN,
+        ] {
+            let message = friendly_status(status, body, "Mock");
+            assert_eq!(message, "Mock 鉴权失败，请检查 API Key。");
+            assert!(!message.contains("FAKE-MASKED-KEY-FRAGMENT"));
+            assert!(!message.contains('{'), "不应回显原始 JSON");
+        }
+    }
+
+    #[test]
+    fn non_auth_json_error_uses_only_compact_message() {
+        let body =
+            r#"{"error":{"message":"model   is not available"},"debug":{"large":"payload"}}"#;
+        let message = friendly_status(reqwest::StatusCode::BAD_REQUEST, body, "Mock");
+        assert!(message.contains("model is not available"));
+        assert!(!message.contains("debug"));
+        assert!(!message.contains('{'));
     }
 
     #[test]
@@ -289,7 +396,7 @@ mod tests {
             socket.write_all(response.as_bytes()).await.unwrap();
         });
 
-        let text = complete_once(&provider(format!("http://{address}")), "m", 0.2, vec![serde_json::json!({"role":"user","content":"hi"})], 64)
+        let text = complete_once(&provider(format!("http://{address}")), "m", 0.2, vec![serde_json::json!({"role":"user","content":"hi"})], 64,)
             .await
             .unwrap();
 
@@ -301,7 +408,31 @@ mod tests {
     fn embeddings_url_from_chat_url() {
         assert_eq!(embeddings_url("https://api.openai.com/v1/chat/completions"), "https://api.openai.com/v1/embeddings");
         assert_eq!(embeddings_url("https://x.example.com/v1/chat/completions/"), "https://x.example.com/v1/embeddings");
-        assert_eq!(embeddings_url("http://127.0.0.1:8080/v1"), "http://127.0.0.1:8080/v1/embeddings");
+        assert_eq!(embeddings_url("http://127.0.0.1:8080/v1"), "http://127.0.0.1:8080/v1/embeddings"
+        );
+    }
+
+    #[test]
+    fn chat_url_accepts_base_url_and_preserves_full_custom_endpoints() {
+        assert_eq!(
+            chat_completions_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("https://api.openai.com/v1/"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("https://example.com/v1beta/openai"),
+            "https://example.com/v1beta/openai/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("https://example.com/custom/generate"),
+            "https://example.com/custom/generate"
+        );
+        assert_eq!(
+            chat_completions_url("https://example.com/v1/chat/completions"),
+            "https://example.com/v1/chat/completions");
     }
 
     #[tokio::test]
@@ -321,7 +452,7 @@ mod tests {
             socket.write_all(response.as_bytes()).await.unwrap();
         });
 
-        let vectors = fetch_embeddings(&provider(format!("http://{address}")), "embed-model", &["甲".to_string(), "乙".to_string()])
+        let vectors = fetch_embeddings(&provider(format!("http://{address}")), "embed-model", &["甲".to_string(), "乙".to_string()],)
             .await
             .unwrap();
 
@@ -384,7 +515,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let Ok((mut socket, _)) = listener.accept().await else { break; };
                 let script = script.clone();
                 tokio::spawn(async move {
                     let mut request = [0_u8; 8192];
@@ -403,6 +534,50 @@ mod tests {
         addr
     }
 
+    /// 接收完整请求后故意不发响应头，用于覆盖 reqwest::send 等待阶段的取消。
+    async fn spawn_delayed_header_server(delay_ms: u64) -> (std::net::SocketAddr, Arc<AtomicBool>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let request_received = Arc::new(AtomicBool::new(false));
+        let signal = request_received.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await;
+            signal.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let body = r#"{"choices":[{"message":{"content":"太迟了"}}]}"#;
+            let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        (addr, request_received)
+    }
+
+    /// 立即发送非 SSE 响应头但延迟 JSON 正文，用于覆盖 response.json 等待阶段。
+    async fn spawn_delayed_json_body_server(
+        delay_ms: u64,
+    ) -> (std::net::SocketAddr, Arc<AtomicBool>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let headers_sent = Arc::new(AtomicBool::new(false));
+        let signal = headers_sent.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await;
+            let body = r#"{"choices":[{"message":{"content":"太迟了"}}]}"#;
+            let head=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len());
+            if socket.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            let _ = socket.flush().await;
+            signal.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        });
+        (addr, headers_sent)
+    }
+
     struct EventTap {
         deltas: Arc<Mutex<Vec<String>>>,
         dones: Arc<Mutex<Vec<String>>>,
@@ -414,11 +589,13 @@ mod tests {
         let dones: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         {
             let sink = deltas.clone();
-            handle.listen_any("stream-chunk", move |e| sink.lock().unwrap().push(e.payload().to_string()));
+            handle.listen_any("stream-chunk", move |e| { sink.lock().unwrap().push(e.payload().to_string())
+            });
         }
         {
             let sink = dones.clone();
-            handle.listen_any("stream-done", move |e| sink.lock().unwrap().push(e.payload().to_string()));
+            handle.listen_any("stream-done", move |e| { sink.lock().unwrap().push(e.payload().to_string())
+            });
         }
         EventTap { deltas, dones }
     }
@@ -458,7 +635,7 @@ mod tests {
                 (30, b"data: [DONE]\n".to_vec()),
             ];
             let addr = spawn_script_server("HTTP/1.1 200 OK", "text/event-stream", script, 0).await;
-            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-frag").await.unwrap()
+            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-frag",).await.unwrap()
         });
         assert_eq!(out, "你好世界");
         assert_eq!(joined_deltas(&tap, "req-frag"), "你好世界", "事件增量与返回值一致，无乱码");
@@ -496,6 +673,75 @@ mod tests {
     }
 
     #[test]
+    fn cancel_while_waiting_for_response_headers_returns_promptly() {
+        let app = crate::test_app();
+        let handle = app.handle().clone();
+        let tap = tap_stream_events(&handle);
+        let state = AppState::default();
+        let started = Instant::now();
+        let out = test_runtime().block_on(async {
+            let (addr, received) = spawn_delayed_header_server(5_000).await;
+            let mock = provider(format!("http://{addr}"));
+            let stream = stream_completion(
+                &handle,
+                &state,
+                &mock,
+                "m",
+                0.7,
+                vec![],
+                "req-header-cancel",
+            );
+            let canceller = async {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !received.load(Ordering::SeqCst) {
+                    assert!(Instant::now() < deadline, "服务器 2 秒内未收到请求");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                state.cancel("req-header-cancel");
+            };
+            let (result, _) = tokio::join!(stream, canceller);
+            result.unwrap()
+        });
+        assert!(out.is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "停止不应等待服务器返回响应头"
+        );
+        assert!(done_cancelled(&tap, "req-header-cancel"));
+    }
+
+    #[test]
+    fn cancel_while_waiting_for_non_sse_body_returns_promptly() {
+        let app = crate::test_app();
+        let handle = app.handle().clone();
+        let tap = tap_stream_events(&handle);
+        let state = AppState::default();
+        let started = Instant::now();
+        let out = test_runtime().block_on(async {
+            let (addr, headers_sent) = spawn_delayed_json_body_server(5_000).await;
+            let mock = provider(format!("http://{addr}"));
+            let stream =
+                stream_completion(&handle, &state, &mock, "m", 0.7, vec![], "req-json-cancel");
+            let canceller = async {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !headers_sent.load(Ordering::SeqCst) {
+                    assert!(Instant::now() < deadline, "服务器 2 秒内未发送 JSON 响应头");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                state.cancel("req-json-cancel");
+            };
+            let (result, _) = tokio::join!(stream, canceller);
+            result.unwrap()
+        });
+        assert!(out.is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "停止不应等待非流式 JSON 正文"
+        );
+        assert!(done_cancelled(&tap, "req-json-cancel"));
+    }
+
+    #[test]
     fn silent_stream_hits_idle_timeout() {
         let app = crate::test_app();
         let handle = app.handle().clone();
@@ -503,7 +749,7 @@ mod tests {
             let script = vec![(0, sse_line("开头"))];
             let addr = spawn_script_server("HTTP/1.1 200 OK", "text/event-stream", script, 20_000).await;
             let flag = AtomicBool::new(false);
-            stream_inner(&handle, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-idle", &flag, Duration::from_millis(400)).await.unwrap_err()
+            stream_inner(&handle, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-idle", &flag, Duration::from_millis(400),).await.unwrap_err()
         });
         assert!(err.contains("响应中断"), "空闲超时应给出断流错误：{err}");
     }
@@ -517,7 +763,7 @@ mod tests {
         let out = test_runtime().block_on(async {
             let body = serde_json::json!({"choices":[{"message":{"content":"整段回复"}}]}).to_string().into_bytes();
             let addr = spawn_script_server("HTTP/1.1 200 OK", "application/json", vec![(0, body)], 0).await;
-            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-json").await.unwrap()
+            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-json",).await.unwrap()
         });
         assert_eq!(out, "整段回复");
         assert_eq!(joined_deltas(&tap, "req-json"), "整段回复", "非流式响应作为单个增量发给前端");
@@ -529,10 +775,9 @@ mod tests {
         let handle = app.handle().clone();
         let state = AppState::default();
         let err = test_runtime().block_on(async {
-            let addr = spawn_script_server("HTTP/1.1 401 Unauthorized", "application/json", vec![(0, b"{}".to_vec())], 0).await;
-            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-401").await.unwrap_err()
+            let addr = spawn_script_server("HTTP/1.1 401 Unauthorized", "application/json", vec![(0, b"{}".to_vec())], 0,).await;
+            stream_completion(&handle, &state, &provider(format!("http://{addr}")), "m", 0.7, vec![], "req-401",).await.unwrap_err()
         });
         assert!(err.contains("鉴权失败"), "401 应映射为可读的鉴权错误：{err}");
     }
 }
-

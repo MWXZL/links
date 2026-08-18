@@ -1,9 +1,10 @@
 # 角色剧场
 
-本地桌面 AI 角色聊天：多接口、单聊/群聊、记忆、本地 RAG、表情与发图。
+本地桌面 AI 角色聊天：多接口、单聊/群聊、记忆、本地 RAG 与发图。
 
-- 当前版本：**3.0.0**（安装包/便携包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
-- 版本脉络：**1.9.0** 一次性发布 v1.2–v1.9 全部功能；**2.0.0** 对话质量（记忆整理、RAG 升级、群聊智能编排）；**2.1.0** 规模化性能（轻量预览、后端搜索、分批加载）；**3.0.0** 对话质量二期（LLM 记忆提取、LLM 摘要润色、便携 zip、智能编排语义化）+ 全项目审查 31 项修复（分支数据损坏、摘要锚点、备份安全、CSP 收紧等）。**人工冒烟请只用 3.0.0**——更早的安装包都带已知严重缺陷。详见 `app/CHANGELOG.md`。
+- 当前版本：**3.2.0**（安装包/便携包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
+- 当前发布：**3.2.0 IM 体验收口**：黑白主色、蓝色操作反馈、线性图标、姓名字标头像与窄窗口会话抽屉。
+- 版本脉络：**1.9.0** 一次性发布 v1.2–v1.9 全部功能；**2.0.0** 对话质量；**2.1.0** 规模化性能；**3.0.0** 对话质量二期与全项目审查修复；**3.0.1** DeepSeek 一次性兼容迁移；**3.1.0** 会话状态与流式 DOM 重构；**3.2.0** IM 视觉与交互收口。详见 `app/CHANGELOG.md`。
 
 ## 待办提醒（勿忘）
 
@@ -20,8 +21,11 @@
 └── app/                        # 唯一工程
     ├── src/                    # 前端
     │   ├── main.ts             # UI 编排
-    │   ├── domain.ts           # 纯函数（可测）
-    │   ├── ui/dom.ts           # DOM 小工具
+    │   ├── domain.ts           # 领域纯函数（可测）
+    │   ├── session.ts          # 会话身份、分支、渲染与请求状态
+    │   ├── ui/dom.ts           # 通用 DOM 小工具
+    │   ├── ui/chat-dom.ts      # 稳定气泡定位与滚动锚点
+    │   ├── ui/icons.ts         # Lucide 线性图标渲染
     │   ├── api.ts / types.ts
     │   └── styles.css
     ├── src-tauri/              # Rust / Tauri
@@ -62,9 +66,9 @@ app\src-tauri\target\release\character-theater.exe
 或安装包：
 
 ```text
-app\src-tauri\target\release\bundle\nsis\角色剧场_3.0.0_x64-setup.exe
-app\src-tauri\target\release\bundle\msi\角色剧场_3.0.0_x64_zh-CN.msi
-app\src-tauri\target\release\bundle\portable\角色剧场_3.0.0_portable.zip
+app\src-tauri\target\release\bundle\nsis\角色剧场_3.2.0_x64-setup.exe
+app\src-tauri\target\release\bundle\msi\角色剧场_3.2.0_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\portable\角色剧场_3.2.0_portable.zip
 ```
 
 （便携版解压到任意目录，双击 exe 即用，数据存同目录 `data/`。）
@@ -79,7 +83,10 @@ cd app
 npm run verify:all
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run release:build
+npm run release:acceptance -- phase=full port=9239 mockUrl=http://127.0.0.1:9238/v1/chat/completions
 ```
+
+`release:acceptance` 驱动已启动且开启 WebView2 远程调试端口的 release 真身；可按 `RELEASE.md` 选择 `phase`，并使用独立应用数据目录，避免触碰日常数据。
 
 ## 数据
 

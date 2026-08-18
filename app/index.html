@@ -9,28 +9,31 @@
   </head>
   <body>
     <div id="app" class="app">
-      <aside class="sidebar">
+      <aside id="sidebar" class="sidebar" aria-label="会话列表">
         <div class="sidebar-head">
-          <div class="brand"><span class="brand-mark">🎭</span><span class="brand-text">角色剧场</span></div>
+          <div class="brand"><span class="brand-mark icon-slot" data-icon="theater"></span><span class="brand-text">角色剧场</span></div>
+          <button id="sidebar-close" class="sidebar-close" type="button" title="关闭会话列表" aria-label="关闭会话列表"><span data-icon="x"></span></button>
         </div>
 
-        <div class="char-search"><input id="char-search" type="text" placeholder="搜索角色或群" autocomplete="off" spellcheck="false" /></div>
+        <div class="char-search"><span class="search-icon" data-icon="search"></span><input id="char-search" type="text" placeholder="搜索角色或群" autocomplete="off" spellcheck="false" /></div>
         <div class="sidebar-scroll">
-          <div class="sidebar-label"><span>角色</span><button id="new-char" class="add-char-btn" title="新建角色" type="button">＋</button></div>
+          <div class="sidebar-label"><span>联系人</span><button id="new-char" class="add-char-btn" title="新建角色" aria-label="新建角色" type="button"><span data-icon="plus"></span></button></div>
           <nav id="char-list" class="char-list"></nav>
 
-          <div class="sidebar-label group-label"><span>群聊</span><button id="new-group" class="add-char-btn" title="新建群聊" type="button">＋</button></div>
+          <div class="sidebar-label group-label"><span>群聊</span><button id="new-group" class="add-char-btn" title="新建群聊" aria-label="新建群聊" type="button"><span data-icon="plus"></span></button></div>
           <nav id="group-list" class="char-list group-list"></nav>
         </div>
 
         <div class="sidebar-foot">
-          <button id="open-settings" class="foot-btn" title="AI 接口设置"><span class="foot-ico">⚙️</span><span>AI 接口</span></button>
+          <button id="open-settings" class="foot-btn" title="AI 接口设置"><span class="foot-ico" data-icon="settings"></span><span>AI 接口</span></button>
         </div>
       </aside>
+      <button id="sidebar-scrim" class="sidebar-scrim" type="button" tabindex="-1" aria-label="关闭会话列表" aria-hidden="true"></button>
 
       <section class="main">
         <header class="chat-header">
-          <div id="header-avatar" class="avatar avatar-lg">🎭</div>
+          <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="打开会话列表" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false"><span data-icon="menu"></span></button>
+          <div id="header-avatar" class="avatar avatar-lg">角</div>
           <div class="header-who">
             <div id="header-name" class="header-name">选择一个角色或群聊</div>
             <div id="header-status" class="header-status"><span class="dot"></span>今晚想和谁聊？</div>
@@ -38,24 +41,23 @@
           <div class="header-spacer"></div>
           <button id="continue-group" class="icon-btn text-btn hidden" type="button" title="继续聊">继续聊</button>
           <div class="header-menu">
-            <button id="header-more" class="icon-btn" type="button" title="更多" aria-haspopup="menu" aria-expanded="false">⋯</button>
+            <button id="header-more" class="icon-btn" type="button" title="更多" aria-label="更多" aria-haspopup="menu" aria-expanded="false"><span data-icon="ellipsis"></span></button>
             <div id="header-menu-panel" class="header-menu-panel hidden" role="menu">
-              <button id="memory-btn" type="button" role="menuitem">🧠 长期记忆</button>
-              <button id="knowledge-btn" type="button" role="menuitem">📚 角色资料库</button>
-              <button id="edit-current" type="button" role="menuitem">✎ 编辑当前</button>
-              <button id="favorites-btn" type="button" role="menuitem">⭐ 收藏</button>
-              <button id="branch-btn" type="button" role="menuitem">🌿 会话分支</button>
-              <button id="relations-btn" type="button" role="menuitem">🕸️ 角色关系图</button>
-              <button id="multi-btn" type="button" role="menuitem">☑ 多选</button>
-              <button id="export-chat" type="button" role="menuitem">📤 导出对话</button>
-              <button id="cleanup-attachments" type="button" role="menuitem" class="danger">🗑 附件回收</button><button id="clear-chat" type="button" role="menuitem" class="danger">🧹 清空对话</button>
+              <button id="memory-btn" type="button" role="menuitem"><span data-icon="brain"></span><span>长期记忆</span></button>
+              <button id="knowledge-btn" type="button" role="menuitem"><span data-icon="library"></span><span>角色资料库</span></button>
+              <button id="edit-current" type="button" role="menuitem"><span data-icon="pen"></span><span>编辑当前</span></button>
+              <button id="favorites-btn" type="button" role="menuitem"><span data-icon="star"></span><span>收藏</span></button>
+              <button id="branch-btn" type="button" role="menuitem"><span data-icon="gitBranch"></span><span>会话分支</span></button>
+              <button id="relations-btn" type="button" role="menuitem"><span data-icon="network"></span><span>角色关系图</span></button>
+              <button id="multi-btn" type="button" role="menuitem"><span data-icon="listChecks"></span><span>多选</span></button>
+              <button id="export-chat" type="button" role="menuitem"><span data-icon="download"></span><span>导出对话</span></button>
+              <button id="cleanup-attachments" type="button" role="menuitem" class="danger"><span data-icon="fileArchive"></span><span>附件回收</span></button><button id="clear-chat" type="button" role="menuitem" class="danger"><span data-icon="eraser"></span><span>清空对话</span></button>
             </div>
           </div>
         </header>
 
         <main id="messages" class="messages"></main>
-        <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" type="button" title="回到底部" aria-label="回到底部">↓</button>
-        <div id="reaction-panel" class="reaction-panel hidden" role="listbox" aria-label="表情回应"></div>
+        <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" type="button" title="回到底部" aria-label="回到底部"><span data-icon="arrowDown"></span></button>
         <footer class="composer">
           <div class="composer-shell">
             <div id="setup-banner" class="setup-banner hidden" role="status">
@@ -70,24 +72,20 @@
             </div>
             <div id="reply-chip" class="reply-chip hidden">
               <span id="reply-chip-label" class="reply-chip-label"></span>
-              <button type="button" id="reply-chip-cancel" class="reply-chip-cancel" aria-label="取消回复">✕</button>
+              <button type="button" id="reply-chip-cancel" class="reply-chip-cancel" aria-label="取消回复"><span data-icon="x"></span></button>
             </div>
             <div class="composer-inner">
               <div id="mention-menu" class="mention-menu hidden" role="listbox" aria-label="提及角色"></div>
               <div class="composer-tools">
-                <div class="emoji-wrap">
-                  <button type="button" id="emoji-btn" class="emoji-btn" title="插入表情" aria-label="插入表情">😊</button>
-                  <div id="emoji-panel" class="emoji-panel hidden" role="listbox" aria-label="内置表情"></div>
-                </div>
-                <button type="button" id="image-btn" class="emoji-btn" title="发送图片" aria-label="发送图片">🖼️</button>
+                <button type="button" id="image-btn" class="composer-icon-btn" title="发送图片" aria-label="发送图片"><span data-icon="imagePlus"></span></button>
               </div>
               <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif" multiple class="hidden" />
               <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
-              <button id="send" class="send-btn" type="button" title="发送（Enter）">
-                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39 1.02l1.1 6.6a1 1 0 0 0 .85.83l9.14 1.35-9.14 1.35a1 1 0 0 0-.85.83l-1.1 6.6a1 1 0 0 0 1.39 1.02z" /></svg>
+              <button id="send" class="send-btn" type="button" title="发送" aria-label="发送">
+                <span data-icon="send"></span>
               </button>
             </div>
-            <div id="composer-hint" class="composer-hint">Enter 发送 · Shift+Enter 换行</div>
+            <div id="composer-hint" class="composer-hint hidden" role="status"></div>
           </div>
         </footer>
       </section>
@@ -95,16 +93,16 @@
 
     <div id="favorites-overlay" class="overlay hidden">
       <div class="modal modal-fav">
-        <button id="fav-close" class="modal-close" title="关闭">✕</button>
-        <h2>⭐ 收藏</h2>
+        <button id="fav-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
+        <h2 class="modal-title"><span data-icon="star"></span><span>收藏</span></h2>
         <div id="favorites-list" class="favorites-list"></div>
       </div>
     </div>
 
     <div id="branch-overlay" class="overlay hidden">
       <div class="modal modal-fav">
-        <button id="branch-close" class="modal-close" title="关闭">✕</button>
-        <h2>🌿 会话分支</h2>
+        <button id="branch-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
+        <h2 class="modal-title"><span data-icon="gitBranch"></span><span>会话分支</span></h2>
         <div id="branch-mainline" class="branch-mainline"></div>
         <div id="branch-list" class="favorites-list"></div>
       </div>
@@ -112,54 +110,66 @@
 
     <div id="relations-overlay" class="overlay hidden">
       <div class="modal modal-wide">
-        <button id="relations-close" class="modal-close" title="关闭">✕</button>
-        <h2>🕸️ 角色关系图</h2>
+        <button id="relations-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
+        <h2 class="modal-title"><span data-icon="network"></span><span>角色关系图</span></h2>
         <p class="modal-desc">节点=角色，实线=同群，虚线/标注=关系型记忆。</p>
         <div id="relations-canvas" class="relations-canvas"></div>
       </div>
     </div>
 
     <div id="settings-overlay" class="overlay hidden">
-      <div class="modal modal-provider">
-        <button id="modal-close" class="modal-close" title="关闭">✕</button>
-        <h2>AI 接口</h2>
-        <p class="modal-desc">选一个接口，粘贴 Key，测试通过后即可开始聊天。角色可分别绑定不同接口与模型。</p>
-        <details class="notice notice-cost notice-collapsible">
-          <summary><span class="notice-ico">💡</span><span>Key 仅本机 · 费用自理（详情）</span></summary>
-          <div class="notice-body">API Key 保存在系统凭据管理器（不落明文），聊天记录仅保存在本机数据目录，都不会上传到本软件的任何服务器。你的消息会直接发送给你所选的 AI 接口提供商，并按其定价<span class="strong">由你自行付费</span>。请以各提供商的官网计费说明为准。</div>
-        </details>
-        <div id="data-location" class="data-loc"></div>
-        <div class="backup-row">
-          <span class="backup-label">备份 / 恢复</span>
-          <button type="button" id="backup-all" class="btn ghost small">📦 一键备份</button>
-          <select id="backup-list" class="backup-list"></select>
-          <button type="button" id="backup-restore" class="btn ghost small">↩ 恢复所选</button>
+      <div class="modal modal-provider settings-modal">
+        <div class="settings-header">
+          <button id="modal-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
+          <h2>设置</h2>
+          <p class="modal-desc">接口、数据和显示偏好分开管理；修改接口后请点“保存并关闭”。</p>
         </div>
-        <div class="font-size-row"><span class="font-size-label">聊天字号</span><div id="font-size-picker" class="font-size-picker" role="group" aria-label="聊天字号"><button type="button" data-font="small">小</button><button type="button" data-font="medium">中</button><button type="button" data-font="large">大</button></div></div>
-        <div class="font-size-row"><span class="font-size-label" title="角色回复使用的语言">对话语言</span><div id="lang-picker" class="font-size-picker" role="group" aria-label="对话语言"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">English</button><button type="button" data-lang="follow">跟随我</button></div></div>
-        <div class="font-size-row"><span class="font-size-label" title="界面主题">主题</span><div id="theme-picker" class="font-size-picker" role="group" aria-label="界面主题"><button type="button" data-theme="light">浅色</button><button type="button" data-theme="dark">深色</button><button type="button" data-theme="system">跟随系统</button></div></div>
-        <div class="font-size-row"><span class="font-size-label" title="我的昵称">我的昵称</span><input id="me-name" class="me-input" maxlength="12" placeholder="我" spellcheck="false" /></div>
-        <div class="font-size-row"><span class="font-size-label" title="我的头像（一个 emoji）">我的头像</span><input id="me-avatar" class="me-input" maxlength="4" placeholder="🙂" spellcheck="false" /></div>
-        <div class="font-size-row rag-row"><span class="font-size-label" title="资料库检索使用的向量来源；外部接口按其定价计费，调用失败会自动回退本地检索">资料向量</span><select id="rag-provider" class="rag-select"><option value="">内置本地（默认）</option></select><input id="rag-model" class="me-input rag-model" placeholder="embedding 模型 ID" spellcheck="false" /><button type="button" id="rag-apply" class="btn ghost small">应用并重建索引</button></div>
-        <div id="provider-list" class="provider-list"></div>
-        <button id="add-provider" class="btn ghost provider-add">＋ 添加自定义接口</button>
-        <div id="key-error" class="key-error"></div>
-        <div class="modal-actions"><button id="key-cancel" class="btn ghost">取消</button><button id="key-save" class="btn primary">保存接口配置</button></div>
+        <div class="settings-tabs" role="tablist" aria-label="设置分类">
+          <button id="settings-provider-tab" class="settings-tab active" type="button" role="tab" aria-selected="true" aria-controls="settings-provider-panel">AI 接口</button>
+          <button id="settings-general-tab" class="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-general-panel">偏好与数据</button>
+        </div>
+        <div class="settings-scroll">
+          <section id="settings-provider-panel" class="settings-panel" role="tabpanel" aria-labelledby="settings-provider-tab">
+            <p class="settings-help">输入或替换 Key 后先点“测试连接”；测试只检查当前输入，成功后仍需点底部“保存并关闭”才会持久化。</p>
+            <details class="notice notice-cost notice-collapsible">
+              <summary><span class="notice-ico" data-icon="info"></span><span>Key 仅本机 · 费用自理（详情）</span></summary>
+              <div class="notice-body">API Key 保存在系统凭据管理器（不落明文），聊天记录仅保存在本机数据目录，都不会上传到本软件的任何服务器。你的消息会直接发送给你所选的 AI 接口提供商，并按其定价<span class="strong">由你自行付费</span>。请以各提供商的官网计费说明为准。</div>
+            </details>
+            <div id="provider-list" class="provider-list"></div>
+            <button id="add-provider" class="btn ghost provider-add"><span data-icon="plus"></span><span>添加自定义接口</span></button>
+          </section>
+          <section id="settings-general-panel" class="settings-panel hidden" role="tabpanel" aria-labelledby="settings-general-tab">
+            <div id="data-location" class="data-loc"></div>
+            <div class="backup-row">
+              <span class="backup-label">备份 / 恢复</span>
+              <button type="button" id="backup-all" class="btn ghost small"><span data-icon="archive"></span><span>一键备份</span></button>
+              <select id="backup-list" class="backup-list"></select>
+              <button type="button" id="backup-restore" class="btn ghost small"><span data-icon="archiveRestore"></span><span>恢复所选</span></button>
+            </div>
+            <div class="font-size-row"><span class="font-size-label">聊天字号</span><div id="font-size-picker" class="font-size-picker" role="group" aria-label="聊天字号"><button type="button" data-font="small">小</button><button type="button" data-font="medium">中</button><button type="button" data-font="large">大</button></div></div>
+            <div class="font-size-row"><span class="font-size-label" title="角色回复使用的语言">对话语言</span><div id="lang-picker" class="font-size-picker" role="group" aria-label="对话语言"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">English</button><button type="button" data-lang="follow">跟随我</button></div></div>
+            <div class="font-size-row"><span class="font-size-label" title="界面主题">主题</span><div id="theme-picker" class="font-size-picker" role="group" aria-label="界面主题"><button type="button" data-theme="light">浅色</button><button type="button" data-theme="dark">深色</button><button type="button" data-theme="system">跟随系统</button></div></div>
+            <div class="font-size-row"><span class="font-size-label" title="我的昵称">我的昵称</span><input id="me-name" class="me-input" maxlength="12" placeholder="我" spellcheck="false" /></div>
+            <input id="me-avatar" class="hidden" value="我" aria-hidden="true" tabindex="-1" />
+            <div class="font-size-row rag-row"><span class="font-size-label" title="资料库检索使用的向量来源；外部接口按其定价计费，调用失败会自动回退本地检索">资料向量</span><select id="rag-provider" class="rag-select"><option value="">内置本地（默认）</option></select><input id="rag-model" class="me-input rag-model" placeholder="embedding 模型 ID" spellcheck="false" /><button type="button" id="rag-apply" class="btn ghost small">应用并重建索引</button></div>
+          </section>
+        </div>
+        <div class="settings-footer">
+          <div id="key-error" class="key-error"></div>
+          <div class="modal-actions"><button id="key-cancel" class="btn ghost">取消</button><button id="key-save" class="btn primary">保存并关闭</button></div>
+        </div>
       </div>
     </div>
 
     <div id="char-overlay" class="overlay hidden">
       <div class="modal modal-wide">
-        <button id="char-close" class="modal-close" title="关闭">✕</button>
+        <button id="char-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
         <h2 id="char-modal-title">新建角色</h2>
         <div id="char-template-row" class="field field-row">
           <div class="field-grow"><label>从模板创建 <span class="field-hint">可选，会预填人设与开场白</span></label><select id="char-template"><option value="">不使用模板</option></select></div>
         </div>
         <div class="form-grid">
-          <div class="field field-row">
-            <div class="field-narrow"><label>头像</label><input id="cf-avatar" class="avatar-input" maxlength="4" placeholder="🎭" autocomplete="off" /></div>
-            <div class="field-grow"><label>名字</label><input id="cf-name" placeholder="角色名" autocomplete="off" spellcheck="false" /></div>
-          </div>
+          <div class="field"><label>名字</label><input id="cf-name" placeholder="角色名" autocomplete="off" spellcheck="false" /></div>
           <div class="field"><label>开场白 <span class="field-hint">首次进入单聊时显示</span></label><textarea id="cf-greeting" rows="2" placeholder="嘿，你来啦…"></textarea></div>
           <div class="field"><label>人设 <span class="field-hint">决定角色是谁、怎么说话</span></label><textarea id="cf-system" rows="6" placeholder="你是……，说话风格是……"></textarea></div>
           <div class="field field-row">
@@ -177,7 +187,7 @@
             <div class="field-grow"><label>上下文预算（token）</label><input id="cf-context-budget" type="number" min="1000" max="128000" step="500" value="6000" /></div>
           </div>
         </div>
-        <p class="field-note">💬 每次对话都会调用所选接口的模型，按提供商定价计费。上下文预算越大、历史越长，单次花费越高。</p>
+        <p class="field-note"><span data-icon="info"></span><span>每次对话都会调用所选接口的模型，按提供商定价计费。上下文预算越大、历史越长，单次花费越高。</span></p>
         <div id="char-error" class="key-error"></div>
         <div class="modal-actions modal-actions-split"><button id="char-delete" class="btn danger hidden">删除角色</button><div class="modal-actions-right"><button id="char-export" class="btn ghost hidden">导出角色卡</button><button id="char-import" class="btn ghost">导入角色卡</button><input id="char-import-input" type="file" accept=".json,application/json" class="hidden" /><button id="char-cancel" class="btn ghost">取消</button><button id="char-save" class="btn primary">保存</button></div></div>
       </div>
@@ -185,11 +195,10 @@
 
     <div id="group-overlay" class="overlay hidden">
       <div class="modal modal-wide">
-        <button id="group-close" class="modal-close" title="关闭">✕</button>
+        <button id="group-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
         <h2 id="group-modal-title">新建群聊</h2>
         <div class="form-grid">
           <div class="field field-row">
-            <div class="field-narrow"><label>头像</label><input id="gf-avatar" class="avatar-input" maxlength="4" placeholder="👥" /></div>
             <div class="field-grow"><label>群名</label><input id="gf-name" placeholder="群聊名称" autocomplete="off" /></div>
             <div class="field-narrow"><label>群聊活跃度</label><input id="gf-rounds" type="number" min="1" max="3" value="1" /></div>
           </div>
@@ -210,7 +219,7 @@
 
     <div id="memory-overlay" class="overlay hidden">
       <div class="modal modal-wide manager-modal">
-        <button id="memory-close" class="modal-close">✕</button><h2>长期记忆</h2>
+        <button id="memory-close" class="modal-close" aria-label="关闭"><span data-icon="x"></span></button><h2>长期记忆</h2>
         <p class="modal-desc">角色私有记忆只注入该角色；群共享事件只在对应群聊中使用。可手动新增、编辑和删除。「整理」会合并相似记忆，并把超过 30 天未更新的低价值记忆归档（不注入对话，可随时恢复）。</p>
         <div class="field field-row"><select id="memory-kind"><option value="user_fact">用户事实</option><option value="preference">偏好</option><option value="relationship">关系</option><option value="event">事件</option><option value="running_joke">持续笑点</option></select><input id="memory-content" class="field-grow" placeholder="输入要记住的内容" /><button id="memory-add" class="btn primary">添加</button><button id="memory-consolidate" class="btn ghost" title="合并相似记忆，归档长期未用的低价值记忆">整理</button><button id="memory-extract" class="btn ghost" title="用角色模型从当前会话提取值得记住的信息（一次模型调用，费用自理）">智能提取</button></div>
         <div id="memory-list" class="manager-list"></div><div id="memory-error" class="key-error"></div>
@@ -219,7 +228,7 @@
 
     <div id="knowledge-overlay" class="overlay hidden">
       <div class="modal modal-wide manager-modal">
-        <button id="knowledge-close" class="modal-close">✕</button><h2>本地资料库</h2>
+        <button id="knowledge-close" class="modal-close" aria-label="关闭"><span data-icon="x"></span></button><h2>本地资料库</h2>
         <p class="modal-desc">导入 TXT、Markdown、JSON 或 PDF（取正文文本）。内容会在本机切块并建立向量索引，群聊中每个角色只检索自己的资料。若在设置中配置了外部 embedding 接口，索引与检索会使用该接口，失败时自动回退本地向量。</p>
         <div class="field field-row"><input id="knowledge-file" type="file" accept=".txt,.md,.markdown,.json,.pdf,text/plain,text/markdown,application/json,application/pdf" /><button id="knowledge-import" class="btn primary">导入并索引</button></div>
         <div id="knowledge-docs" class="manager-list"></div>
@@ -233,7 +242,7 @@
 
     <div id="privacy-overlay" class="overlay hidden">
       <div class="modal">
-        <div class="modal-emoji">🎭</div>
+        <div class="privacy-mark" data-icon="theater"></div>
         <h2>欢迎来到角色剧场</h2>
         <p class="modal-desc">开演前，有几件小事想先说明：</p>
         <ul class="privacy-points">
@@ -246,9 +255,6 @@
       </div>
     </div>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
-    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true"><img id="lightbox-img" alt="预览" /><button type="button" id="lightbox-close" class="lightbox-close" title="关闭">✕</button></div>
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true"><img id="lightbox-img" alt="预览" /><button type="button" id="lightbox-close" class="lightbox-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button></div>
   </body>
 </html>
-
-
-

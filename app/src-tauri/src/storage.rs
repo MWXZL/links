@@ -32,7 +32,7 @@ pub(crate) mod test_env {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("创建测试数据目录失败");
         *OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir.clone());
-        DataDirGuard { _serial: serial, dir }
+        DataDirGuard { _serial: serial, dir, }
     }
 
     impl Drop for DataDirGuard {
@@ -138,7 +138,7 @@ pub fn read_json_checked<T: DeserializeOwned + Default>(path: &Path) -> Result<T
     }
 }
 
-pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T, label: &str) -> Result<(), String> {
+pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T, label: &str,) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| format!("序列化{label}失败: {e}"))?;
     atomic_write(path, &text).map_err(|e| format!("保存{label}失败: {e}"))
 }
@@ -157,7 +157,7 @@ fn backup_all_dir(root: &Path) -> Result<std::path::PathBuf, String> {
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut sources: Vec<PathBuf> = Vec::new();
-    collect_files(root, root, &mut sources)?;
+    collect_files(root, &mut sources)?;
     for src in sources {
         let rel = src.strip_prefix(root).map_err(|e| e.to_string())?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -175,11 +175,11 @@ fn backup_all_dir(root: &Path) -> Result<std::path::PathBuf, String> {
     Ok(zip_path)
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_files( dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| format!("读取备份目录失败: {e}"))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let p = entry.path();
-        if p.is_dir() { collect_files(root, &p, out)?; } else { out.push(p); }
+        if p.is_dir() { collect_files( &p, out)?; } else { out.push(p); }
     }
     Ok(())
 }
@@ -215,6 +215,7 @@ pub fn list_backups(app: &AppHandle) -> Result<Vec<(String, u64)>, String> {
 /// 顺序是「先完整读取并校验 zip → 快照当前数据 → 清空 → 写入」：
 /// 任何解析/校验失败都发生在动数据之前，坏 zip 不会清空现有数据；
 /// 条目路径必须通过 `enclosed_name` 防 Zip Slip（`../`、绝对路径一律拒绝）。
+/// API Key 不属于备份内容；恢复时保留当前 `secrets.dat`，并忽略 zip 中伪造的同名条目。
 fn restore_backup_from(root: &Path, backup_path: &Path) -> Result<(), String> {
     if !backup_path.exists() { return Err("找不到指定备份文件".into()); }
     let zf = fs::File::open(backup_path).map_err(|e| format!("打开备份失败: {e}"))?;
@@ -225,6 +226,9 @@ fn restore_backup_from(root: &Path, backup_path: &Path) -> Result<(), String> {
         let rel = entry.enclosed_name()
             .ok_or_else(|| format!("备份包含非法路径条目，已拒绝恢复：{}", entry.name()))?
             .to_path_buf();
+        if is_secrets_file(&rel) {
+            continue;
+        }
         let is_dir = entry.is_dir();
         let mut buf = Vec::new();
         if !is_dir {
@@ -250,7 +254,8 @@ fn restore_backup_from(root: &Path, backup_path: &Path) -> Result<(), String> {
     for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "backups" || name.starts_with("pre_restore_") { continue; }
+        if name == "backups" || name.starts_with("pre_restore_")
+            || name.eq_ignore_ascii_case("secrets.dat") { continue; }
         let p = entry.path();
         if p.is_dir() { fs::remove_dir_all(&p).map_err(|e| format!("清理数据失败: {e}"))?; }
         else { fs::remove_file(&p).map_err(|e| format!("清理数据失败: {e}"))?; }
@@ -268,6 +273,14 @@ fn restore_backup_from(root: &Path, backup_path: &Path) -> Result<(), String> {
     }
     prune_pre_restore(root);
     Ok(())
+}
+
+fn is_secrets_file(path: &Path) -> bool {
+    path.components().count() == 1
+        && path
+            .file_name()
+            .map(|name| name.to_string_lossy().eq_ignore_ascii_case("secrets.dat"))
+            .unwrap_or(false)
 }
 
 /// 从指定 zip 备份恢复数据目录。会先备份当前数据，再清空并解压。
@@ -295,11 +308,12 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// 恢复成功后只保留最近 3 个 pre_restore_* 快照，防止磁盘占用无限增长。
 fn prune_pre_restore(root: &Path) {
-    let Ok(entries) = fs::read_dir(root) else { return };
+    let Ok(entries) = fs::read_dir(root) else { return; };
     let mut snaps: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && p.file_name().map(|n| n.to_string_lossy().starts_with("pre_restore_")).unwrap_or(false))
+        .filter(|p| { p.is_dir() && p.file_name().map(|n| n.to_string_lossy().starts_with("pre_restore_")).unwrap_or(false)
+        })
         .collect();
     snaps.sort();
     while snaps.len() > 3 {
@@ -358,6 +372,37 @@ mod tests {
         assert!(names.iter().any(|n| n == "characters.json"));
         assert!(!names.iter().any(|n| n.contains("secrets.dat")), "API Key 不入备份包: {names:?}");
         assert!(!names.iter().any(|n| n.contains("pre_restore_")), "恢复快照不入备份包: {names:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_preserves_current_secrets_and_ignores_archive_secrets() {
+        let dir = std::env::temp_dir().join(format!("ct-rsecret-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("backups")).unwrap();
+        fs::write(dir.join("characters.json"), "{\"current\":true}").unwrap();
+        fs::write(dir.join("secrets.dat"), "current-obfuscated-keys").unwrap();
+        let zip_path = dir.join("backups").join("restore.zip");
+        {
+            let f = fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("characters.json", opts).unwrap();
+            zw.write_all(b"{\"restored\":true}").unwrap();
+            zw.start_file("SECRETS.DAT", opts).unwrap();
+            zw.write_all(b"archive-must-not-replace-current").unwrap();
+            zw.finish().unwrap();
+        }
+
+        restore_backup_from(&dir, &zip_path).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("characters.json")).unwrap(),
+            "{\"restored\":true}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("secrets.dat")).unwrap(),
+            "current-obfuscated-keys"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

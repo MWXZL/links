@@ -16,7 +16,10 @@ npm run tauri dev
 npm run verify:all
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run release:build
+npm run release:acceptance -- phase=full port=9239 mockUrl=http://127.0.0.1:9238/v1/chat/completions
 ```
+
+`release:acceptance` 连接已开启 WebView2 远程调试端口的 release 真身；验收时使用独立应用/WebView 数据目录，完整阶段与参数见 `RELEASE.md`。
 
 ## 结构
 
@@ -24,7 +27,11 @@ npm run release:build
 |---|---|
 | `src/main.ts` | 前端 UI 编排 |
 | `src/domain.ts` | 纯函数 |
+| `src/session.ts` | 当前会话、分支、渲染游标与请求状态 |
 | `src/ui/dom.ts` | DOM 小工具 |
+| `src/ui/chat-dom.ts` | 稳定气泡定位与滚动锚点 |
+| `src/ui/shell.ts` | 响应式会话抽屉状态 |
+| `src/ui/icons.ts` | Lucide 线性图标渲染 |
 | `src-tauri/src/` | Rust 后端 |
 | `characters/` | 示例角色 |
 | `evaluation/` | 评测数据 |

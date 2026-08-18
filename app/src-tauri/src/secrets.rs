@@ -138,7 +138,7 @@ mod tests {
     use super::*;
     #[test]
     fn obfuscation_roundtrips() {
-        for s in ["sk-abc123", "", "带中文的密钥🔑", "a"] {
+for s in ["sk-abc123", "", "带中文的密钥", "a"] {
             assert_eq!(deobfuscate(&obfuscate(s)).unwrap(), s);
         }
     }
