@@ -31,7 +31,11 @@ fn read_version(app: &AppHandle) -> u32 {
 }
 
 fn write_version(app: &AppHandle, version: u32) -> Result<(), String> {
-    write_json(&data_path(app, VERSION_FILE)?, &DataVersion { version }, "数据版本",)
+    write_json(
+        &data_path(app, VERSION_FILE)?,
+        &DataVersion { version },
+        "数据版本",
+    )
 }
 
 /// 判断是否为首次启动（全新数据目录，没有任何核心数据文件）。
@@ -176,7 +180,7 @@ mod tests {
     #[test]
     fn current_version_is_monotonic() {
         const {
-        assert!(CURRENT_DATA_VERSION >= 3);
+            assert!(CURRENT_DATA_VERSION >= 3);
         }
     }
 
@@ -225,7 +229,7 @@ mod tests {
         assert_eq!(providers[0].default_model, DEEPSEEK_DEFAULT_MODEL);
         assert_eq!(characters[0].model, DEEPSEEK_DEFAULT_MODEL);
         assert_eq!(characters[1].model, "my-model");
-        assert_eq!(characters[ 2].model, "deepseek-chat");
+        assert_eq!(characters[2].model, "deepseek-chat");
         assert_eq!(
             migrate_deepseek_defaults(&mut providers, &mut characters),
             (false, false)
@@ -362,19 +366,28 @@ mod tests {
 
         assert_eq!(read_version(h), CURRENT_DATA_VERSION, "版本推进到最新");
         assert!(!env.dir.join("stale.tmp").exists(), "v0->v1 清理 tmp 残留");
-        assert!(!env.dir.join("deepseek_key.txt").exists(), "v1->v2 删除明文 key 文件");
+        assert!(
+            !env.dir.join("deepseek_key.txt").exists(),
+            "v1->v2 删除明文 key 文件"
+        );
         assert_eq!(
             crate::secrets::get_secret(h, "deepseek").as_deref(),
             Some("sk-legacy-123"),
             "key 迁入 secrets 层"
         );
         let dat = fs::read_to_string(env.dir.join("secrets.dat")).unwrap();
-        assert!(!dat.contains("sk-legacy-123"), "落盘的 key 必须混淆，不可明文");
+        assert!(
+            !dat.contains("sk-legacy-123"),
+            "落盘的 key 必须混淆，不可明文"
+        );
 
         // 重入：再跑一遍不报错、版本不变、数据无副作用。
         run_migrations(h).unwrap();
         assert_eq!(read_version(h), CURRENT_DATA_VERSION);
-        assert_eq!(crate::secrets::get_secret(h, "deepseek").as_deref(), Some("sk-legacy-123"));
+        assert_eq!(
+            crate::secrets::get_secret(h, "deepseek").as_deref(),
+            Some("sk-legacy-123")
+        );
     }
 
     #[test]
@@ -388,7 +401,10 @@ mod tests {
         run_migrations(h).unwrap();
 
         assert_eq!(read_version(h), CURRENT_DATA_VERSION);
-        assert!(env.dir.join("stale.tmp").exists(), "全新安装跳过 v0 清理步骤（证明未逐步迁移）");
+        assert!(
+            env.dir.join("stale.tmp").exists(),
+            "全新安装跳过 v0 清理步骤（证明未逐步迁移）"
+        );
     }
 
     #[test]
@@ -405,8 +421,14 @@ mod tests {
         run_migrations(h).unwrap();
 
         assert_eq!(read_version(h), CURRENT_DATA_VERSION);
-        assert!(env.dir.join("stale.tmp").exists(), "已跑过的 v0 步骤不重复执行");
+        assert!(
+            env.dir.join("stale.tmp").exists(),
+            "已跑过的 v0 步骤不重复执行"
+        );
         assert!(!env.dir.join("deepseek_key.txt").exists());
-        assert_eq!(crate::secrets::get_secret(h, "deepseek").as_deref(), Some("sk-midway"));
+        assert_eq!(
+            crate::secrets::get_secret(h, "deepseek").as_deref(),
+            Some("sk-midway")
+        );
     }
 }

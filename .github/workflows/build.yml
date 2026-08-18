@@ -46,6 +46,9 @@ jobs:
       - name: 安装前端依赖
         run: npm ci
 
+      - name: 依赖安全审计
+        run: npm run verify:security
+
       - name: 前端门禁（构建 + 单测 + 特性检查 + mock E2E + 发布元数据）
         run: npm run verify:all
 
@@ -78,3 +81,16 @@ jobs:
             app/src-tauri/target/release/bundle/deb/*.deb
             app/src-tauri/target/release/bundle/portable/*.zip
           if-no-files-found: error
+
+  security-audit:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: app/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Rust advisory audit
+        run: cargo audit

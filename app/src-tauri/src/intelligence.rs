@@ -1,11 +1,20 @@
-use crate::models::{ChatMessage, ConsolidationReport, GroupMessage, KnowledgeChunk, KnowledgeDocument, Memory, RetrievalHit,};
+use crate::models::{
+    ChatMessage, ConsolidationReport, GroupMessage, KnowledgeChunk, KnowledgeDocument, Memory,
+    RetrievalHit,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Legacy prompt helpers remain identity functions so old data keeps its text
 /// while the removed emoji catalog can never rewrite or reintroduce symbols.
-pub fn expand_builtin_emojis(text: &str) -> String { text.to_string() }
-pub fn contains_builtin_emoji(_text: &str) -> bool { false }
-pub fn with_emoji_system_hint(system: &str, _messages_have_emoji: bool) -> String { system.to_string() }
+pub fn expand_builtin_emojis(text: &str) -> String {
+    text.to_string()
+}
+pub fn contains_builtin_emoji(_text: &str) -> bool {
+    false
+}
+pub fn with_emoji_system_hint(system: &str, _messages_have_emoji: bool) -> String {
+    system.to_string()
+}
 
 pub fn estimate_tokens(text: &str) -> usize {
     // cl100k 词表构建要解析 ~1.7MB 数据（百毫秒级），一次 send_message 会调用它数十次，
@@ -22,71 +31,110 @@ pub fn summarize_chat(messages: &[ChatMessage], max_chars: usize) -> String {
     let mut facts = Vec::new();
     for m in messages {
         let label = if m.role == "user" { "用户" } else { "角色" };
-        let mut expanded = expand_builtin_emojis(&m.content); let att = attachment_summary(&m.attachments); if !att.is_empty() { if expanded.trim().is_empty() { expanded = att; } else { expanded = format!("{expanded} {att}"); } } let compact = expanded.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !compact.is_empty() { facts.push(format!("{label}: {compact}")); }
+        let mut expanded = expand_builtin_emojis(&m.content);
+        let att = attachment_summary(&m.attachments);
+        if !att.is_empty() {
+            if expanded.trim().is_empty() {
+                expanded = att;
+            } else {
+                expanded = format!("{expanded} {att}");
+            }
+        }
+        let compact = expanded.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !compact.is_empty() {
+            facts.push(format!("{label}: {compact}"));
+        }
     }
     let joined = facts.join("；");
-    if joined.chars().count() <= max_chars { joined } else { joined.chars().take(max_chars).collect::<String>() + "…" }
+    if joined.chars().count() <= max_chars {
+        joined
+    } else {
+        joined.chars().take(max_chars).collect::<String>() + "…"
+    }
 }
 
-pub fn budget_chat(history: &[ChatMessage], budget: usize, prior_summary: &str,) -> (Vec<ChatMessage>, String, usize) {
+pub fn budget_chat(
+    history: &[ChatMessage],
+    budget: usize,
+    prior_summary: &str,
+) -> (Vec<ChatMessage>, String, usize) {
     let reserve = budget.min(1200);
     let target = budget.saturating_sub(reserve).max(300);
     let mut used = estimate_tokens(prior_summary);
     let mut kept = Vec::new();
     for message in history.iter().rev() {
         let cost = estimate_tokens(&message.content) + 6;
-        if used + cost > target && !kept.is_empty() { break; }
-        used += cost; kept.push(message.clone());
+        if used + cost > target && !kept.is_empty() {
+            break;
+        }
+        used += cost;
+        kept.push(message.clone());
     }
     kept.reverse();
     let dropped = history.len().saturating_sub(kept.len());
     let summary = if dropped > 0 {
         let fresh = summarize_chat(&history[..dropped], 1800);
-        if prior_summary.trim().is_empty() { fresh } else { format!("{prior_summary}；{fresh}") }
-    } else { prior_summary.to_string() };
+        if prior_summary.trim().is_empty() {
+            fresh
+        } else {
+            format!("{prior_summary}；{fresh}")
+        }
+    } else {
+        prior_summary.to_string()
+    };
     (kept, summary, dropped)
 }
 
 pub fn group_transcript(history: &[GroupMessage], max_tokens: usize) -> String {
-    let mut lines = Vec::new(); let mut used = 0;
+    let mut lines = Vec::new();
+    let mut used = 0;
     for m in history.iter().rev() {
         let mut body = expand_builtin_emojis(&m.content);
         let att = attachment_summary(&m.attachments);
         if !att.is_empty() {
-            if body.trim().is_empty() { body = att; } else { body = format!("{body} {att}"); }
+            if body.trim().is_empty() {
+                body = att;
+            } else {
+                body = format!("{body} {att}");
+            }
         }
         let line = if let Some(reply) = &m.reply_to {
             format!(
                 "{}：{}（回复 {}：{}）",
                 m.sender_name, body, reply.author, reply.preview
             )
-        } else { format!("{}：{}", m.sender_name, body)
+        } else {
+            format!("{}：{}", m.sender_name, body)
         };
         let cost = estimate_tokens(&line);
-        if used + cost > max_tokens && !lines.is_empty() { break; }
-        used += cost; lines.push(line);
+        if used + cost > max_tokens && !lines.is_empty() {
+            break;
+        }
+        used += cost;
+        lines.push(line);
     }
-    lines.reverse(); lines.join("\n")
+    lines.reverse();
+    lines.join("\n")
 }
 
 pub fn extract_memory_candidates(text: &str) -> Vec<(String, String)> {
-    let trimmed = text.trim(); if trimmed.chars().count() < 3 { return vec![]; }
+    let trimmed = text.trim();
+    if trimmed.chars().count() < 3 {
+        return vec![];
+    }
     let question = trimmed.contains('？') || trimmed.trim_end().ends_with('?');
     let kind = if !question
-        && (trimmed.starts_with
-        ("我叫")
+        && (trimmed.starts_with("我叫")
             || trimmed.starts_with("我的名字是")
             || trimmed.starts_with("我是"))
     {
-        Some( "user_fact")
+        Some("user_fact")
     } else if !question
-        && (trimmed.starts_with
-        ("我喜欢")
+        && (trimmed.starts_with("我喜欢")
             || trimmed.starts_with("我爱")
             || trimmed.starts_with("我不喜欢"))
     {
-        Some( "preference")
+        Some("preference")
     } else if trimmed.contains("请记住") || trimmed.starts_with("记住") {
         Some("event")
     } else if !question
@@ -122,24 +170,63 @@ pub const EXTRACT_MEMORIES_PROMPT: &str = "你是记忆提取器。从对话中�
 /// LLM 摘要润色的系统提示（v3.0）。
 pub const SUMMARY_POLISH_PROMPT: &str = "你是对话档案员。把用户给出的「历史摘要」压缩润色成不超过 150 字的第三人称中文摘要，保留：用户的事实与偏好、双方的约定、正在进行的话题、情绪基调。只输出摘要正文，不要标题和引号。";
 
-const MEMORY_KINDS: [&str; 5] = ["user_fact", "preference", "relationship", "event", "running_joke",];
+const MEMORY_KINDS: [&str; 5] = [
+    "user_fact",
+    "preference",
+    "relationship",
+    "event",
+    "running_joke",
+];
 const MAX_LLM_MEMORY_CANDIDATES: usize = 5;
 
 /// 解析 LLM 记忆提取输出：容忍代码围栏与前后杂文，只认第一个 JSON 数组；
 /// 未知 kind 归为 user_fact，置信度截到 0.3–1.0，内容截 240 字，最多 5 条。
 pub fn parse_memory_candidates(raw: &str) -> Vec<(String, String, f32)> {
-    let start = match raw.find('[') { Some(i) => i, None => return vec![], };
-    let end = match raw.rfind(']') { Some(i) if i > start => i, _ => return vec![], };
-    let parsed: Vec<serde_json::Value> = match serde_json::from_str(&raw[start..=end]) { Ok(v) => v, Err(_) => return vec![], };
+    let start = match raw.find('[') {
+        Some(i) => i,
+        None => return vec![],
+    };
+    let end = match raw.rfind(']') {
+        Some(i) if i > start => i,
+        _ => return vec![],
+    };
+    let parsed: Vec<serde_json::Value> = match serde_json::from_str(&raw[start..=end]) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
     let mut out = Vec::new();
     for item in parsed {
-        let content: String = item.get("content").and_then(|v| v.as_str()).unwrap_or("").trim().chars().take(240).collect();
-        if content.is_empty() { continue; }
-        let kind_raw = item.get("kind").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-        let kind = if MEMORY_KINDS.contains(&kind_raw.as_str()) { kind_raw } else { "user_fact".into() };
-        let confidence = (item.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.7) as f32).clamp(0.3, 1.0);
+        let content: String = item
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(240)
+            .collect();
+        if content.is_empty() {
+            continue;
+        }
+        let kind_raw = item
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let kind = if MEMORY_KINDS.contains(&kind_raw.as_str()) {
+            kind_raw
+        } else {
+            "user_fact".into()
+        };
+        let confidence = (item
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.7) as f32)
+            .clamp(0.3, 1.0);
         out.push((kind, content, confidence));
-        if out.len() >= MAX_LLM_MEMORY_CANDIDATES { break; }
+        if out.len() >= MAX_LLM_MEMORY_CANDIDATES {
+            break;
+        }
     }
     out
 }
@@ -156,21 +243,39 @@ pub fn needs_summary_polish(summarized: usize, polished: usize) -> bool {
 pub fn clean_summary_output(raw: &str, max_chars: usize) -> Option<String> {
     let mut s = raw.trim();
     if s.starts_with("```") {
-        s = s.trim_start_matches("```").trim_start_matches("markdown").trim_start_matches("text");
+        s = s
+            .trim_start_matches("```")
+            .trim_start_matches("markdown")
+            .trim_start_matches("text");
         s = s.trim_end_matches("```");
         s = s.trim();
     }
-    let s = s.trim_matches(|c| c == '"' || c == '「' || c == '」' || c == '“' || c == '”').trim();
-    if s.is_empty() { return None; }
+    let s = s
+        .trim_matches(|c| c == '"' || c == '「' || c == '」' || c == '“' || c == '”')
+        .trim();
+    if s.is_empty() {
+        return None;
+    }
     let lower = s.to_lowercase();
-    const REFUSALS: [&str; 6] = ["抱歉", "对不起", "很遗憾", "无法完成", "i'm sorry", "i cannot",];
-    if REFUSALS.iter().any(|r| lower.starts_with(r)) { return None; }
+    const REFUSALS: [&str; 6] = [
+        "抱歉",
+        "对不起",
+        "很遗憾",
+        "无法完成",
+        "i'm sorry",
+        "i cannot",
+    ];
+    if REFUSALS.iter().any(|r| lower.starts_with(r)) {
+        return None;
+    }
     Some(s.chars().take(max_chars).collect())
 }
 
 pub fn dedupe_memories(existing: &[Memory], content: &str) -> bool {
     let normalized = normalize(content);
-    existing.iter().any(|m| similarity(&normalize(&m.content), &normalized) > 0.82)
+    existing
+        .iter()
+        .any(|m| similarity(&normalize(&m.content), &normalized) > 0.82)
 }
 
 const CONSOLIDATE_SIMILARITY: f32 = 0.82;
@@ -195,15 +300,23 @@ pub fn effective_memory_score(m: &Memory, now: i64) -> f32 {
 ///
 /// 已归档的记忆原样保留，不参与合并。
 pub fn consolidate(mut list: Vec<Memory>, now: i64) -> (Vec<Memory>, ConsolidationReport) {
-    list.sort_by(|a, b| { effective_memory_score(b, now).partial_cmp(&effective_memory_score(a, now)).unwrap_or(std::cmp::Ordering::Equal)
+    list.sort_by(|a, b| {
+        effective_memory_score(b, now)
+            .partial_cmp(&effective_memory_score(a, now))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     let mut kept: Vec<Memory> = Vec::with_capacity(list.len());
     let mut merged = 0usize;
     for m in list {
-        if m.archived { kept.push(m); continue; }
+        if m.archived {
+            kept.push(m);
+            continue;
+        }
         let normalized = normalize(&m.content);
         if let Some(target) = kept.iter_mut().find(|t| {
-            !t.archived && t.character_id == m.character_id && t.group_id == m.group_id
+            !t.archived
+                && t.character_id == m.character_id
+                && t.group_id == m.group_id
                 && similarity(&normalize(&t.content), &normalized) > CONSOLIDATE_SIMILARITY
         }) {
             target.importance = target.importance.max(m.importance);
@@ -217,27 +330,54 @@ pub fn consolidate(mut list: Vec<Memory>, now: i64) -> (Vec<Memory>, Consolidati
     }
     let mut archived = 0usize;
     for m in kept.iter_mut() {
-        if m.archived { continue; }
+        if m.archived {
+            continue;
+        }
         let age_days = (now - m.updated_at).max(0) as f32 / DAY_SECS;
-        if age_days > ARCHIVE_MIN_AGE_DAYS && effective_memory_score(m, now) < ARCHIVE_SCORE_THRESHOLD {
+        if age_days > ARCHIVE_MIN_AGE_DAYS
+            && effective_memory_score(m, now) < ARCHIVE_SCORE_THRESHOLD
+        {
             m.archived = true;
             archived += 1;
         }
     }
     let active = kept.iter().filter(|m| !m.archived).count();
-    (kept, ConsolidationReport { merged, archived, kept: active, },)
+    (
+        kept,
+        ConsolidationReport {
+            merged,
+            archived,
+            kept: active,
+        },
+    )
 }
 
-fn normalize(text: &str) -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace() && !"，。！？,.!?;；：:".contains(*c)).collect() }
+fn normalize(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !"，。！？,.!?;；：:".contains(*c))
+        .collect()
+}
 fn grams(text: &str) -> HashSet<String> {
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() < 2 { return [text.to_string()].into_iter().collect(); }
+    if chars.len() < 2 {
+        return [text.to_string()].into_iter().collect();
+    }
     chars.windows(2).map(|w| w.iter().collect()).collect()
 }
 fn similarity(a: &str, b: &str) -> f32 {
-    if a == b { return 1.0; }
-    let ga=grams(a); let gb=grams(b); let intersection=ga.intersection(&gb).count(); let union=ga.union(&gb).count();
-    if union==0 {0.0} else {intersection as f32/union as f32}
+    if a == b {
+        return 1.0;
+    }
+    let ga = grams(a);
+    let gb = grams(b);
+    let intersection = ga.intersection(&gb).count();
+    let union = ga.union(&gb).count();
+    if union == 0 {
+        0.0
+    } else {
+        intersection as f32 / union as f32
+    }
 }
 
 /// 群聊防复读护栏 v2：只防「一个人多次发重复消息」。
@@ -247,70 +387,151 @@ fn similarity(a: &str, b: &str) -> f32 {
 /// 传入的 own_recent 必须只含该发言者本人的最近若干条消息。
 pub fn is_self_repetition(candidate: &str, own_recent: &[String]) -> bool {
     let c = normalize(candidate);
-    own_recent.iter().any(|r| similarity(&c, &normalize(r)) > 0.76)
+    own_recent
+        .iter()
+        .any(|r| similarity(&c, &normalize(r)) > 0.76)
 }
 
 pub fn chunk_text(text: &str, chunk_chars: usize, overlap: usize) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect(); if chars.is_empty() { return vec![]; }
-    let mut chunks=Vec::new(); let mut start=0;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return vec![];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
     while start < chars.len() {
-        let end=(start+chunk_chars).min(chars.len());
-        let chunk: String=chars[start..end].iter().collect();
-        if !chunk.trim().is_empty() { chunks.push(chunk.trim().to_string()); }
-        if end==chars.len(){break;} start=end.saturating_sub(overlap.min(chunk_chars/2));
+        let end = (start + chunk_chars).min(chars.len());
+        let chunk: String = chars[start..end].iter().collect();
+        if !chunk.trim().is_empty() {
+            chunks.push(chunk.trim().to_string());
+        }
+        if end == chars.len() {
+            break;
+        }
+        start = end.saturating_sub(overlap.min(chunk_chars / 2));
     }
     chunks
 }
 
 pub fn flatten_json(input: &str) -> Result<String, String> {
-    fn walk(value:&serde_json::Value, prefix:&str, out:&mut Vec<String>) {
+    fn walk(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
         match value {
-            serde_json::Value::Object(map)=> {for(k,v) in map { walk(v,&format!("{}{k}.",prefix),out); }
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    walk(v, &format!("{}{k}.", prefix), out);
+                }
             }
-            serde_json::Value::Array(list)=> {for (i,v) in list.iter().enumerate(){walk(v,&format!("{}{i}.",prefix),out);}
+            serde_json::Value::Array(list) => {
+                for (i, v) in list.iter().enumerate() {
+                    walk(v, &format!("{}{i}.", prefix), out);
+                }
             }
-            serde_json::Value::Null=>{} other=>out.push(format!("{} {}",prefix.trim_end_matches('.'),other)),
+            serde_json::Value::Null => {}
+            other => out.push(format!("{} {}", prefix.trim_end_matches('.'), other)),
         }
     }
-    let value:serde_json::Value=serde_json::from_str(input).map_err(|e|format!("JSON 解析失败: {e}"))?;
-    let mut out=Vec::new(); walk(&value,"",&mut out); Ok(out.join("\n"))
+    let value: serde_json::Value =
+        serde_json::from_str(input).map_err(|e| format!("JSON 解析失败: {e}"))?;
+    let mut out = Vec::new();
+    walk(&value, "", &mut out);
+    Ok(out.join("\n"))
 }
 
-pub fn embed(text:&str)->HashMap<String,f32>{
-    let mut v=HashMap::new(); let lower=text.to_lowercase(); let chars:Vec<char> =lower.chars().filter(|c|!c.is_whitespace()).collect();
-    if chars.is_empty(){return v;}
-    for w in chars.windows(2){ let g:String=w.iter().collect(); *v.entry(g).or_insert(0.0)+=1.0; }
-    for w in chars.windows(3){ let g:String=w.iter().collect(); *v.entry(g).or_insert(0.0)+=0.5; }
-    let norm=v.values().map(|x|x*x).sum::<f32>().sqrt();
-    if norm>0.0 { for x in v.values_mut(){*x/=norm;} } v
+pub fn embed(text: &str) -> HashMap<String, f32> {
+    let mut v = HashMap::new();
+    let lower = text.to_lowercase();
+    let chars: Vec<char> = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.is_empty() {
+        return v;
+    }
+    for w in chars.windows(2) {
+        let g: String = w.iter().collect();
+        *v.entry(g).or_insert(0.0) += 1.0;
+    }
+    for w in chars.windows(3) {
+        let g: String = w.iter().collect();
+        *v.entry(g).or_insert(0.0) += 0.5;
+    }
+    let norm = v.values().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        for x in v.values_mut() {
+            *x /= norm;
+        }
+    }
+    v
 }
 
-pub fn cosine(a:&HashMap<String,f32>, b:&HashMap<String,f32>)->f32 { if a.len()<b.len(){a.iter().map(|(k,v)|v*b.get(k).unwrap_or(&0.0)).sum()}else{b.iter().map(|(k,v)|v*a.get(k).unwrap_or(&0.0)).sum()} }
+pub fn cosine(a: &HashMap<String, f32>, b: &HashMap<String, f32>) -> f32 {
+    if a.len() < b.len() {
+        a.iter().map(|(k, v)| v * b.get(k).unwrap_or(&0.0)).sum()
+    } else {
+        b.iter().map(|(k, v)| v * a.get(k).unwrap_or(&0.0)).sum()
+    }
+}
 
-pub fn dense_cosine(a:&[f32], b:&[f32])->f32 {
-    if a.is_empty()||a.len()!=b.len(){return 0.0;}
-    let dot:f32=a.iter().zip(b).map(|(x,y)|x*y).sum();
-    let na:f32=a.iter().map(|x|x*x).sum::<f32>().sqrt();
-    let nb:f32=b.iter().map(|x|x*x).sum::<f32>().sqrt();
-    if na==0.0||nb==0.0{0.0}else{dot/(na*nb)}
+pub fn dense_cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na * nb)
+    }
 }
 
 /// 混合检索：块的稠密向量与当前 embedding 源一致时用稠密余弦（阈值 0.15），
 /// 否则回退本地 n-gram 稀疏余弦（阈值 0.03）。重建索引后同一角色的块全部同源，
 /// 两种得分混排只出现在「刚切换接口还没重建」的过渡期。
-pub fn retrieve_hybrid(query:&str, query_dense:Option<&[f32]>, source:&str, character_id:&str, chunks:&[KnowledgeChunk], docs:&[KnowledgeDocument], limit:usize,)->Vec<RetrievalHit>{
-    let q=embed(query); let names:HashMap<_,_> =docs.iter().map(|d|(d.id.clone(),d.name.clone())).collect();
-    let mut hits:Vec<_> =chunks.iter().filter(|c|c.character_id==character_id).filter_map(|c|{
-        let(score,min)=match query_dense{
-            Some(qd) if !source.is_empty()&&c.vector_source==source&&!c.dense.is_empty()=>
-                {(dense_cosine(qd,&c.dense),0.15)
+pub fn retrieve_hybrid(
+    query: &str,
+    query_dense: Option<&[f32]>,
+    source: &str,
+    character_id: &str,
+    chunks: &[KnowledgeChunk],
+    docs: &[KnowledgeDocument],
+    limit: usize,
+) -> Vec<RetrievalHit> {
+    let q = embed(query);
+    let names: HashMap<_, _> = docs
+        .iter()
+        .map(|d| (d.id.clone(), d.name.clone()))
+        .collect();
+    let mut hits: Vec<_> = chunks
+        .iter()
+        .filter(|c| c.character_id == character_id)
+        .filter_map(|c| {
+            let (score, min) = match query_dense {
+                Some(qd)
+                    if !source.is_empty() && c.vector_source == source && !c.dense.is_empty() =>
+                {
+                    (dense_cosine(qd, &c.dense), 0.15)
                 }
-            _=>(cosine(&q,&c.vector),0.03),
-        };
-        if score>min{Some(RetrievalHit{chunk_id:c.id.clone(),document_id:c.document_id.clone(),document_name:names.get(&c.document_id).cloned().unwrap_or_default(),text:c.text.clone(),score,})}else{None}
-    }).collect();
-    hits.sort_by(|a,b| {b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal)
-    }); hits.truncate(limit); hits
+                _ => (cosine(&q, &c.vector), 0.03),
+            };
+            if score > min {
+                Some(RetrievalHit {
+                    chunk_id: c.id.clone(),
+                    document_id: c.document_id.clone(),
+                    document_name: names.get(&c.document_id).cloned().unwrap_or_default(),
+                    text: c.text.clone(),
+                    score,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    hits.truncate(limit);
+    hits
 }
 
 /// Persona/knowledge layer weights, each 0.0–1.0. The memory layer is driven by
@@ -318,8 +539,18 @@ pub fn retrieve_hybrid(query:&str, query_dense:Option<&[f32]>, source:&str, char
 /// to avoid two sources of truth. Falls back to sensible defaults so legacy
 /// characters (weights == {} or missing) behave exactly as before.
 #[derive(Debug, Clone, Copy)]
-pub struct LayerWeights { pub persona: f32, pub knowledge: f32, }
-impl Default for LayerWeights { fn default() -> Self { LayerWeights { persona: 0.6, knowledge: 0.6, } } }
+pub struct LayerWeights {
+    pub persona: f32,
+    pub knowledge: f32,
+}
+impl Default for LayerWeights {
+    fn default() -> Self {
+        LayerWeights {
+            persona: 0.6,
+            knowledge: 0.6,
+        }
+    }
+}
 
 /// Map a string tier ("high"/"medium"/"low"/"off") to a 0..1 weight.
 /// Legacy seed data and some UIs express weights as tiers instead of numbers;
@@ -344,23 +575,33 @@ pub fn layer_weights(weights: &serde_json::Value) -> LayerWeights {
     let get = |keys: &[&str], fb: f32| {
         for k in keys {
             match weights.get(*k) {
-                Some(v) if v.as_f64().is_some() => { return (v.as_f64().unwrap() as f32).clamp(0.0, 1.0)
+                Some(v) if v.as_f64().is_some() => {
+                    return (v.as_f64().unwrap() as f32).clamp(0.0, 1.0)
                 }
                 Some(v) if v.as_str().is_some() => {
-                    if let Some(w) = tier_to_weight(v.as_str().unwrap()) { return w; }
+                    if let Some(w) = tier_to_weight(v.as_str().unwrap()) {
+                        return w;
+                    }
                 }
                 _ => {}
             }
         }
         fb
     };
-    LayerWeights { persona: get(&["persona"], d.persona), knowledge: get(&["knowledge", "rag"], d.knowledge), }
+    LayerWeights {
+        persona: get(&["persona"], d.persona),
+        knowledge: get(&["knowledge", "rag"], d.knowledge),
+    }
 }
 
 /// How many RAG chunks to retrieve given the knowledge-layer weight.
 /// 0 disables retrieval; higher weights pull in more supporting material.
 pub fn rag_limit_for_weight(knowledge: f32) -> usize {
-    if knowledge <= 0.0 { 0 } else { (1.0 + knowledge * 5.0).round() as usize } // 1..=6
+    if knowledge <= 0.0 {
+        0
+    } else {
+        (1.0 + knowledge * 5.0).round() as usize
+    } // 1..=6
 }
 
 /// Optional one-line persona-emphasis appended to the system prompt.
@@ -368,7 +609,9 @@ pub fn rag_limit_for_weight(knowledge: f32) -> usize {
 pub fn persona_emphasis(persona: f32) -> &'static str {
     if persona >= 0.8 {
         "\n\n【人设优先】严格保持上面的人设、语气和口头禅，即使资料或记忆与人设冲突，也优先照人设的方式表达。"
-    } else { "" }
+    } else {
+        ""
+    }
 }
 
 /// Conversation-language directive appended to the system prompt (v1.5).
@@ -383,10 +626,12 @@ pub fn language_directive(lang: &str) -> &'static str {
 }
 
 #[allow(dead_code)]
-pub fn mentioned_member(text:&str, members:&[(String,String)])->Option<String>{ mentioned_members(text, members).into_iter().next() }
+pub fn mentioned_member(text: &str, members: &[(String, String)]) -> Option<String> {
+    mentioned_members(text, members).into_iter().next()
+}
 
 /// All @mentioned member ids in order of appearance (deduped).
-pub fn mentioned_members(text:&str, members:&[(String,String)])->Vec<String>{
+pub fn mentioned_members(text: &str, members: &[(String, String)]) -> Vec<String> {
     let mut ranked = members.to_vec();
     ranked.sort_by_key(|item| std::cmp::Reverse(item.1.chars().count()));
     let mut hits: Vec<(usize, String)> = Vec::new();
@@ -448,14 +693,15 @@ pub fn plan_natural_speaker_ids(
     if member_ids.is_empty() {
         return vec![];
     }
-    let (priority, mut rest) = split_priority(member_ids, members, last_text, mode, next_speaker_id, seed);
+    let (priority, mut rest) =
+        split_priority(member_ids, members, last_text, mode, next_speaker_id, seed);
     if mode == "random" && !rest.is_empty() {
         let n = rest.len();
         rest.rotate_left(seed % n);
     }
     let mut wave_order = priority;
     // Quieter mode: when someone was @mentioned/picked, only they reply — others don't interject.
-    if !quieter ||wave_order.is_empty() {
+    if !quieter || wave_order.is_empty() {
         wave_order.extend(rest);
     }
     if wave_order.is_empty() {
@@ -489,8 +735,13 @@ const FLOW_RELATION_BONUS: f32 = 0.15;
 /// 词面话题相关度（回退排序用）：成员近期发言与当前话题的最大 n-gram 相似度。
 pub fn topic_affinity(query: &str, texts: &[String]) -> f32 {
     let qn = normalize(query);
-    if qn.is_empty() { return 0.0; }
-    texts.iter().map(|t| similarity(&normalize(t), &qn)).fold(0.0, f32::max)
+    if qn.is_empty() {
+        return 0.0;
+    }
+    texts
+        .iter()
+        .map(|t| similarity(&normalize(t), &qn))
+        .fold(0.0, f32::max)
 }
 
 /// 智能编排（群高级项，默认关）：点名/指定仍然最优先；其余成员按
@@ -514,23 +765,41 @@ pub fn plan_natural_flow_ids(
     if member_ids.is_empty() {
         return vec![];
     }
-    let (priority, rest) = split_priority(member_ids, members, last_text, mode, next_speaker_id, seed);
+    let (priority, rest) =
+        split_priority(member_ids, members, last_text, mode, next_speaker_id, seed);
     let signal_of = |id: &String| signals.iter().find(|s| &s.id == id);
-    let mut scored: Vec<(String, f32)> = rest.iter().map(|id| {
-        let s = signal_of(id);
-        let score = s.map(|s| { s.topic_score + if s.related_to_last { FLOW_RELATION_BONUS } else { 0.0
-                        } }).unwrap_or(0.0);
-        (id.clone(), score)
-    }).collect();
+    let mut scored: Vec<(String, f32)> = rest
+        .iter()
+        .map(|id| {
+            let s = signal_of(id);
+            let score = s
+                .map(|s| {
+                    s.topic_score
+                        + if s.related_to_last {
+                            FLOW_RELATION_BONUS
+                        } else {
+                            0.0
+                        }
+                })
+                .unwrap_or(0.0);
+            (id.clone(), score)
+        })
+        .collect();
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let top = scored.first().map(|(_, s)| *s).unwrap_or(0.0);
     let cut = (top * FLOW_RELATIVE_CUT).max(FLOW_SEMANTIC_FLOOR);
     let mut rest_ids: Vec<String> = if semantic && top >= FLOW_SEMANTIC_FLOOR {
-        scored.iter().filter(|(id, score)| {
-            let s = signal_of(id);
-            let exempt = s.map(|s| s.related_to_last || !s.has_history).unwrap_or(true);
-            exempt || *score >= cut
-        }).map(|(id, _)| id.clone()).collect()
+        scored
+            .iter()
+            .filter(|(id, score)| {
+                let s = signal_of(id);
+                let exempt = s
+                    .map(|s| s.related_to_last || !s.has_history)
+                    .unwrap_or(true);
+                exempt || *score >= cut
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     } else {
         scored.into_iter().map(|(id, _)| id).collect()
     };
@@ -553,7 +822,9 @@ pub fn plan_natural_flow_ids(
 pub fn natural_flow_hint(enabled: bool) -> &'static str {
     if enabled {
         "\n\n【话题】顺着当前话题接话，不要突然另起新话题；和你有交情的成员发言时可以自然呼应对方。"
-    } else { "" }
+    } else {
+        ""
+    }
 }
 
 /// 角色默认直接接话。点名仍可用于真正需要指定对象的内容，但不承担轮次交接。
@@ -569,10 +840,23 @@ pub fn normalize_ts(ts: Option<i64>) -> Option<i64> {
 /// 单聊侧栏预览（不把全文运给前端）：只有开场白、没有用户发言的会话视为空；
 /// 取最后一条有内容或带附件的消息。返回 (sender_type, text, ts)。
 pub fn direct_preview(history: &[ChatMessage]) -> Option<(String, String, Option<i64>)> {
-    if !history.iter().any(|m| m.role == "user") { return None; }
-    let last = history.iter().rev().find(|m| !m.content.trim().is_empty() || !m.attachments.is_empty())?;
-    let text = if last.content.trim().is_empty() { "【图片】".to_string() } else { last.content.clone() };
-    let sender = if last.role == "user" { "user" } else { "character" };
+    if !history.iter().any(|m| m.role == "user") {
+        return None;
+    }
+    let last = history
+        .iter()
+        .rev()
+        .find(|m| !m.content.trim().is_empty() || !m.attachments.is_empty())?;
+    let text = if last.content.trim().is_empty() {
+        "【图片】".to_string()
+    } else {
+        last.content.clone()
+    };
+    let sender = if last.role == "user" {
+        "user"
+    } else {
+        "character"
+    };
     Some((sender.into(), text, normalize_ts(last.ts)))
 }
 
@@ -583,20 +867,30 @@ pub fn group_preview(history: &[GroupMessage]) -> Option<(String, String, String
         let c = m.content.trim();
         !c.is_empty() && c != "（保持沉默）" && c != "（未发言）"
     })?;
-    Some((last.sender_type.clone(), last.sender_name.clone(), last.content.clone(), normalize_ts(last.ts),))
+    Some((
+        last.sender_type.clone(),
+        last.sender_name.clone(),
+        last.content.clone(),
+        normalize_ts(last.ts),
+    ))
 }
 
 /// 跨会话搜索：大小写不敏感的包含匹配。命中时返回
 /// 命中处前后各 `window` 个字符的片段（裁剪处加省略号）与非重叠命中次数。
 pub fn search_snippet(full_text: &str, query: &str, window: usize) -> Option<(String, usize)> {
     let q = query.trim().to_lowercase();
-    if q.is_empty() { return None; }
+    if q.is_empty() {
+        return None;
+    }
     let body: String = full_text.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = body.to_lowercase();
     let at = lower.find(&q)?;
     let mut count = 0usize;
     let mut i = 0usize;
-    while let Some(p) = lower[i..].find(&q) { count += 1; i += p + q.len(); }
+    while let Some(p) = lower[i..].find(&q) {
+        count += 1;
+        i += p + q.len();
+    }
     let chars: Vec<char> = body.chars().collect();
     // to_lowercase 对个别字符（如 İ）会扩展字符数，lower 里的字符下标可能超过原文；
     // 夹紧到原文长度，宁可窗口偏移也不能切片越界。
@@ -605,58 +899,132 @@ pub fn search_snippet(full_text: &str, query: &str, window: usize) -> Option<(St
     let start = char_at.saturating_sub(window);
     let end = (char_at + q_chars + window).min(chars.len());
     let mut snippet: String = chars[start..end].iter().collect();
-    if start > 0 { snippet = format!("…{snippet}"); }
-    if end < chars.len() { snippet.push('…'); }
+    if start > 0 {
+        snippet = format!("…{snippet}");
+    }
+    if end < chars.len() {
+        snippet.push('…');
+    }
     Some((snippet, count))
 }
 
 pub fn summarize_group(messages: &[GroupMessage], max_chars: usize) -> String {
-    let joined = messages.iter().map(|m| { let mut body=expand_builtin_emojis(&m.content); let att=attachment_summary(&m.attachments); if !att.is_empty(){ if body.trim().is_empty(){body=att;} else {body=format!("{body} {att}");} } format!("{}: {}", m.sender_name, body.split_whitespace().collect::<Vec<_>>().join(" ")) }).collect::<Vec<_>>().join("；");
-    if joined.chars().count() <= max_chars { joined } else { joined.chars().take(max_chars).collect::<String>() + "…" }
+    let joined = messages
+        .iter()
+        .map(|m| {
+            let mut body = expand_builtin_emojis(&m.content);
+            let att = attachment_summary(&m.attachments);
+            if !att.is_empty() {
+                if body.trim().is_empty() {
+                    body = att;
+                } else {
+                    body = format!("{body} {att}");
+                }
+            }
+            format!(
+                "{}: {}",
+                m.sender_name,
+                body.split_whitespace().collect::<Vec<_>>().join(" ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("；");
+    if joined.chars().count() <= max_chars {
+        joined
+    } else {
+        joined.chars().take(max_chars).collect::<String>() + "…"
+    }
 }
 
-pub fn budget_group(history: &[GroupMessage], budget: usize, prior_summary: &str,) -> (Vec<GroupMessage>, String, usize) {
+pub fn budget_group(
+    history: &[GroupMessage],
+    budget: usize,
+    prior_summary: &str,
+) -> (Vec<GroupMessage>, String, usize) {
     let target = budget.saturating_sub(budget.min(1200)).max(300);
-    let mut used = estimate_tokens(prior_summary); let mut kept = Vec::new();
+    let mut used = estimate_tokens(prior_summary);
+    let mut kept = Vec::new();
     for message in history.iter().rev() {
         let cost = estimate_tokens(&message.content) + estimate_tokens(&message.sender_name) + 6;
-        if used + cost > target && !kept.is_empty() { break; }
-        used += cost; kept.push(message.clone());
+        if used + cost > target && !kept.is_empty() {
+            break;
+        }
+        used += cost;
+        kept.push(message.clone());
     }
-    kept.reverse(); let dropped = history.len().saturating_sub(kept.len());
-    let summary = if dropped > 0 { let fresh=summarize_group(&history[..dropped],1800); if prior_summary.is_empty(){fresh}else{format!("{prior_summary}；{fresh}")} } else { prior_summary.to_string() };
-    (kept,summary,dropped)
+    kept.reverse();
+    let dropped = history.len().saturating_sub(kept.len());
+    let summary = if dropped > 0 {
+        let fresh = summarize_group(&history[..dropped], 1800);
+        if prior_summary.is_empty() {
+            fresh
+        } else {
+            format!("{prior_summary}；{fresh}")
+        }
+    } else {
+        prior_summary.to_string()
+    };
+    (kept, summary, dropped)
 }
-
 
 /// Conservative vision whitelist. Default is no vision (DeepSeek etc.).
 pub fn supports_vision(model: &str) -> bool {
     let m = model.to_lowercase();
-    if m.is_empty() { return false; }
+    if m.is_empty() {
+        return false;
+    }
     // Explicit non-vision families first
-    if m.contains("deepseek") { return false; }
+    if m.contains("deepseek") {
+        return false;
+    }
     let needles = [
-        "gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-4-vision",
-        "o1", "o3", "o4",
-        "gemini", "claude-3", "claude-4", "claude-sonnet", "claude-opus", "claude-haiku",
-        "qwen-vl", "qwen2-vl", "qwen2.5-vl", "qvq",
-        "llava", "vision", "-vl-", "-vl", "vl-",
+        "gpt-4o",
+        "gpt-4.1",
+        "gpt-4-turbo",
+        "gpt-4-vision",
+        "o1",
+        "o3",
+        "o4",
+        "gemini",
+        "claude-3",
+        "claude-4",
+        "claude-sonnet",
+        "claude-opus",
+        "claude-haiku",
+        "qwen-vl",
+        "qwen2-vl",
+        "qwen2.5-vl",
+        "qvq",
+        "llava",
+        "vision",
+        "-vl-",
+        "-vl",
+        "vl-",
     ];
     needles.iter().any(|n| m.contains(n))
 }
 
 pub fn is_image_mime(mime: &str) -> bool {
     let m = mime.to_lowercase();
-    matches!(m.as_str(), "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif")
+    matches!(
+        m.as_str(),
+        "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif"
+    )
 }
 
 pub fn mime_from_name(name: &str) -> String {
     let lower = name.to_lowercase();
-    if lower.ends_with(".png") { "image/png".into() }
-    else if lower.ends_with(".webp") { "image/webp".into() }
-    else if lower.ends_with(".gif") { "image/gif".into() }
-    else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg".into() }
-    else { "application/octet-stream".into() }
+    if lower.ends_with(".png") {
+        "image/png".into()
+    } else if lower.ends_with(".webp") {
+        "image/webp".into()
+    } else if lower.ends_with(".gif") {
+        "image/gif".into()
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg".into()
+    } else {
+        "application/octet-stream".into()
+    }
 }
 
 pub fn extension_for_mime(mime: &str) -> &'static str {
@@ -673,12 +1041,24 @@ fn base64_encode_bytes(data: &[u8]) -> String {
     const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0),];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
         out.push(B64[((n >> 18) & 63) as usize] as char);
         out.push(B64[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            B64[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -688,9 +1068,17 @@ pub fn image_data_url(mime: &str, bytes: &[u8]) -> String {
 }
 
 /// Text-only description for non-vision models when the user attached images.
-pub fn no_vision_image_hint(attachments: &[crate::models::MessageAttachment], has_text: bool,) -> String {
-    let images: Vec<&crate::models::MessageAttachment> = attachments.iter().filter(|a| a.mime.to_lowercase().starts_with("image/")).collect();
-    if images.is_empty() { return String::new(); }
+pub fn no_vision_image_hint(
+    attachments: &[crate::models::MessageAttachment],
+    has_text: bool,
+) -> String {
+    let images: Vec<&crate::models::MessageAttachment> = attachments
+        .iter()
+        .filter(|a| a.mime.to_lowercase().starts_with("image/"))
+        .collect();
+    if images.is_empty() {
+        return String::new();
+    }
     let names: Vec<&str> = images.iter().map(|a| a.name.as_str()).collect();
     let list = names.join("、");
     let n = images.len();
@@ -702,20 +1090,51 @@ pub fn no_vision_image_hint(attachments: &[crate::models::MessageAttachment], ha
 }
 
 pub fn message_has_images(attachments: &[crate::models::MessageAttachment]) -> bool {
-    attachments.iter().any(|a| a.mime.to_lowercase().starts_with("image/"))
+    attachments
+        .iter()
+        .any(|a| a.mime.to_lowercase().starts_with("image/"))
 }
 
 pub fn attachment_summary(attachments: &[crate::models::MessageAttachment]) -> String {
-    let images: Vec<&str> = attachments.iter().filter(|a| a.mime.to_lowercase().starts_with("image/")).map(|a| a.name.as_str()).collect();
-    if images.is_empty() { String::new() } else { format!("[图片:{}]", images.join("、")) }
+    let images: Vec<&str> = attachments
+        .iter()
+        .filter(|a| a.mime.to_lowercase().starts_with("image/"))
+        .map(|a| a.name.as_str())
+        .collect();
+    if images.is_empty() {
+        String::new()
+    } else {
+        format!("[图片:{}]", images.join("、"))
+    }
 }
 
-
 #[cfg(test)]
-mod tests { use super::*;
- #[test] fn budget_keeps_recent_and_summarizes_old(){let h=(0..20).map(|i|ChatMessage{role:"user".into(),content:format!("message-{i} {}","x".repeat(50)),attachments:vec![],ts:None,meta:None,..Default::default()}).collect::<Vec<_>>();let(k,s,d)=budget_chat(&h,120,"");assert!(d>0);assert!(!s.is_empty());assert_eq!(k.last().unwrap().content,h.last().unwrap().content);}
- #[test] fn memory_extract_and_dedupe(){let c=extract_memory_candidates("我喜欢红茶");assert_eq!(c[0].0,"preference");}
- #[test] fn memory_rules_reject_question_substrings() {
+mod tests {
+    use super::*;
+    #[test]
+    fn budget_keeps_recent_and_summarizes_old() {
+        let h = (0..20)
+            .map(|i| ChatMessage {
+                role: "user".into(),
+                content: format!("message-{i} {}", "x".repeat(50)),
+                attachments: vec![],
+                ts: None,
+                meta: None,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let (k, s, d) = budget_chat(&h, 120, "");
+        assert!(d > 0);
+        assert!(!s.is_empty());
+        assert_eq!(k.last().unwrap().content, h.last().unwrap().content);
+    }
+    #[test]
+    fn memory_extract_and_dedupe() {
+        let c = extract_memory_candidates("我喜欢红茶");
+        assert_eq!(c[0].0, "preference");
+    }
+    #[test]
+    fn memory_rules_reject_question_substrings() {
         assert!(extract_memory_candidates("我是不是做错了？").is_empty());
         assert!(extract_memory_candidates("我们晚上吃什么？").is_empty());
     }
@@ -728,177 +1147,575 @@ mod tests { use super::*;
         );
     }
     #[test]
-    fn local_embedding_retrieves_relevant_chunk(){let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:1,}];let chunks=vec![KnowledgeChunk{id:"x".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶"),dense:vec![],vector_source:String::new(),}];assert_eq!(retrieve_hybrid("红茶",None,"","c",&chunks,&docs,3).len(),1);}
- #[test] fn dense_cosine_basics(){assert!((dense_cosine(&[1.0,0.0],&[2.0,0.0])-1.0).abs()<1e-6);assert_eq!(dense_cosine(&[1.0,0.0],&[0.0,1.0]),0.0);assert_eq!(dense_cosine(&[],&[1.0]),0.0);assert_eq!(dense_cosine(&[1.0],&[1.0,0.0]),0.0);}
- #[test] fn hybrid_prefers_matching_dense_and_falls_back_local(){
-  let docs=vec![KnowledgeDocument{id:"d".into(),character_id:"c".into(),name:"资料".into(),source_type:"txt".into(),created_at:0,chunk_count:2,}];
-  let chunks=vec![
-   KnowledgeChunk{id:"x1".into(),document_id:"d".into(),character_id:"c".into(),ordinal:0,text:"红茶产自茶叶".into(),vector:embed("红茶产自茶叶"),dense:vec![1.0,0.0],vector_source:"openai:embed-m".into(),},
-   KnowledgeChunk{id:"x2".into(),document_id:"d".into(),character_id:"c".into(),ordinal:1,text:"数据库索引原理".into(),vector:embed("数据库索引原理"),dense:vec![0.0,1.0],vector_source:"openai:embed-m".into(),},
-  ];
-  // 源一致：走稠密向量，与查询向量同向的 x1 命中且得分高，正交的 x2 被阈值挡掉。
-  let hits=retrieve_hybrid("任意查询",Some(&[1.0,0.0]),"openai:embed-m","c",&chunks,&docs,3,);
-  assert_eq!(hits.len(),1);assert_eq!(hits[0].chunk_id,"x1");assert!(hits[0].score>0.99);
-  // 源不一致（刚切换接口还没重建）：回退本地 n-gram，仍能按文本找到红茶块。
-  let fallback=retrieve_hybrid("红茶",Some(&[1.0,0.0]),"qwen:other-m","c",&chunks,&docs,3,);
-  assert_eq!(fallback[0].chunk_id,"x1");
- }
- #[test] fn json_flattening_works(){assert!(flatten_json(r#"{"name":"Alice"}"#).unwrap().contains("Alice"));}
- #[test] fn mention_detects_at_name(){let m=vec![("a".to_string(),"Lois".to_string()),("b".to_string(),"Brian".to_string()),];assert_eq!(mentioned_member("@Brian 你说呢",&m),Some("b".into()));assert_eq!(mentioned_member("＠Lois 同意吗",&m),Some("a".into()));assert_eq!(mentioned_member("大家好",&m),None);}
- #[test] fn echo_wave_is_never_blocked_for_first_timers(){
-  // 复读浪潮：别人说过多少遍都不管，只要这位发言者自己没说过就放行——
-  // own_recent 只含本人消息，全群逐个跟拍时每个新加入者的 own_recent 都无雷同。
-  assert!(!is_self_repetition("这就是传说中的复读机吗",&[]),"没说过话的成员随便跟拍");
-  let own=vec!["我先说点别的".to_string()];
-  assert!(!is_self_repetition("这就是传说中的复读机吗！",&own),"说过别的话也不影响跟拍");
- }
- #[test] fn speaker_repeating_own_line_is_blocked(){
-  let own=vec!["这就是传说中的复读机吗".to_string()];
-  assert!(is_self_repetition("这就是传说中的复读机吗！",&own),"同一人第二次说同一句=转圈，拦");
-  assert!(is_self_repetition("这就是传说中的复读机吗",&own),"原样重复必拦");
-  assert!(!is_self_repetition("换个话题聊聊今晚吃什么",&own),"自己说新内容不受影响");
- }
- #[test] fn punctuation_variants_still_count_as_repeat(){
-  let own=vec!["哈哈哈哈".to_string()];
-  assert!(is_self_repetition("哈哈哈哈哈！",&own),"标点与长度微调不改变雷同判定");
- }
- #[test] fn dedupe_catches_similar_memory(){let mem=vec![Memory{id:"m".into(),scope:"character_private".into(),character_id:Some("c".into()),group_id:None,kind:"preference".into(),content:"用户喜欢红茶".into(),confidence:0.8,importance:0.6,created_at:0,updated_at:0,archived:false,source:String::new(),}];assert!(dedupe_memories(&mem,"用户喜欢红茶"));assert!(!dedupe_memories(&mem,"用户住在北京"));}
- fn mem(id:&str,owner:&str,content:&str,importance:f32,confidence:f32,updated_at:i64,)->Memory{Memory{id:id.into(),scope:"character_private".into(),character_id:Some(owner.into()),group_id:None,kind:"preference".into(),content:content.into(),confidence,importance,created_at:updated_at,updated_at,archived:false,source:String::new(),}}
- #[test] fn memory_decay_half_life_and_floor(){assert!((memory_decay(0.0)-1.0).abs()<1e-6);assert!((memory_decay(90.0)-0.5).abs()<0.01);assert_eq!(memory_decay(100_000.0),0.2);}
- #[test] fn consolidate_merges_similar_within_same_owner(){
-  let now=200*86_400;
-  let a=mem("a","c","用户喜欢红茶",0.9,0.9,now-86_400);
-  let mut b=mem("b","c","用户喜欢红茶！",0.3,0.95,now-5*86_400);b.created_at=1;
-  let other_owner=mem("x","d","用户喜欢红茶",0.9,0.9,now-86_400);
-  let(kept,report)=consolidate(vec![a,b,other_owner],now);
-  assert_eq!(report.merged,1);assert_eq!(kept.len(),2,"不同归属不合并");
-  let survivor=kept.iter().find(|m|m.character_id.as_deref()==Some("c")).unwrap();
-  assert_eq!(survivor.id,"a","保留有效分更高的一条");
-  assert_eq!(survivor.importance,0.9);assert_eq!(survivor.confidence,0.95);assert_eq!(survivor.created_at,1,"吸收最早创建时间");
- }
- #[test] fn consolidate_archives_stale_low_value_only(){
-  let now=200*86_400;
-  let stale_low=mem("s","c","旧的不重要小事",0.2,0.5,now-40*86_400);
-  let stale_high=mem("h","c","用户对花生严重过敏",0.9,0.9,now-40*86_400);
-  let fresh_low=mem("f","c","刚记下的一件小事",0.2,0.5,now-86_400);
-  let(kept,report)=consolidate(vec![stale_low,stale_high,fresh_low],now);
-  assert_eq!(report.archived,1);assert_eq!(report.kept,2);
-  assert!(kept.iter().find(|m|m.id=="s").unwrap().archived,"超 30 天且低分才归档");
-  assert!(!kept.iter().find(|m|m.id=="h").unwrap().archived,"重要记忆不归档");
-  assert!(!kept.iter().find(|m|m.id=="f").unwrap().archived,"新记忆不归档");
- }
- #[test] fn effective_score_prefers_recent(){
-  let now=200*86_400;
-  let fresh=mem("f","c","甲",0.6,0.8,now);
-  let old=mem("o","c","乙",0.6,0.8,now-180*86_400);
-  assert!(effective_memory_score(&fresh,now)>effective_memory_score(&old,now));
- }
- #[test] fn chunk_text_overlaps_and_covers(){let text:String=(0..2000).map(|i|char::from_u32(0x4e00+(i%100) as u32).unwrap()).collect();let chunks=chunk_text(&text,800,120);assert!(chunks.len()>=3);assert!(chunks.iter().all(|c|c.chars().count()<=800));}
- #[test] fn group_transcript_respects_budget(){let h:Vec<GroupMessage> =(0..30).map(|i|GroupMessage{id:format!("g{i}"),sender_type:"character".into(),sender_id:Some("c".into()),sender_name:"角色".into(),content:format!("第{i}句话内容比较长一点用来占用预算"),attachments:vec![],ts:None,..Default::default()}).collect();let t=group_transcript(&h,80);assert!(!t.is_empty());assert!(t.contains(&format!("第{}句",29)));assert!(estimate_tokens(&t)<=200);}
- #[test] fn removed_emoji_helpers_are_identity(){assert_eq!(expand_builtin_emojis("plain text"),"plain text");assert!(!contains_builtin_emoji("plain text"));assert_eq!(with_emoji_system_hint("system",true),"system");}
- #[test] fn layer_weights_parse_and_fallback(){
-  let w=layer_weights(&serde_json::json!({"persona":0.9,"knowledge":0.0}));
-  assert_eq!(w.persona,0.9);assert_eq!(w.knowledge,0.0);
-  let d=layer_weights(&serde_json::json!({}));assert_eq!(d.persona,0.6);assert_eq!(d.knowledge,0.6);
-  let clamp=layer_weights(&serde_json::json!({"persona":5.0,"knowledge":-1.0}));assert_eq!(clamp.persona,1.0);assert_eq!(clamp.knowledge,0.0);
- }
- #[test] fn layer_weights_accepts_string_tiers_and_rag_alias(){
-  // Seed data ships tiers as strings and uses the legacy `rag` key. Both must resolve,
-  // otherwise persona_emphasis (>=0.8) and RAG count silently run at the 0.6 default.
-  let seed=layer_weights(&serde_json::json!({"persona":"high","rag":"low","memory":"off"}));
-  assert_eq!(seed.persona,0.9);assert_eq!(seed.knowledge,0.3);
-  assert!(persona_emphasis(seed.persona).contains("人设优先"));
-  let off=layer_weights(&serde_json::json!({"persona":"medium","rag":"off"}));
-  assert_eq!(off.persona,0.6);assert_eq!(off.knowledge,0.0);assert_eq!(rag_limit_for_weight(off.knowledge),0);
-  // Numeric `knowledge` wins over any legacy `rag` when both present.
-  let both=layer_weights(&serde_json::json!({"knowledge":1.0,"rag":"off"}));
-  assert_eq!(both.knowledge,1.0);
-  // Unrecognized string falls back to default, not zero.
-  let junk=layer_weights(&serde_json::json!({"persona":"bogus"}));
-  assert_eq!(junk.persona,0.6);
- }
- #[test] fn rag_limit_scales_with_weight(){assert_eq!(rag_limit_for_weight(0.0),0);assert_eq!(rag_limit_for_weight(0.6),4);assert_eq!(rag_limit_for_weight(1.0),6);}
- #[test] fn persona_emphasis_only_when_strong(){assert!(persona_emphasis(0.9).contains("人设优先"));assert_eq!(persona_emphasis(0.6),"");assert_eq!(persona_emphasis(0.0),"");}
- #[test] fn language_directive_maps_all_modes(){assert!(language_directive("zh").contains("简体中文"));assert!(language_directive("en").contains("English"));assert!(language_directive("follow").contains("相同的语言"));assert!(language_directive("xx").contains("简体中文"));}
- #[test] fn natural_plan_puts_mention_first_and_keeps_others(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into()),];
-  let ids=vec!["a".into(),"b".into(),"c".into()];
-  let plan=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,false,);
-  assert_eq!(plan[0],"b");
-  assert!(plan.contains(&"a".into()) && plan.contains(&"c".into()));
-  assert_eq!(plan.len(),3);
-}
-#[test] fn natural_plan_multi_mention_order(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
-  let ids=vec!["a".into(),"b".into()];
-  let plan=plan_natural_speaker_ids(&ids,&members,"先问 @Alice 再问 @Bob",1,"sequential",None,0,false,);
-  assert_eq!(plan[0],"a");
-  assert_eq!(plan[1],"b");
-}
- #[test] fn quieter_mode_only_mentioned_reply(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into()),];
-  let ids=vec!["a".into(),"b".into(),"c".into()];
-  // Quieter + a mention: only the mentioned member replies, no interjections.
-  let quiet=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,true,);
-  assert_eq!(quiet,vec!["b".to_string()]);
-  // Quieter but nobody mentioned: falls back to everyone (behavior unchanged).
-  let none=plan_natural_speaker_ids(&ids,&members,"大家好",1,"sequential",None,0,true);
-  assert_eq!(none.len(),3);
-  // Not quieter + a mention: others still interject (mentioned leads).
-  let loud=plan_natural_speaker_ids(&ids,&members,"@Bob 你怎么看",1,"sequential",None,0,false,);
-  assert_eq!(loud[0],"b");
-  assert_eq!(loud.len(),3);
-}
- fn signal(id:&str,topic:f32,related:bool,has_history:bool)->MemberSignal{MemberSignal{id:id.into(),topic_score:topic,related_to_last:related,has_history,}}
- #[test] fn natural_flow_semantic_ranks_and_silences_offtopic(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into()),];
-  let ids:Vec<String> =vec!["a".into(),"b".into(),"c".into()];
-  let signals=vec![
-   signal("a",0.10,true,true),   // 话题分低但与上一位发言者有关系记忆 → 豁免裁剪
-   signal("b",0.50,false,true),  // 语义贴合话题 → 榜首
-   signal("c",0.10,false,true),  // 明显跑题（低于榜首 60% 且低于下限）→ 沉默
-  ];
-  let plan=plan_natural_flow_ids(&ids,&members,"晚饭吃什么",1,"sequential",None,0,false,&signals,true,);
-  assert_eq!(plan,vec!["b".to_string(),"a".to_string()],"话题最贴的最先、关系成员保留、跑题者沉默");
- }
- #[test] fn natural_flow_semantic_floor_and_newcomer_exemption(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into()),];
-  let ids:Vec<String> =vec!["a".into(),"b".into(),"c".into()];
-  // 榜首都没过绝对下限（大家都在闲聊）→ 不裁剪
-  let low=vec![signal("a",0.10,false,true),signal("b",0.08,false,true),signal("c",0.0,false,true),];
-  assert_eq!(plan_natural_flow_ids(&ids,&members,"随便聊聊",1,"sequential",None,0,false,&low,true).len(),3);
-  // 新成员没有发言历史 → 豁免裁剪，不会永久沉默
-  let newcomer=vec![signal("a",0.60,false,true),signal("b",0.0,false,false),signal("c",0.05,false,true),];
-  let plan=plan_natural_flow_ids(&ids,&members,"聊聊健身",1,"sequential",None,0,false,&newcomer,true,);
-  assert!(plan.contains(&"b".to_string()),"新成员保留");
-  assert!(!plan.contains(&"c".to_string()),"有历史且跑题的成员沉默");
- }
- #[test] fn natural_flow_lexical_mode_sorts_but_never_silences(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into())];
-  let ids:Vec<String> =vec!["a".into(),"b".into()];
-  // 词面模式（未配置 embedding）：实测词面相似度无区分度，只排序、绝不裁剪
-  let signals=vec![signal("a",0.0,false,true),signal("b",0.9,false,true)];
-  let plan=plan_natural_flow_ids(&ids,&members,"新话题开张",2,"sequential",None,0,false,&signals,false,);
-  assert_eq!(plan.len(),4,"非语义模式不裁剪，按轮数重复全员");
-  assert_eq!(plan[0],"b","但仍按话题分排序");
- }
- #[test] fn natural_flow_mention_still_first_and_quieter_wins(){
-  let members=vec![("a".into(),"Alice".into()),("b".into(),"Bob".into()),("c".into(),"Carol".into()),];
-  let ids:Vec<String> =vec!["a".into(),"b".into(),"c".into()];
-  let signals=vec![signal("a",0.5,true,true),signal("b",0.0,false,true),signal("c",0.0,false,true),];
-  let plan=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,false,&signals,false,);
-  assert_eq!(plan[0],"c","点名成员永远最先");
-  assert!(plan.contains(&"a".to_string()));
-  let quiet=plan_natural_flow_ids(&ids,&members,"@Carol 红茶哪种好",1,"sequential",None,0,true,&signals,false,);
-  assert_eq!(quiet,vec!["c".to_string()],"更安静叠加时只有被点名的人回应");
- }
- #[test] fn topic_affinity_matches_shared_words_only(){
-  // 记录实测结论：词面相似度只在复读同词时有效（"红茶"对"红茶"），
-  // 语义级同话题（"烧烤店"对"火锅"）词面为 0——这就是裁剪只信语义分的原因。
-  assert!(topic_affinity("红茶哪种好",&["我们聊红茶吧".into()])>0.06);
-  assert_eq!(topic_affinity("有没有好吃的烧烤店",&["今晚吃了火锅毛肚绝了".into()]),0.0);
- }
- #[test] fn natural_flow_hint_only_when_enabled(){assert!(natural_flow_hint(true).contains("话题"));assert_eq!(natural_flow_hint(false),"");
+    fn local_embedding_retrieves_relevant_chunk() {
+        let docs = vec![KnowledgeDocument {
+            id: "d".into(),
+            character_id: "c".into(),
+            name: "资料".into(),
+            source_type: "txt".into(),
+            created_at: 0,
+            chunk_count: 1,
+        }];
+        let chunks = vec![KnowledgeChunk {
+            id: "x".into(),
+            document_id: "d".into(),
+            character_id: "c".into(),
+            ordinal: 0,
+            text: "红茶产自茶叶".into(),
+            vector: embed("红茶产自茶叶"),
+            dense: vec![],
+            vector_source: String::new(),
+        }];
+        assert_eq!(
+            retrieve_hybrid("红茶", None, "", "c", &chunks, &docs, 3).len(),
+            1
+        );
+    }
+    #[test]
+    fn dense_cosine_basics() {
+        assert!((dense_cosine(&[1.0, 0.0], &[2.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert_eq!(dense_cosine(&[1.0, 0.0], &[0.0, 1.0]), 0.0);
+        assert_eq!(dense_cosine(&[], &[1.0]), 0.0);
+        assert_eq!(dense_cosine(&[1.0], &[1.0, 0.0]), 0.0);
+    }
+    #[test]
+    fn hybrid_prefers_matching_dense_and_falls_back_local() {
+        let docs = vec![KnowledgeDocument {
+            id: "d".into(),
+            character_id: "c".into(),
+            name: "资料".into(),
+            source_type: "txt".into(),
+            created_at: 0,
+            chunk_count: 2,
+        }];
+        let chunks = vec![
+            KnowledgeChunk {
+                id: "x1".into(),
+                document_id: "d".into(),
+                character_id: "c".into(),
+                ordinal: 0,
+                text: "红茶产自茶叶".into(),
+                vector: embed("红茶产自茶叶"),
+                dense: vec![1.0, 0.0],
+                vector_source: "openai:embed-m".into(),
+            },
+            KnowledgeChunk {
+                id: "x2".into(),
+                document_id: "d".into(),
+                character_id: "c".into(),
+                ordinal: 1,
+                text: "数据库索引原理".into(),
+                vector: embed("数据库索引原理"),
+                dense: vec![0.0, 1.0],
+                vector_source: "openai:embed-m".into(),
+            },
+        ];
+        // 源一致：走稠密向量，与查询向量同向的 x1 命中且得分高，正交的 x2 被阈值挡掉。
+        let hits = retrieve_hybrid(
+            "任意查询",
+            Some(&[1.0, 0.0]),
+            "openai:embed-m",
+            "c",
+            &chunks,
+            &docs,
+            3,
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].chunk_id, "x1");
+        assert!(hits[0].score > 0.99);
+        // 源不一致（刚切换接口还没重建）：回退本地 n-gram，仍能按文本找到红茶块。
+        let fallback = retrieve_hybrid(
+            "红茶",
+            Some(&[1.0, 0.0]),
+            "qwen:other-m",
+            "c",
+            &chunks,
+            &docs,
+            3,
+        );
+        assert_eq!(fallback[0].chunk_id, "x1");
+    }
+    #[test]
+    fn json_flattening_works() {
+        assert!(flatten_json(r#"{"name":"Alice"}"#)
+            .unwrap()
+            .contains("Alice"));
+    }
+    #[test]
+    fn mention_detects_at_name() {
+        let m = vec![
+            ("a".to_string(), "Lois".to_string()),
+            ("b".to_string(), "Brian".to_string()),
+        ];
+        assert_eq!(mentioned_member("@Brian 你说呢", &m), Some("b".into()));
+        assert_eq!(mentioned_member("＠Lois 同意吗", &m), Some("a".into()));
+        assert_eq!(mentioned_member("大家好", &m), None);
+    }
+    #[test]
+    fn echo_wave_is_never_blocked_for_first_timers() {
+        // 复读浪潮：别人说过多少遍都不管，只要这位发言者自己没说过就放行——
+        // own_recent 只含本人消息，全群逐个跟拍时每个新加入者的 own_recent 都无雷同。
+        assert!(
+            !is_self_repetition("这就是传说中的复读机吗", &[]),
+            "没说过话的成员随便跟拍"
+        );
+        let own = vec!["我先说点别的".to_string()];
+        assert!(
+            !is_self_repetition("这就是传说中的复读机吗！", &own),
+            "说过别的话也不影响跟拍"
+        );
+    }
+    #[test]
+    fn speaker_repeating_own_line_is_blocked() {
+        let own = vec!["这就是传说中的复读机吗".to_string()];
+        assert!(
+            is_self_repetition("这就是传说中的复读机吗！", &own),
+            "同一人第二次说同一句=转圈，拦"
+        );
+        assert!(
+            is_self_repetition("这就是传说中的复读机吗", &own),
+            "原样重复必拦"
+        );
+        assert!(
+            !is_self_repetition("换个话题聊聊今晚吃什么", &own),
+            "自己说新内容不受影响"
+        );
+    }
+    #[test]
+    fn punctuation_variants_still_count_as_repeat() {
+        let own = vec!["哈哈哈哈".to_string()];
+        assert!(
+            is_self_repetition("哈哈哈哈哈！", &own),
+            "标点与长度微调不改变雷同判定"
+        );
+    }
+    #[test]
+    fn dedupe_catches_similar_memory() {
+        let mem = vec![Memory {
+            id: "m".into(),
+            scope: "character_private".into(),
+            character_id: Some("c".into()),
+            group_id: None,
+            kind: "preference".into(),
+            content: "用户喜欢红茶".into(),
+            confidence: 0.8,
+            importance: 0.6,
+            created_at: 0,
+            updated_at: 0,
+            archived: false,
+            source: String::new(),
+        }];
+        assert!(dedupe_memories(&mem, "用户喜欢红茶"));
+        assert!(!dedupe_memories(&mem, "用户住在北京"));
+    }
+    fn mem(
+        id: &str,
+        owner: &str,
+        content: &str,
+        importance: f32,
+        confidence: f32,
+        updated_at: i64,
+    ) -> Memory {
+        Memory {
+            id: id.into(),
+            scope: "character_private".into(),
+            character_id: Some(owner.into()),
+            group_id: None,
+            kind: "preference".into(),
+            content: content.into(),
+            confidence,
+            importance,
+            created_at: updated_at,
+            updated_at,
+            archived: false,
+            source: String::new(),
+        }
+    }
+    #[test]
+    fn memory_decay_half_life_and_floor() {
+        assert!((memory_decay(0.0) - 1.0).abs() < 1e-6);
+        assert!((memory_decay(90.0) - 0.5).abs() < 0.01);
+        assert_eq!(memory_decay(100_000.0), 0.2);
+    }
+    #[test]
+    fn consolidate_merges_similar_within_same_owner() {
+        let now = 200 * 86_400;
+        let a = mem("a", "c", "用户喜欢红茶", 0.9, 0.9, now - 86_400);
+        let mut b = mem("b", "c", "用户喜欢红茶！", 0.3, 0.95, now - 5 * 86_400);
+        b.created_at = 1;
+        let other_owner = mem("x", "d", "用户喜欢红茶", 0.9, 0.9, now - 86_400);
+        let (kept, report) = consolidate(vec![a, b, other_owner], now);
+        assert_eq!(report.merged, 1);
+        assert_eq!(kept.len(), 2, "不同归属不合并");
+        let survivor = kept
+            .iter()
+            .find(|m| m.character_id.as_deref() == Some("c"))
+            .unwrap();
+        assert_eq!(survivor.id, "a", "保留有效分更高的一条");
+        assert_eq!(survivor.importance, 0.9);
+        assert_eq!(survivor.confidence, 0.95);
+        assert_eq!(survivor.created_at, 1, "吸收最早创建时间");
+    }
+    #[test]
+    fn consolidate_archives_stale_low_value_only() {
+        let now = 200 * 86_400;
+        let stale_low = mem("s", "c", "旧的不重要小事", 0.2, 0.5, now - 40 * 86_400);
+        let stale_high = mem("h", "c", "用户对花生严重过敏", 0.9, 0.9, now - 40 * 86_400);
+        let fresh_low = mem("f", "c", "刚记下的一件小事", 0.2, 0.5, now - 86_400);
+        let (kept, report) = consolidate(vec![stale_low, stale_high, fresh_low], now);
+        assert_eq!(report.archived, 1);
+        assert_eq!(report.kept, 2);
+        assert!(
+            kept.iter().find(|m| m.id == "s").unwrap().archived,
+            "超 30 天且低分才归档"
+        );
+        assert!(
+            !kept.iter().find(|m| m.id == "h").unwrap().archived,
+            "重要记忆不归档"
+        );
+        assert!(
+            !kept.iter().find(|m| m.id == "f").unwrap().archived,
+            "新记忆不归档"
+        );
+    }
+    #[test]
+    fn effective_score_prefers_recent() {
+        let now = 200 * 86_400;
+        let fresh = mem("f", "c", "甲", 0.6, 0.8, now);
+        let old = mem("o", "c", "乙", 0.6, 0.8, now - 180 * 86_400);
+        assert!(effective_memory_score(&fresh, now) > effective_memory_score(&old, now));
+    }
+    #[test]
+    fn chunk_text_overlaps_and_covers() {
+        let text: String = (0..2000)
+            .map(|i| char::from_u32(0x4e00 + (i % 100) as u32).unwrap())
+            .collect();
+        let chunks = chunk_text(&text, 800, 120);
+        assert!(chunks.len() >= 3);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 800));
+    }
+    #[test]
+    fn group_transcript_respects_budget() {
+        let h: Vec<GroupMessage> = (0..30)
+            .map(|i| GroupMessage {
+                id: format!("g{i}"),
+                sender_type: "character".into(),
+                sender_id: Some("c".into()),
+                sender_name: "角色".into(),
+                content: format!("第{i}句话内容比较长一点用来占用预算"),
+                attachments: vec![],
+                ts: None,
+                ..Default::default()
+            })
+            .collect();
+        let t = group_transcript(&h, 80);
+        assert!(!t.is_empty());
+        assert!(t.contains(&format!("第{}句", 29)));
+        assert!(estimate_tokens(&t) <= 200);
+    }
+    #[test]
+    fn removed_emoji_helpers_are_identity() {
+        assert_eq!(expand_builtin_emojis("plain text"), "plain text");
+        assert!(!contains_builtin_emoji("plain text"));
+        assert_eq!(with_emoji_system_hint("system", true), "system");
+    }
+    #[test]
+    fn layer_weights_parse_and_fallback() {
+        let w = layer_weights(&serde_json::json!({"persona":0.9,"knowledge":0.0}));
+        assert_eq!(w.persona, 0.9);
+        assert_eq!(w.knowledge, 0.0);
+        let d = layer_weights(&serde_json::json!({}));
+        assert_eq!(d.persona, 0.6);
+        assert_eq!(d.knowledge, 0.6);
+        let clamp = layer_weights(&serde_json::json!({"persona":5.0,"knowledge":-1.0}));
+        assert_eq!(clamp.persona, 1.0);
+        assert_eq!(clamp.knowledge, 0.0);
+    }
+    #[test]
+    fn layer_weights_accepts_string_tiers_and_rag_alias() {
+        // Seed data ships tiers as strings and uses the legacy `rag` key. Both must resolve,
+        // otherwise persona_emphasis (>=0.8) and RAG count silently run at the 0.6 default.
+        let seed = layer_weights(&serde_json::json!({"persona":"high","rag":"low","memory":"off"}));
+        assert_eq!(seed.persona, 0.9);
+        assert_eq!(seed.knowledge, 0.3);
+        assert!(persona_emphasis(seed.persona).contains("人设优先"));
+        let off = layer_weights(&serde_json::json!({"persona":"medium","rag":"off"}));
+        assert_eq!(off.persona, 0.6);
+        assert_eq!(off.knowledge, 0.0);
+        assert_eq!(rag_limit_for_weight(off.knowledge), 0);
+        // Numeric `knowledge` wins over any legacy `rag` when both present.
+        let both = layer_weights(&serde_json::json!({"knowledge":1.0,"rag":"off"}));
+        assert_eq!(both.knowledge, 1.0);
+        // Unrecognized string falls back to default, not zero.
+        let junk = layer_weights(&serde_json::json!({"persona":"bogus"}));
+        assert_eq!(junk.persona, 0.6);
+    }
+    #[test]
+    fn rag_limit_scales_with_weight() {
+        assert_eq!(rag_limit_for_weight(0.0), 0);
+        assert_eq!(rag_limit_for_weight(0.6), 4);
+        assert_eq!(rag_limit_for_weight(1.0), 6);
+    }
+    #[test]
+    fn persona_emphasis_only_when_strong() {
+        assert!(persona_emphasis(0.9).contains("人设优先"));
+        assert_eq!(persona_emphasis(0.6), "");
+        assert_eq!(persona_emphasis(0.0), "");
+    }
+    #[test]
+    fn language_directive_maps_all_modes() {
+        assert!(language_directive("zh").contains("简体中文"));
+        assert!(language_directive("en").contains("English"));
+        assert!(language_directive("follow").contains("相同的语言"));
+        assert!(language_directive("xx").contains("简体中文"));
+    }
+    #[test]
+    fn natural_plan_puts_mention_first_and_keeps_others() {
+        let members = vec![
+            ("a".into(), "Alice".into()),
+            ("b".into(), "Bob".into()),
+            ("c".into(), "Carol".into()),
+        ];
+        let ids = vec!["a".into(), "b".into(), "c".into()];
+        let plan = plan_natural_speaker_ids(
+            &ids,
+            &members,
+            "@Bob 你怎么看",
+            1,
+            "sequential",
+            None,
+            0,
+            false,
+        );
+        assert_eq!(plan[0], "b");
+        assert!(plan.contains(&"a".into()) && plan.contains(&"c".into()));
+        assert_eq!(plan.len(), 3);
+    }
+    #[test]
+    fn natural_plan_multi_mention_order() {
+        let members = vec![("a".into(), "Alice".into()), ("b".into(), "Bob".into())];
+        let ids = vec!["a".into(), "b".into()];
+        let plan = plan_natural_speaker_ids(
+            &ids,
+            &members,
+            "先问 @Alice 再问 @Bob",
+            1,
+            "sequential",
+            None,
+            0,
+            false,
+        );
+        assert_eq!(plan[0], "a");
+        assert_eq!(plan[1], "b");
+    }
+    #[test]
+    fn quieter_mode_only_mentioned_reply() {
+        let members = vec![
+            ("a".into(), "Alice".into()),
+            ("b".into(), "Bob".into()),
+            ("c".into(), "Carol".into()),
+        ];
+        let ids = vec!["a".into(), "b".into(), "c".into()];
+        // Quieter + a mention: only the mentioned member replies, no interjections.
+        let quiet = plan_natural_speaker_ids(
+            &ids,
+            &members,
+            "@Bob 你怎么看",
+            1,
+            "sequential",
+            None,
+            0,
+            true,
+        );
+        assert_eq!(quiet, vec!["b".to_string()]);
+        // Quieter but nobody mentioned: falls back to everyone (behavior unchanged).
+        let none =
+            plan_natural_speaker_ids(&ids, &members, "大家好", 1, "sequential", None, 0, true);
+        assert_eq!(none.len(), 3);
+        // Not quieter + a mention: others still interject (mentioned leads).
+        let loud = plan_natural_speaker_ids(
+            &ids,
+            &members,
+            "@Bob 你怎么看",
+            1,
+            "sequential",
+            None,
+            0,
+            false,
+        );
+        assert_eq!(loud[0], "b");
+        assert_eq!(loud.len(), 3);
+    }
+    fn signal(id: &str, topic: f32, related: bool, has_history: bool) -> MemberSignal {
+        MemberSignal {
+            id: id.into(),
+            topic_score: topic,
+            related_to_last: related,
+            has_history,
+        }
+    }
+    #[test]
+    fn natural_flow_semantic_ranks_and_silences_offtopic() {
+        let members = vec![
+            ("a".into(), "Alice".into()),
+            ("b".into(), "Bob".into()),
+            ("c".into(), "Carol".into()),
+        ];
+        let ids: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        let signals = vec![
+            signal("a", 0.10, true, true), // 话题分低但与上一位发言者有关系记忆 → 豁免裁剪
+            signal("b", 0.50, false, true), // 语义贴合话题 → 榜首
+            signal("c", 0.10, false, true), // 明显跑题（低于榜首 60% 且低于下限）→ 沉默
+        ];
+        let plan = plan_natural_flow_ids(
+            &ids,
+            &members,
+            "晚饭吃什么",
+            1,
+            "sequential",
+            None,
+            0,
+            false,
+            &signals,
+            true,
+        );
+        assert_eq!(
+            plan,
+            vec!["b".to_string(), "a".to_string()],
+            "话题最贴的最先、关系成员保留、跑题者沉默"
+        );
+    }
+    #[test]
+    fn natural_flow_semantic_floor_and_newcomer_exemption() {
+        let members = vec![
+            ("a".into(), "Alice".into()),
+            ("b".into(), "Bob".into()),
+            ("c".into(), "Carol".into()),
+        ];
+        let ids: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        // 榜首都没过绝对下限（大家都在闲聊）→ 不裁剪
+        let low = vec![
+            signal("a", 0.10, false, true),
+            signal("b", 0.08, false, true),
+            signal("c", 0.0, false, true),
+        ];
+        assert_eq!(
+            plan_natural_flow_ids(
+                &ids,
+                &members,
+                "随便聊聊",
+                1,
+                "sequential",
+                None,
+                0,
+                false,
+                &low,
+                true
+            )
+            .len(),
+            3
+        );
+        // 新成员没有发言历史 → 豁免裁剪，不会永久沉默
+        let newcomer = vec![
+            signal("a", 0.60, false, true),
+            signal("b", 0.0, false, false),
+            signal("c", 0.05, false, true),
+        ];
+        let plan = plan_natural_flow_ids(
+            &ids,
+            &members,
+            "聊聊健身",
+            1,
+            "sequential",
+            None,
+            0,
+            false,
+            &newcomer,
+            true,
+        );
+        assert!(plan.contains(&"b".to_string()), "新成员保留");
+        assert!(!plan.contains(&"c".to_string()), "有历史且跑题的成员沉默");
+    }
+    #[test]
+    fn natural_flow_lexical_mode_sorts_but_never_silences() {
+        let members = vec![("a".into(), "Alice".into()), ("b".into(), "Bob".into())];
+        let ids: Vec<String> = vec!["a".into(), "b".into()];
+        // 词面模式（未配置 embedding）：实测词面相似度无区分度，只排序、绝不裁剪
+        let signals = vec![signal("a", 0.0, false, true), signal("b", 0.9, false, true)];
+        let plan = plan_natural_flow_ids(
+            &ids,
+            &members,
+            "新话题开张",
+            2,
+            "sequential",
+            None,
+            0,
+            false,
+            &signals,
+            false,
+        );
+        assert_eq!(plan.len(), 4, "非语义模式不裁剪，按轮数重复全员");
+        assert_eq!(plan[0], "b", "但仍按话题分排序");
+    }
+    #[test]
+    fn natural_flow_mention_still_first_and_quieter_wins() {
+        let members = vec![
+            ("a".into(), "Alice".into()),
+            ("b".into(), "Bob".into()),
+            ("c".into(), "Carol".into()),
+        ];
+        let ids: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        let signals = vec![
+            signal("a", 0.5, true, true),
+            signal("b", 0.0, false, true),
+            signal("c", 0.0, false, true),
+        ];
+        let plan = plan_natural_flow_ids(
+            &ids,
+            &members,
+            "@Carol 红茶哪种好",
+            1,
+            "sequential",
+            None,
+            0,
+            false,
+            &signals,
+            false,
+        );
+        assert_eq!(plan[0], "c", "点名成员永远最先");
+        assert!(plan.contains(&"a".to_string()));
+        let quiet = plan_natural_flow_ids(
+            &ids,
+            &members,
+            "@Carol 红茶哪种好",
+            1,
+            "sequential",
+            None,
+            0,
+            true,
+            &signals,
+            false,
+        );
+        assert_eq!(
+            quiet,
+            vec!["c".to_string()],
+            "更安静叠加时只有被点名的人回应"
+        );
+    }
+    #[test]
+    fn topic_affinity_matches_shared_words_only() {
+        // 记录实测结论：词面相似度只在复读同词时有效（"红茶"对"红茶"），
+        // 语义级同话题（"烧烤店"对"火锅"）词面为 0——这就是裁剪只信语义分的原因。
+        assert!(topic_affinity("红茶哪种好", &["我们聊红茶吧".into()]) > 0.06);
+        assert_eq!(
+            topic_affinity("有没有好吃的烧烤店", &["今晚吃了火锅毛肚绝了".into()]),
+            0.0
+        );
+    }
+    #[test]
+    fn natural_flow_hint_only_when_enabled() {
+        assert!(natural_flow_hint(true).contains("话题"));
+        assert_eq!(natural_flow_hint(false), "");
     }
     #[test]
     fn group_turn_prompt_defaults_to_natural_reply() {
@@ -909,68 +1726,170 @@ mod tests { use super::*;
         assert_eq!(
             prompt.matches('@').count(),
             1,
-            "不要反复强化 @，以免模型机械点名");}
- #[test] fn parse_memory_candidates_tolerates_fences_and_junk(){
-  let raw="好的，以下是提取结果：\n```json\n[{\"kind\":\"preference\",\"content\":\"用户喜欢红茶\",\"confidence\":0.9},{\"kind\":\"奇怪类型\",\"content\":\"用户下月搬去上海\"},{\"kind\":\"event\",\"content\":\"\"}]\n```";
-  let out=parse_memory_candidates(raw);
-  assert_eq!(out.len(),2,"空内容被丢弃");
-  assert_eq!(out[0],("preference".into(),"用户喜欢红茶".into(),0.9));
-  assert_eq!(out[1].0,"user_fact","未知 kind 归为 user_fact");
-  assert_eq!(out[1].2,0.7,"缺省置信度 0.7");
- }
- #[test] fn parse_memory_candidates_caps_and_rejects_garbage(){
-  assert!(parse_memory_candidates("模型拒绝了，没有 JSON").is_empty());
-  assert!(parse_memory_candidates("[]").is_empty());
-  let many:String=format!("[{}]",(0..9).map(|i|format!("{{\"kind\":\"event\",\"content\":\"事件{i}\",\"confidence\":2.0}}")).collect::<Vec<_>>().join(","));
-  let out=parse_memory_candidates(&many);
-  assert_eq!(out.len(),5,"最多 5 条");
-  assert_eq!(out[0].2,1.0,"置信度被截到 1.0");
- }
- #[test] fn summary_polish_threshold_and_cleaning(){
-  assert!(!needs_summary_polish(0,0));
-  assert!(!needs_summary_polish(7,0));
-  assert!(needs_summary_polish(8,0));
-  assert!(!needs_summary_polish(15,8));
-  assert!(needs_summary_polish(16,8));
-  assert_eq!(clean_summary_output("```\n「用户在学做菜」\n```",800),Some("用户在学做菜".to_string()));
-  assert!(clean_summary_output("  \n",800).is_none());
-  assert_eq!(clean_summary_output("很长的摘要",3),Some("很长的".to_string()));
-  assert!(clean_summary_output("抱歉，我无法总结这段内容。",800).is_none(),"拒答不能存成摘要");
-  assert!(clean_summary_output("I'm sorry, but I can't do that.",800).is_none());
- }
- #[test] fn direct_preview_rules(){
-  let greeting_only=vec![ChatMessage{role:"assistant".into(),content:"你好".into(),ts:Some(1),..Default::default()}];
-  assert!(direct_preview(&greeting_only).is_none(),"仅开场白视为空会话");
-  let mixed=vec![
-   ChatMessage{role:"user".into(),content:"在吗".into(),ts:Some(1_784_175_370_630),..Default::default()},
-   ChatMessage{role:"assistant".into(),content:"".into(),attachments:vec![crate::models::MessageAttachment{id:"a".into(),name:"p.png".into(),mime:"image/png".into(),path:"x".into(),size:None,}],ts:Some(2),..Default::default()},
-  ];
-  let(sender,text,ts)=direct_preview(&mixed).unwrap();
-  assert_eq!(sender,"character");assert_eq!(text,"【图片】");assert_eq!(ts,Some(2));
-  let user_last=vec![ChatMessage{role:"user".into(),content:"哈喽".into(),ts:Some(1_784_175_370_630),..Default::default()}];
-  let(s2,_,ts2)=direct_preview(&user_last).unwrap();
-  assert_eq!(s2,"user");assert_eq!(ts2,Some(1_784_175_370),"毫秒时间戳归一化为秒");
- }
- #[test] fn group_preview_skips_placeholders(){
-  let h=vec![
-   GroupMessage{id:"1".into(),sender_type:"user".into(),sender_id:None,sender_name:"我".into(),content:"大家好".into(),ts:Some(1),..Default::default()},
-   GroupMessage{id:"2".into(),sender_type:"character".into(),sender_id:Some("a".into()),sender_name:"Alice".into(),content:"（保持沉默）".into(),ts:Some(2),..Default::default()},
-  ];
-  let(sender_type,name,text,_)=group_preview(&h).unwrap();
-  assert_eq!(sender_type,"user");assert_eq!(name,"我");assert_eq!(text,"大家好");
- }
- #[test] fn search_snippet_windows_counts_and_cases(){
-  assert!(search_snippet("完全无关的内容","红茶",12).is_none());
-  let long=format!("{}红茶很好喝{}红茶再来一杯","前面一大段无关文字这里继续铺垫足够长度","中间隔开一些文字然后");
-  let(snippet,count)=search_snippet(&long,"红茶",6).unwrap();
-  assert_eq!(count,2);
-  assert!(snippet.starts_with('…')&&snippet.ends_with('…'),"两端裁剪加省略号: {snippet}");
-  assert!(snippet.contains("红茶"));
-  let(en,_)=search_snippet("Hello TEA time","tea",4).unwrap();
-  assert!(en.contains("TEA"),"保留原文大小写: {en}");
- }
- #[test] fn vision_whitelist_and_deepseek_default(){assert!(!supports_vision("deepseek-chat"));assert!(!supports_vision("deepseek-reasoner"));assert!(!supports_vision("deepseek-v4-flash"));
+            "不要反复强化 @，以免模型机械点名"
+        );
+    }
+    #[test]
+    fn parse_memory_candidates_tolerates_fences_and_junk() {
+        let raw="好的，以下是提取结果：\n```json\n[{\"kind\":\"preference\",\"content\":\"用户喜欢红茶\",\"confidence\":0.9},{\"kind\":\"奇怪类型\",\"content\":\"用户下月搬去上海\"},{\"kind\":\"event\",\"content\":\"\"}]\n```";
+        let out = parse_memory_candidates(raw);
+        assert_eq!(out.len(), 2, "空内容被丢弃");
+        assert_eq!(out[0], ("preference".into(), "用户喜欢红茶".into(), 0.9));
+        assert_eq!(out[1].0, "user_fact", "未知 kind 归为 user_fact");
+        assert_eq!(out[1].2, 0.7, "缺省置信度 0.7");
+    }
+    #[test]
+    fn parse_memory_candidates_caps_and_rejects_garbage() {
+        assert!(parse_memory_candidates("模型拒绝了，没有 JSON").is_empty());
+        assert!(parse_memory_candidates("[]").is_empty());
+        let many: String = format!(
+            "[{}]",
+            (0..9)
+                .map(|i| format!(
+                    "{{\"kind\":\"event\",\"content\":\"事件{i}\",\"confidence\":2.0}}"
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let out = parse_memory_candidates(&many);
+        assert_eq!(out.len(), 5, "最多 5 条");
+        assert_eq!(out[0].2, 1.0, "置信度被截到 1.0");
+    }
+    #[test]
+    fn summary_polish_threshold_and_cleaning() {
+        assert!(!needs_summary_polish(0, 0));
+        assert!(!needs_summary_polish(7, 0));
+        assert!(needs_summary_polish(8, 0));
+        assert!(!needs_summary_polish(15, 8));
+        assert!(needs_summary_polish(16, 8));
+        assert_eq!(
+            clean_summary_output("```\n「用户在学做菜」\n```", 800),
+            Some("用户在学做菜".to_string())
+        );
+        assert!(clean_summary_output("  \n", 800).is_none());
+        assert_eq!(
+            clean_summary_output("很长的摘要", 3),
+            Some("很长的".to_string())
+        );
+        assert!(
+            clean_summary_output("抱歉，我无法总结这段内容。", 800).is_none(),
+            "拒答不能存成摘要"
+        );
+        assert!(clean_summary_output("I'm sorry, but I can't do that.", 800).is_none());
+    }
+    #[test]
+    fn direct_preview_rules() {
+        let greeting_only = vec![ChatMessage {
+            role: "assistant".into(),
+            content: "你好".into(),
+            ts: Some(1),
+            ..Default::default()
+        }];
+        assert!(
+            direct_preview(&greeting_only).is_none(),
+            "仅开场白视为空会话"
+        );
+        let mixed = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "在吗".into(),
+                ts: Some(1_784_175_370_630),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "".into(),
+                attachments: vec![crate::models::MessageAttachment {
+                    id: "a".into(),
+                    name: "p.png".into(),
+                    mime: "image/png".into(),
+                    path: "x".into(),
+                    size: None,
+                }],
+                ts: Some(2),
+                ..Default::default()
+            },
+        ];
+        let (sender, text, ts) = direct_preview(&mixed).unwrap();
+        assert_eq!(sender, "character");
+        assert_eq!(text, "【图片】");
+        assert_eq!(ts, Some(2));
+        let user_last = vec![ChatMessage {
+            role: "user".into(),
+            content: "哈喽".into(),
+            ts: Some(1_784_175_370_630),
+            ..Default::default()
+        }];
+        let (s2, _, ts2) = direct_preview(&user_last).unwrap();
+        assert_eq!(s2, "user");
+        assert_eq!(ts2, Some(1_784_175_370), "毫秒时间戳归一化为秒");
+    }
+    #[test]
+    fn group_preview_skips_placeholders() {
+        let h = vec![
+            GroupMessage {
+                id: "1".into(),
+                sender_type: "user".into(),
+                sender_id: None,
+                sender_name: "我".into(),
+                content: "大家好".into(),
+                ts: Some(1),
+                ..Default::default()
+            },
+            GroupMessage {
+                id: "2".into(),
+                sender_type: "character".into(),
+                sender_id: Some("a".into()),
+                sender_name: "Alice".into(),
+                content: "（保持沉默）".into(),
+                ts: Some(2),
+                ..Default::default()
+            },
+        ];
+        let (sender_type, name, text, _) = group_preview(&h).unwrap();
+        assert_eq!(sender_type, "user");
+        assert_eq!(name, "我");
+        assert_eq!(text, "大家好");
+    }
+    #[test]
+    fn search_snippet_windows_counts_and_cases() {
+        assert!(search_snippet("完全无关的内容", "红茶", 12).is_none());
+        let long = format!(
+            "{}红茶很好喝{}红茶再来一杯",
+            "前面一大段无关文字这里继续铺垫足够长度", "中间隔开一些文字然后"
+        );
+        let (snippet, count) = search_snippet(&long, "红茶", 6).unwrap();
+        assert_eq!(count, 2);
+        assert!(
+            snippet.starts_with('…') && snippet.ends_with('…'),
+            "两端裁剪加省略号: {snippet}"
+        );
+        assert!(snippet.contains("红茶"));
+        let (en, _) = search_snippet("Hello TEA time", "tea", 4).unwrap();
+        assert!(en.contains("TEA"), "保留原文大小写: {en}");
+    }
+    #[test]
+    fn vision_whitelist_and_deepseek_default() {
+        assert!(!supports_vision("deepseek-chat"));
+        assert!(!supports_vision("deepseek-reasoner"));
+        assert!(!supports_vision("deepseek-v4-flash"));
         assert!(!supports_vision("deepseek-v4-pro"));
-        assert!(supports_vision("gpt-4o-mini"));assert!(supports_vision("gemini-2.0-flash"));assert!(supports_vision("qwen-vl-max"));assert!(!supports_vision("qwen-plus"));}
- #[test] fn no_vision_hint_mentions_files(){let atts=vec![crate::models::MessageAttachment{id:"1".into(),name:"a.png".into(),mime:"image/png".into(),path:"x".into(),size:Some(1),}];let h=no_vision_image_hint(&atts,true);assert!(h.contains("a.png"));assert!(h.contains("没有视觉能力"));}
+        assert!(supports_vision("gpt-4o-mini"));
+        assert!(supports_vision("gemini-2.0-flash"));
+        assert!(supports_vision("qwen-vl-max"));
+        assert!(!supports_vision("qwen-plus"));
+    }
+    #[test]
+    fn no_vision_hint_mentions_files() {
+        let atts = vec![crate::models::MessageAttachment {
+            id: "1".into(),
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            path: "x".into(),
+            size: Some(1),
+        }];
+        let h = no_vision_image_hint(&atts, true);
+        assert!(h.contains("a.png"));
+        assert!(h.contains("没有视觉能力"));
+    }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 工程质量门禁：Rust 源码统一 `rustfmt`；`verify:all` 纳入 `cargo fmt --check` 与严格 Clippy；CI 增加官方 npm 生产依赖审计、Rust advisory job 与 Dependabot 更新配置。
+
 ## 3.2.0 - 2026-08-19
 
 - 3.2.0 IM 体验切片：主壳层改为黑白工作台与蓝色操作反馈，侧栏收紧为联系人/群聊会话列表，消息区去掉暖纸渐变与过重悬浮阴影，角色身份线保留群聊可扫读性。

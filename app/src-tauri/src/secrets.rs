@@ -37,7 +37,9 @@ fn fallback_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(config_dir(app)?.join(FALLBACK_FILE))
 }
 fn read_fallback(app: &AppHandle) -> HashMap<String, String> {
-    fallback_path(app).map(|p| read_json(&p)).unwrap_or_default()
+    fallback_path(app)
+        .map(|p| read_json(&p))
+        .unwrap_or_default()
 }
 fn write_fallback(app: &AppHandle, map: &HashMap<String, String>) -> Result<(), String> {
     write_json(&fallback_path(app)?, map, "凭据")
@@ -107,15 +109,26 @@ fn base64_encode(data: &[u8]) -> String {
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
         out.push(B64[((n >> 18) & 63) as usize] as char);
         out.push(B64[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            B64[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
 
 pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> { B64.iter().position(|&x| x == c).map(|p| p as u32) };
-    let clean: Vec<u8> = s.bytes().filter(|&b| b != b'=' && !b.is_ascii_whitespace()).collect();
+    let clean: Vec<u8> = s
+        .bytes()
+        .filter(|&b| b != b'=' && !b.is_ascii_whitespace())
+        .collect();
     let mut out = Vec::new();
     for chunk in clean.chunks(4) {
         let mut n = 0u32;
@@ -138,7 +151,7 @@ mod tests {
     use super::*;
     #[test]
     fn obfuscation_roundtrips() {
-for s in ["sk-abc123", "", "带中文的密钥", "a"] {
+        for s in ["sk-abc123", "", "带中文的密钥", "a"] {
             assert_eq!(deobfuscate(&obfuscate(s)).unwrap(), s);
         }
     }

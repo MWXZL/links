@@ -34,72 +34,258 @@ pub(crate) fn test_app() -> tauri::App<tauri::test::MockRuntime> {
         .expect("构建 mock 应用失败")
 }
 
-const EXAMPLE_CHARACTERS_JSON:&str=include_str!("../../characters/examples.json");
-const EXAMPLE_SEED_MARKER:&str="example_characters_v4.seeded";
-const RETIRED_EXAMPLE_IDS:&[&str]=&["example-zhao-tiezui","example-xiaoman"];
+const EXAMPLE_CHARACTERS_JSON: &str = include_str!("../../characters/examples.json");
+const EXAMPLE_SEED_MARKER: &str = "example_characters_v4.seeded";
+const RETIRED_EXAMPLE_IDS: &[&str] = &["example-zhao-tiezui", "example-xiaoman"];
 pub(crate) const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
 pub(crate) const DEEPSEEK_LEGACY_CHAT_URL: &str = "https://api.deepseek.com/chat/completions";
 pub(crate) const DEEPSEEK_DEFAULT_MODEL: &str = "deepseek-v4-flash";
-fn path(app:&AppHandle,name:&str)->Result<std::path::PathBuf,String>{data_path(app,name)}
+fn path(app: &AppHandle, name: &str) -> Result<std::path::PathBuf, String> {
+    data_path(app, name)
+}
 
-fn default_providers()->Vec<AiProvider>{vec![
- AiProvider{id:"deepseek".into(),name:"DeepSeek".into(),api_url: DEEPSEEK_BASE_URL.into(),default_model: DEEPSEEK_DEFAULT_MODEL.into(),api_key:String::new(),enabled:true,},
- AiProvider{id:"openai".into(),name:"OpenAI".into(),api_url:"https://api.openai.com/v1/chat/completions".into(),default_model:"gpt-4o-mini".into(),api_key:String::new(),enabled:true,},
- AiProvider{id:"gemini".into(),name:"Gemini 兼容接口".into(),api_url:"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions".into(),default_model:"gemini-2.0-flash".into(),api_key:String::new(),enabled:true,},
- AiProvider{id:"moonshot".into(),name:"Kimi / Moonshot".into(),api_url:"https://api.moonshot.cn/v1/chat/completions".into(),default_model:"moonshot-v1-8k".into(),api_key:String::new(),enabled:true,},
- AiProvider{id:"qwen".into(),name:"通义千问 / DashScope".into(),api_url:"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions".into(),default_model:"qwen-plus".into(),api_key:String::new(),enabled:true,},
- AiProvider{id:"siliconflow".into(),name:"SiliconFlow".into(),api_url:"https://api.siliconflow.cn/v1/chat/completions".into(),default_model:"deepseek-ai/DeepSeek-V3".into(),api_key:String::new(),enabled:true,},
- AiProvider{id:"custom".into(),name:"自定义兼容接口".into(),api_url:String::new(),default_model:String::new(),api_key:String::new(),enabled:false,},
-]}
+fn default_providers() -> Vec<AiProvider> {
+    vec![
+        AiProvider {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            api_url: DEEPSEEK_BASE_URL.into(),
+            default_model: DEEPSEEK_DEFAULT_MODEL.into(),
+            api_key: String::new(),
+            enabled: true,
+        },
+        AiProvider {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            api_url: "https://api.openai.com/v1/chat/completions".into(),
+            default_model: "gpt-4o-mini".into(),
+            api_key: String::new(),
+            enabled: true,
+        },
+        AiProvider {
+            id: "gemini".into(),
+            name: "Gemini 兼容接口".into(),
+            api_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                .into(),
+            default_model: "gemini-2.0-flash".into(),
+            api_key: String::new(),
+            enabled: true,
+        },
+        AiProvider {
+            id: "moonshot".into(),
+            name: "Kimi / Moonshot".into(),
+            api_url: "https://api.moonshot.cn/v1/chat/completions".into(),
+            default_model: "moonshot-v1-8k".into(),
+            api_key: String::new(),
+            enabled: true,
+        },
+        AiProvider {
+            id: "qwen".into(),
+            name: "通义千问 / DashScope".into(),
+            api_url: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions".into(),
+            default_model: "qwen-plus".into(),
+            api_key: String::new(),
+            enabled: true,
+        },
+        AiProvider {
+            id: "siliconflow".into(),
+            name: "SiliconFlow".into(),
+            api_url: "https://api.siliconflow.cn/v1/chat/completions".into(),
+            default_model: "deepseek-ai/DeepSeek-V3".into(),
+            api_key: String::new(),
+            enabled: true,
+        },
+        AiProvider {
+            id: "custom".into(),
+            name: "自定义兼容接口".into(),
+            api_url: String::new(),
+            default_model: String::new(),
+            api_key: String::new(),
+            enabled: false,
+        },
+    ]
+}
 
 /// 把 provider 列表写回 JSON——key 一律清空，绝不明文落盘（真正的 key 在 secrets 层）。
-fn write_providers_json(app:&AppHandle,list:&[AiProvider])->Result<(),String>{
- let sanitized:Vec<AiProvider> =list.iter().map(|p|AiProvider{api_key:String::new(),..p.clone()}).collect();
- write_json(&path(app,"ai_providers.json")?,&sanitized,"AI 接口")
+fn write_providers_json(app: &AppHandle, list: &[AiProvider]) -> Result<(), String> {
+    let sanitized: Vec<AiProvider> = list
+        .iter()
+        .map(|p| AiProvider {
+            api_key: String::new(),
+            ..p.clone()
+        })
+        .collect();
+    write_json(&path(app, "ai_providers.json")?, &sanitized, "AI 接口")
 }
-fn ensure_providers(app:&AppHandle)->Result<Vec<AiProvider>,String>{
- let p=path(app,"ai_providers.json")?; let mut providers:Vec<AiProvider> =read_json_checked(&p)?;
- let mut json_dirty=false;
- if providers.is_empty(){providers=default_providers();let legacy=path(app,"deepseek_key.txt")?;if let Ok(key)=fs::read_to_string(&legacy){let key=key.trim();if !key.is_empty(){secrets::set_secret(app,"deepseek",key)?;let _=fs::remove_file(&legacy);}}json_dirty=true;}
- // 迁移：若 JSON 里仍有历史明文 key，移入 secrets 并清空 JSON 字段。
- for prov in providers.iter_mut(){
-  if !prov.api_key.trim().is_empty(){secrets::set_secret(app,&prov.id,prov.api_key.trim())?;prov.api_key=String::new();json_dirty=true;}
- }
- if json_dirty{write_providers_json(app,&providers)?;}
- // 从 secrets 层注水 key（内存中使用，不落 JSON）。
- for prov in providers.iter_mut(){if let Some(k)=secrets::get_secret(app,&prov.id){prov.api_key=k;}}
- Ok(providers)
+fn ensure_providers(app: &AppHandle) -> Result<Vec<AiProvider>, String> {
+    let p = path(app, "ai_providers.json")?;
+    let mut providers: Vec<AiProvider> = read_json_checked(&p)?;
+    let mut json_dirty = false;
+    if providers.is_empty() {
+        providers = default_providers();
+        let legacy = path(app, "deepseek_key.txt")?;
+        if let Ok(key) = fs::read_to_string(&legacy) {
+            let key = key.trim();
+            if !key.is_empty() {
+                secrets::set_secret(app, "deepseek", key)?;
+                let _ = fs::remove_file(&legacy);
+            }
+        }
+        json_dirty = true;
+    }
+    // 迁移：若 JSON 里仍有历史明文 key，移入 secrets 并清空 JSON 字段。
+    for prov in providers.iter_mut() {
+        if !prov.api_key.trim().is_empty() {
+            secrets::set_secret(app, &prov.id, prov.api_key.trim())?;
+            prov.api_key = String::new();
+            json_dirty = true;
+        }
+    }
+    if json_dirty {
+        write_providers_json(app, &providers)?;
+    }
+    // 从 secrets 层注水 key（内存中使用，不落 JSON）。
+    for prov in providers.iter_mut() {
+        if let Some(k) = secrets::get_secret(app, &prov.id) {
+            prov.api_key = k;
+        }
+    }
+    Ok(providers)
 }
-fn provider_views(list:Vec<AiProvider>)->Vec<AiProviderView>{list.into_iter().map(|p|AiProviderView{id:p.id,name:p.name,api_url:p.api_url,default_model:p.default_model,enabled:p.enabled,has_api_key:!p.api_key.trim().is_empty(),}).collect()}
-fn configured_provider(app:&AppHandle,id:&str)->Result<AiProvider,String>{let p=ensure_providers(app)?.into_iter().find(|x|x.id==id).ok_or_else(||format!("找不到 AI 接口：{id}"))?;if !p.enabled{return Err(format!("AI 接口「{}」已停用",p.name));}
-if p.api_url.trim().is_empty(){return Err(format!("AI 接口「{}」没有配置请求地址",p.name));}
-if p.api_key.trim().is_empty()&&!p.api_url.contains("localhost")&&!p.api_url.contains("127.0.0.1"){return Err(format!("AI 接口「{}」还没有配置 API Key",p.name));}Ok(p)}
+fn provider_views(list: Vec<AiProvider>) -> Vec<AiProviderView> {
+    list.into_iter()
+        .map(|p| AiProviderView {
+            id: p.id,
+            name: p.name,
+            api_url: p.api_url,
+            default_model: p.default_model,
+            enabled: p.enabled,
+            has_api_key: !p.api_key.trim().is_empty(),
+        })
+        .collect()
+}
+fn configured_provider(app: &AppHandle, id: &str) -> Result<AiProvider, String> {
+    let p = ensure_providers(app)?
+        .into_iter()
+        .find(|x| x.id == id)
+        .ok_or_else(|| format!("找不到 AI 接口：{id}"))?;
+    if !p.enabled {
+        return Err(format!("AI 接口「{}」已停用", p.name));
+    }
+    if p.api_url.trim().is_empty() {
+        return Err(format!("AI 接口「{}」没有配置请求地址", p.name));
+    }
+    if p.api_key.trim().is_empty()
+        && !p.api_url.contains("localhost")
+        && !p.api_url.contains("127.0.0.1")
+    {
+        return Err(format!("AI 接口「{}」还没有配置 API Key", p.name));
+    }
+    Ok(p)
+}
 
-fn ensure_example_character(app:&AppHandle)->Result<(),String>{let marker=path(app,EXAMPLE_SEED_MARKER)?;if marker.exists(){return Ok(());}let p=path(app,"characters.json")?;let mut list:Vec<Character> =read_json(&p);let before=list.len();list.retain(|c|!RETIRED_EXAMPLE_IDS.contains(&c.id.as_str()));let mut changed=list.len()!=before;let examples:Vec<Character> =serde_json::from_str(EXAMPLE_CHARACTERS_JSON).map_err(|e|format!("读取示例角色失败: {e}"))?;for ex in examples{if !list.iter().any(|c|c.id==ex.id){list.push(ex);changed=true;}}if changed{write_json(&p,&list,"角色")?;}for legacy in ["example_characters_v2.seeded","example_characters_v3.seeded",]{let legacy_path=path(app,legacy)?;if legacy_path.exists(){let _=fs::remove_file(legacy_path);}}fs::write(marker,"seeded once").map_err(|e|format!("写入示例标记失败: {e}"))}
-fn read_characters(app:&AppHandle)->Result<Vec<Character>,String>{ensure_example_character(app)?;read_json_checked(&path(app,"characters.json")?)}
-fn write_characters(app:&AppHandle,v:&[Character])->Result<(),String>{write_json(&path(app,"characters.json")?,v,"角色")}
-fn load_character(app:&AppHandle,id:&str)->Result<Character,String>{read_characters(app)?.into_iter().find(|c|c.id==id).ok_or_else(||format!("找不到角色：{id}"))}
-
-#[tauri::command] fn list_characters(app:AppHandle)->Result<Vec<Character>,String>{read_characters(&app)}
-#[tauri::command] fn save_character(app:AppHandle,mut character:Character)->Result<Vec<Character>,String>{
- if character.name.trim().is_empty(){return Err("角色名称不能为空".into());}
- if character.provider_id.trim().is_empty(){character.provider_id=default_provider_id();}
- if character.model.trim().is_empty(){character.model=configured_provider(&app,&character.provider_id).map(|p|p.default_model).unwrap_or_default();}character.temperature=character.temperature.clamp(0.0,2.0);character.memory_strength=character.memory_strength.clamp(0.0,1.0);character.context_budget=character.context_budget.clamp(1000,128000);
- let mut list=read_characters(&app)?;if let Some(x)=list.iter_mut().find(|x|x.id==character.id){*x=character}else{list.push(character)}write_characters(&app,&list)?;Ok(list)
+fn ensure_example_character(app: &AppHandle) -> Result<(), String> {
+    let marker = path(app, EXAMPLE_SEED_MARKER)?;
+    if marker.exists() {
+        return Ok(());
+    }
+    let p = path(app, "characters.json")?;
+    let mut list: Vec<Character> = read_json(&p);
+    let before = list.len();
+    list.retain(|c| !RETIRED_EXAMPLE_IDS.contains(&c.id.as_str()));
+    let mut changed = list.len() != before;
+    let examples: Vec<Character> = serde_json::from_str(EXAMPLE_CHARACTERS_JSON)
+        .map_err(|e| format!("读取示例角色失败: {e}"))?;
+    for ex in examples {
+        if !list.iter().any(|c| c.id == ex.id) {
+            list.push(ex);
+            changed = true;
+        }
+    }
+    if changed {
+        write_json(&p, &list, "角色")?;
+    }
+    for legacy in [
+        "example_characters_v2.seeded",
+        "example_characters_v3.seeded",
+    ] {
+        let legacy_path = path(app, legacy)?;
+        if legacy_path.exists() {
+            let _ = fs::remove_file(legacy_path);
+        }
+    }
+    fs::write(marker, "seeded once").map_err(|e| format!("写入示例标记失败: {e}"))
 }
-#[tauri::command] fn delete_character(app:AppHandle,id:String)->Result<Vec<Character>,String>{
- let mut list=read_characters(&app)?;list.retain(|c|c.id!=id);write_characters(&app,&list)?;
- let cp=path(&app,"conversations.json")?;let mut conv:HashMap<String,Vec<ChatMessage>> =read_json_checked(&cp)?;conv.remove(&id);write_json(&cp,&conv,"对话")?;
+fn read_characters(app: &AppHandle) -> Result<Vec<Character>, String> {
+    ensure_example_character(app)?;
+    read_json_checked(&path(app, "characters.json")?)
+}
+fn write_characters(app: &AppHandle, v: &[Character]) -> Result<(), String> {
+    write_json(&path(app, "characters.json")?, v, "角色")
+}
+fn load_character(app: &AppHandle, id: &str) -> Result<Character, String> {
+    read_characters(app)?
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| format!("找不到角色：{id}"))
+}
+
+#[tauri::command]
+fn list_characters(app: AppHandle) -> Result<Vec<Character>, String> {
+    read_characters(&app)
+}
+#[tauri::command]
+fn save_character(app: AppHandle, mut character: Character) -> Result<Vec<Character>, String> {
+    if character.name.trim().is_empty() {
+        return Err("角色名称不能为空".into());
+    }
+    if character.provider_id.trim().is_empty() {
+        character.provider_id = default_provider_id();
+    }
+    if character.model.trim().is_empty() {
+        character.model = configured_provider(&app, &character.provider_id)
+            .map(|p| p.default_model)
+            .unwrap_or_default();
+    }
+    character.temperature = character.temperature.clamp(0.0, 2.0);
+    character.memory_strength = character.memory_strength.clamp(0.0, 1.0);
+    character.context_budget = character.context_budget.clamp(1000, 128000);
+    let mut list = read_characters(&app)?;
+    if let Some(x) = list.iter_mut().find(|x| x.id == character.id) {
+        *x = character
+    } else {
+        list.push(character)
+    }
+    write_characters(&app, &list)?;
+    Ok(list)
+}
+#[tauri::command]
+fn delete_character(app: AppHandle, id: String) -> Result<Vec<Character>, String> {
+    let mut list = read_characters(&app)?;
+    list.retain(|c| c.id != id);
+    write_characters(&app, &list)?;
+    let cp = path(&app, "conversations.json")?;
+    let mut conv: HashMap<String, Vec<ChatMessage>> = read_json_checked(&cp)?;
+    conv.remove(&id);
+    write_json(&cp, &conv, "对话")?;
 
     // 移出群成员；不足两人的群已违反保存不变式，直接清理其全部群数据，
     // 避免侧栏留下永远无法继续聊天或保存修复的幽灵群。
- let gp=path(&app,"groups.json")?;let mut groups:Vec<GroupChat> =read_json_checked(&gp)?;
+    let gp = path(&app, "groups.json")?;
+    let mut groups: Vec<GroupChat> = read_json_checked(&gp)?;
     let affected_groups: HashSet<String> = groups
         .iter()
         .filter(|g| g.member_ids.iter().any(|member| member == &id))
         .map(|g| g.id.clone())
-        .collect();let mut groups_dirty=false;
- for g in groups.iter_mut(){let before=g.member_ids.len();g.member_ids.retain(|m|m!=&id);if g.member_ids.len()!=before{groups_dirty=true;}}
+        .collect();
+    let mut groups_dirty = false;
+    for g in groups.iter_mut() {
+        let before = g.member_ids.len();
+        g.member_ids.retain(|m| m != &id);
+        if g.member_ids.len() != before {
+            groups_dirty = true;
+        }
+    }
     let removed_groups: HashSet<String> = groups
         .iter()
         .filter(|g| g.member_ids.len() < 2)
@@ -109,7 +295,8 @@ fn load_character(app:&AppHandle,id:&str)->Result<Character,String>{read_charact
         groups.retain(|g| !removed_groups.contains(&g.id));
         groups_dirty = true;
     }
- if groups_dirty{write_json(&gp,&groups,"群聊")?;
+    if groups_dirty {
+        write_json(&gp, &groups, "群聊")?;
     }
 
     if !removed_groups.is_empty() {
@@ -138,27 +325,49 @@ fn load_character(app:&AppHandle,id:&str)->Result<Character,String>{read_charact
         });
         if group_summaries.len() != before {
             write_json(&gsp, &group_summaries, "群聊摘要")?;
-        }}
- let mut mems=read_memories(&app)?;let before=mems.len();mems.retain(|m| {m.character_id.as_deref()!=Some(&id)
+        }
+    }
+    let mut mems = read_memories(&app)?;
+    let before = mems.len();
+    mems.retain(|m| {
+        m.character_id.as_deref() != Some(&id)
             && m.group_id
                 .as_ref()
                 .map(|gid| !removed_groups.contains(gid))
                 .unwrap_or(true)
-    });if mems.len()!=before{save_memories(&app,&mems)?;}
- let mut docs=read_docs(&app)?;let dbefore=docs.len();docs.retain(|d|d.character_id!=id);
- let mut chunks=read_chunks(&app)?;let cbefore=chunks.len();chunks.retain(|c|c.character_id!=id);
- if docs.len()!=dbefore||chunks.len()!=cbefore{write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;invalidate_chunk_cache();}
- let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary> =read_json_checked(&sp)?;
+    });
+    if mems.len() != before {
+        save_memories(&app, &mems)?;
+    }
+    let mut docs = read_docs(&app)?;
+    let dbefore = docs.len();
+    docs.retain(|d| d.character_id != id);
+    let mut chunks = read_chunks(&app)?;
+    let cbefore = chunks.len();
+    chunks.retain(|c| c.character_id != id);
+    if docs.len() != dbefore || chunks.len() != cbefore {
+        write_json(&path(&app, "knowledge_documents.json")?, &docs, "资料文档")?;
+        write_json(&path(&app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
+        invalidate_chunk_cache();
+    }
+    let sp = summary_path(&app)?;
+    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&sp)?;
     let summary_prefix = branch_scope_summary_prefix(&format!("d:{id}"));
     let before = summaries.len();
-    summaries.retain(|k, _| k != &id && !k.starts_with(&summary_prefix));if summaries.len() != before{write_json(&sp,&summaries,"对话摘要")?;}
- let bp=path(&app,"branches.json")?;let mut branches:HashMap<String,Vec<Branch>> =read_json_checked(&bp)?;
+    summaries.retain(|k, _| k != &id && !k.starts_with(&summary_prefix));
+    if summaries.len() != before {
+        write_json(&sp, &summaries, "对话摘要")?;
+    }
+    let bp = path(&app, "branches.json")?;
+    let mut branches: HashMap<String, Vec<Branch>> = read_json_checked(&bp)?;
     let mut branches_dirty = branches.remove(&format!("d:{id}")).is_some();
     for gid in &removed_groups {
         branches_dirty |= branches.remove(&format!("g:{gid}")).is_some();
     }
-    if branches_dirty{write_json(&bp,&branches,"会话分支")?;}
- Ok(list)
+    if branches_dirty {
+        write_json(&bp, &branches, "会话分支")?;
+    }
+    Ok(list)
 }
 const CHARACTER_CARD_VERSION: u32 = 1;
 fn character_card_version() -> u32 {
@@ -178,8 +387,11 @@ struct CharacterCard {
 #[serde(untagged)]
 enum CharacterCardInput {
     Card(CharacterCard),
-    Legacy(Character),}
-#[tauri::command] fn export_character_card(app:AppHandle,character_id:String)->Result<String,String>{let character=load_character(&app,&character_id)?;
+    Legacy(Character),
+}
+#[tauri::command]
+fn export_character_card(app: AppHandle, character_id: String) -> Result<String, String> {
+    let character = load_character(&app, &character_id)?;
     let memories = read_memories(&app)?
         .into_iter()
         .filter(|m| m.character_id.as_deref() == Some(&character_id) && m.group_id.is_none())
@@ -188,29 +400,54 @@ enum CharacterCardInput {
         version: CHARACTER_CARD_VERSION,
         character,
         memories,
-    };let dir=config_dir(&app)?.join("exports");fs::create_dir_all(&dir).map_err(|e|format!("创建导出目录失败: {e}"))?;let file=dir.join(format!("角色卡_{}.json",safe_name(&card.character.name)));let json=serde_json::to_string_pretty(&card).map_err(|e|format!("序列化角色卡失败: {e}"))?;fs::write(&file,json).map_err(|e|format!("导出角色卡失败: {e}"))?;Ok(file.to_string_lossy().into_owned())}
-#[tauri::command] fn import_character_card(app:AppHandle,json:String)->Result<Vec<Character>,String>{let (card_version, mut character, memories)=
-        match serde_json::from_str::<CharacterCardInput>(&json).map_err(|e|format!("角色卡不是有效的 JSON：{e}"))?
+    };
+    let dir = config_dir(&app)?.join("exports");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败: {e}"))?;
+    let file = dir.join(format!("角色卡_{}.json", safe_name(&card.character.name)));
+    let json = serde_json::to_string_pretty(&card).map_err(|e| format!("序列化角色卡失败: {e}"))?;
+    fs::write(&file, json).map_err(|e| format!("导出角色卡失败: {e}"))?;
+    Ok(file.to_string_lossy().into_owned())
+}
+#[tauri::command]
+fn import_character_card(app: AppHandle, json: String) -> Result<Vec<Character>, String> {
+    let (card_version, mut character, memories) =
+        match serde_json::from_str::<CharacterCardInput>(&json)
+            .map_err(|e| format!("角色卡不是有效的 JSON：{e}"))?
         {
             CharacterCardInput::Card(card) => (card.version, card.character, card.memories),
             CharacterCardInput::Legacy(character) => (0, character, Vec::new()),
-        };if card_version > CHARACTER_CARD_VERSION {
+        };
+    if card_version > CHARACTER_CARD_VERSION {
         return Err(format!("角色卡版本 {card_version} 高于当前支持的版本 {CHARACTER_CARD_VERSION}，请升级应用后再导入"));
     }
-    if character.name.trim().is_empty(){return Err("角色卡缺少名字".into());}
-    if character.provider_id.trim().is_empty(){
-        character.provider_id=default_provider_id();}
-    if character.model.trim().is_empty(){
-        character.model=configured_provider(&app,&character.provider_id).map(|p|p.default_model).unwrap_or_default();}
-    character.temperature= character.temperature.clamp(0.0,2.0);
-    character.memory_strength= character.memory_strength.clamp(0.0,1.0);
-    character.context_budget= character.context_budget.clamp(1000,128000);let mut list=read_characters(&app)?;let taken:HashSet<String> =list.iter().map(|x|x.name.clone()).collect();if taken.contains(&character.name){
-        character.name=format!("{}（导入）", character.name);}
-    let stamp=now();let ids:HashSet<String> =list.iter().map(|x|x.id.clone()).collect();let mut serial= 0;
-    let mut new_character_id = format!("char-{stamp}");while ids.contains(&new_character_id){
-        serial+=1;
-        new_character_id=format!("char-{stamp}_{serial}");}
-    character.id= new_character_id.clone();
+    if character.name.trim().is_empty() {
+        return Err("角色卡缺少名字".into());
+    }
+    if character.provider_id.trim().is_empty() {
+        character.provider_id = default_provider_id();
+    }
+    if character.model.trim().is_empty() {
+        character.model = configured_provider(&app, &character.provider_id)
+            .map(|p| p.default_model)
+            .unwrap_or_default();
+    }
+    character.temperature = character.temperature.clamp(0.0, 2.0);
+    character.memory_strength = character.memory_strength.clamp(0.0, 1.0);
+    character.context_budget = character.context_budget.clamp(1000, 128000);
+    let mut list = read_characters(&app)?;
+    let taken: HashSet<String> = list.iter().map(|x| x.name.clone()).collect();
+    if taken.contains(&character.name) {
+        character.name = format!("{}（导入）", character.name);
+    }
+    let stamp = now();
+    let ids: HashSet<String> = list.iter().map(|x| x.id.clone()).collect();
+    let mut serial = 0;
+    let mut new_character_id = format!("char-{stamp}");
+    while ids.contains(&new_character_id) {
+        serial += 1;
+        new_character_id = format!("char-{stamp}_{serial}");
+    }
+    character.id = new_character_id.clone();
 
     // 角色卡只迁移角色私有记忆：外来群归属一律丢弃，所有 owner 与 id 都重建，
     // 避免导入副本串到原角色、现有群聊或覆盖本机同名记忆。
@@ -245,82 +482,390 @@ enum CharacterCardInput {
             memory.updated_at = stamp;
             all.push(memory);
         }
-    }list.push(character);write_characters(&app,&list)?;
+    }
+    list.push(character);
+    write_characters(&app, &list)?;
     if let Some(all) = merged_memories {
         if let Err(error) = save_memories(&app, &all) {
             list.pop();
             let _ = write_characters(&app, &list);
             return Err(format!("导入角色记忆失败，已回退角色：{error}"));
         }
-    }Ok(list)}
+    }
+    Ok(list)
+}
 
-#[tauri::command] fn list_providers(app:AppHandle)->Result<Vec<AiProviderView>,String>{Ok(provider_views(ensure_providers(&app)?))}
-fn merged_provider(app:&AppHandle,u:&AiProviderUpdate)->Result<AiProvider,String>{let old=ensure_providers(app)?.into_iter().find(|p|p.id==u.id);let key=if u.clear_api_key{String::new()}else if !u.api_key.trim().is_empty(){u.api_key.trim().into()}else{old.map(|x|x.api_key).unwrap_or_default()};Ok(AiProvider{id:u.id.clone(),name:u.name.trim().into(),api_url:u.api_url.trim().into(),default_model:u.default_model.trim().into(),api_key:key,enabled:u.enabled,})}
-#[tauri::command] fn save_providers(app:AppHandle,providers:Vec<AiProviderUpdate>,)->Result<Vec<AiProviderView>,String>{let mut ids=HashSet::new();let mut out=Vec::new();for u in providers{if u.id.trim().is_empty()||u.name.trim().is_empty(){return Err("接口 ID 和名称不能为空".into());}
-if !ids.insert(u.id.clone()){return Err(format!("接口 ID 重复：{}",u.id));}let p=merged_provider(&app,&u)?;
- // key 写入 secrets 层：清除勾选或空 key → 删除；否则写入。JSON 恒不含 key。
- if u.clear_api_key||p.api_key.trim().is_empty(){secrets::delete_secret(&app,&p.id)?;}else{secrets::set_secret(&app,&p.id,p.api_key.trim())?;}
- out.push(p);}
- // 被删掉的接口的 key 也要从凭据管理器清除，否则永久残留且无途径删除。
- for old in ensure_providers(&app)?{if !ids.contains(&old.id){let _=secrets::delete_secret(&app,&old.id);}}
- write_providers_json(&app,&out)?;Ok(provider_views(out))}
-#[tauri::command] fn has_any_provider(app:AppHandle)->Result<bool,String>{Ok(ensure_providers(&app)?.iter().any(|p| {p.enabled&&!p.api_url.trim().is_empty()&&(!p.api_key.trim().is_empty()||p.api_url.contains("localhost")||p.api_url.contains("127.0.0.1"))
-    }))}
-#[tauri::command] async fn test_provider(app:AppHandle,provider:AiProviderUpdate,)->Result<ProviderTestResult,String>{let p=merged_provider(&app,&provider)?;if p.api_url.is_empty(){return Err("请先填写请求地址".into());}
-if p.default_model.is_empty(){return Err("请先填写模型名".into());}
-if p.api_key.is_empty()&&!p.api_url.contains("localhost")&&!p.api_url.contains("127.0.0.1"){return Err("请先填写 API Key".into());}test_connection(&p,&p.default_model).await}
+#[tauri::command]
+fn list_providers(app: AppHandle) -> Result<Vec<AiProviderView>, String> {
+    Ok(provider_views(ensure_providers(&app)?))
+}
+fn merged_provider(app: &AppHandle, u: &AiProviderUpdate) -> Result<AiProvider, String> {
+    let old = ensure_providers(app)?.into_iter().find(|p| p.id == u.id);
+    let key = if u.clear_api_key {
+        String::new()
+    } else if !u.api_key.trim().is_empty() {
+        u.api_key.trim().into()
+    } else {
+        old.map(|x| x.api_key).unwrap_or_default()
+    };
+    Ok(AiProvider {
+        id: u.id.clone(),
+        name: u.name.trim().into(),
+        api_url: u.api_url.trim().into(),
+        default_model: u.default_model.trim().into(),
+        api_key: key,
+        enabled: u.enabled,
+    })
+}
+#[tauri::command]
+fn save_providers(
+    app: AppHandle,
+    providers: Vec<AiProviderUpdate>,
+) -> Result<Vec<AiProviderView>, String> {
+    let mut ids = HashSet::new();
+    let mut out = Vec::new();
+    for u in providers {
+        if u.id.trim().is_empty() || u.name.trim().is_empty() {
+            return Err("接口 ID 和名称不能为空".into());
+        }
+        if !ids.insert(u.id.clone()) {
+            return Err(format!("接口 ID 重复：{}", u.id));
+        }
+        let p = merged_provider(&app, &u)?;
+        // key 写入 secrets 层：清除勾选或空 key → 删除；否则写入。JSON 恒不含 key。
+        if u.clear_api_key || p.api_key.trim().is_empty() {
+            secrets::delete_secret(&app, &p.id)?;
+        } else {
+            secrets::set_secret(&app, &p.id, p.api_key.trim())?;
+        }
+        out.push(p);
+    }
+    // 被删掉的接口的 key 也要从凭据管理器清除，否则永久残留且无途径删除。
+    for old in ensure_providers(&app)? {
+        if !ids.contains(&old.id) {
+            let _ = secrets::delete_secret(&app, &old.id);
+        }
+    }
+    write_providers_json(&app, &out)?;
+    Ok(provider_views(out))
+}
+#[tauri::command]
+fn has_any_provider(app: AppHandle) -> Result<bool, String> {
+    Ok(ensure_providers(&app)?.iter().any(|p| {
+        p.enabled
+            && !p.api_url.trim().is_empty()
+            && (!p.api_key.trim().is_empty()
+                || p.api_url.contains("localhost")
+                || p.api_url.contains("127.0.0.1"))
+    }))
+}
+#[tauri::command]
+async fn test_provider(
+    app: AppHandle,
+    provider: AiProviderUpdate,
+) -> Result<ProviderTestResult, String> {
+    let p = merged_provider(&app, &provider)?;
+    if p.api_url.is_empty() {
+        return Err("请先填写请求地址".into());
+    }
+    if p.default_model.is_empty() {
+        return Err("请先填写模型名".into());
+    }
+    if p.api_key.is_empty() && !p.api_url.contains("localhost") && !p.api_url.contains("127.0.0.1")
+    {
+        return Err("请先填写 API Key".into());
+    }
+    test_connection(&p, &p.default_model).await
+}
 
-#[tauri::command] fn load_conversation(app:AppHandle,character_id:String)->Vec<ChatMessage>{read_json::<HashMap<String,Vec<ChatMessage>>>(&path(&app,"conversations.json").unwrap_or_default(),).remove(&character_id).unwrap_or_default()}
-#[tauri::command] fn save_conversation(app:AppHandle,character_id:String,history:Vec<ChatMessage>,)->Result<(),String>{let p=path(&app,"conversations.json")?;let mut all:HashMap<String,Vec<ChatMessage>> =read_json_checked(&p)?;all.insert(character_id,history);write_json(&p,&all,"对话")}
-#[tauri::command] fn clear_conversation(app:AppHandle,character_id:String)->Result<(),String>{let p=path(&app,"conversations.json")?;let mut all:HashMap<String,Vec<ChatMessage>> =read_json_checked(&p)?;all.remove(&character_id);write_json(&p,&all,"对话")?;
- // 摘要状态以「已摘要条数」锚定历史前缀，历史清空后必须一并清掉，
- // 否则新消息会被当作"已摘要"整体跳过，模型收到的上下文是空的。
- let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary> =read_json_checked(&sp)?;if summaries.remove(&character_id).is_some(){write_json(&sp,&summaries,"对话摘要")?;}
- Ok(())}
-#[tauri::command] fn export_conversation(app:AppHandle,_character_id:String,character_name:String,history:Vec<ChatMessage>,)->Result<String,String>{let dir=config_dir(&app)?.join("exports");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let file=dir.join(format!("{}-{}.md",safe_name(&character_name),now()));let mut text=format!("# 与 {character_name} 的对话\n\n");for m in history{let mut body=m.content.clone();let att=attachment_summary(&m.attachments);if !att.is_empty(){if body.trim().is_empty(){body=att;}else{body=format!("{body}\n\n{att}");}}text.push_str(&format!("## {}\n\n{}\n\n",if m.role=="user"{"我"}else{&character_name},body));}fs::write(&file,text).map_err(|e|format!("导出失败: {e}"))?;Ok(file.to_string_lossy().into())}
-fn safe_name(s:&str)->String{s.chars().map(|c|if "\\/:*?\"<>|".contains(c){'_'}else{c}).collect()}
+#[tauri::command]
+fn load_conversation(app: AppHandle, character_id: String) -> Vec<ChatMessage> {
+    read_json::<HashMap<String, Vec<ChatMessage>>>(
+        &path(&app, "conversations.json").unwrap_or_default(),
+    )
+    .remove(&character_id)
+    .unwrap_or_default()
+}
+#[tauri::command]
+fn save_conversation(
+    app: AppHandle,
+    character_id: String,
+    history: Vec<ChatMessage>,
+) -> Result<(), String> {
+    let p = path(&app, "conversations.json")?;
+    let mut all: HashMap<String, Vec<ChatMessage>> = read_json_checked(&p)?;
+    all.insert(character_id, history);
+    write_json(&p, &all, "对话")
+}
+#[tauri::command]
+fn clear_conversation(app: AppHandle, character_id: String) -> Result<(), String> {
+    let p = path(&app, "conversations.json")?;
+    let mut all: HashMap<String, Vec<ChatMessage>> = read_json_checked(&p)?;
+    all.remove(&character_id);
+    write_json(&p, &all, "对话")?;
+    // 摘要状态以「已摘要条数」锚定历史前缀，历史清空后必须一并清掉，
+    // 否则新消息会被当作"已摘要"整体跳过，模型收到的上下文是空的。
+    let sp = summary_path(&app)?;
+    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&sp)?;
+    if summaries.remove(&character_id).is_some() {
+        write_json(&sp, &summaries, "对话摘要")?;
+    }
+    Ok(())
+}
+#[tauri::command]
+fn export_conversation(
+    app: AppHandle,
+    _character_id: String,
+    character_name: String,
+    history: Vec<ChatMessage>,
+) -> Result<String, String> {
+    let dir = config_dir(&app)?.join("exports");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{}-{}.md", safe_name(&character_name), now()));
+    let mut text = format!("# 与 {character_name} 的对话\n\n");
+    for m in history {
+        let mut body = m.content.clone();
+        let att = attachment_summary(&m.attachments);
+        if !att.is_empty() {
+            if body.trim().is_empty() {
+                body = att;
+            } else {
+                body = format!("{body}\n\n{att}");
+            }
+        }
+        text.push_str(&format!(
+            "## {}\n\n{}\n\n",
+            if m.role == "user" {
+                "我"
+            } else {
+                &character_name
+            },
+            body
+        ));
+    }
+    fs::write(&file, text).map_err(|e| format!("导出失败: {e}"))?;
+    Ok(file.to_string_lossy().into())
+}
+fn safe_name(s: &str) -> String {
+    s.chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect()
+}
 
-#[tauri::command] fn list_groups(app:AppHandle)->Result<Vec<GroupChat>,String>{Ok(read_json(&path(&app,"groups.json")?))}
-#[tauri::command] fn save_group(app:AppHandle,mut group:GroupChat)->Result<Vec<GroupChat>,String>{if group.name.trim().is_empty(){return Err("群名不能为空".into());}
- // Vec::dedup 只去相邻重复，[a,b,a] 会漏网导致同一成员每轮说两次；保序去重。
- let mut seen=HashSet::new();group.member_ids.retain(|id|seen.insert(id.clone()));
- if group.member_ids.len()<2{return Err("群聊至少需要两个角色".into());}let valid:HashSet<_> =read_characters(&app)?.into_iter().map(|c|c.id).collect();if group.member_ids.iter().any(|id|!valid.contains(id)){return Err("群成员包含不存在的角色".into());}
-if !["sequential","random","user_selected","role_selected","moderator",].contains(&group.speaking_mode.as_str()){group.speaking_mode="sequential".into();}group.auto_rounds=group.auto_rounds.clamp(1,3);let p=path(&app,"groups.json")?;let mut list:Vec<GroupChat> =read_json_checked(&p)?;if let Some(x)=list.iter_mut().find(|x|x.id==group.id){*x=group}else{list.push(group)}write_json(&p,&list,"群聊")?;Ok(list)}
-#[tauri::command] fn delete_group(app:AppHandle,id:String)->Result<Vec<GroupChat>,String>{let p=path(&app,"groups.json")?;let mut list:Vec<GroupChat> =read_json_checked(&p)?;list.retain(|g|g.id!=id);write_json(&p,&list,"群聊")?;let hp=path(&app,"group_conversations.json")?;let mut h:HashMap<String,Vec<GroupMessage>> =read_json_checked(&hp)?;h.remove(&id);write_json(&hp,&h,"群聊对话")?;
- let sp=path(&app,"group_summaries.json")?;let mut summaries:HashMap<String,ConversationSummary> =read_json_checked(&sp)?;
-    let branch_prefix = branch_scope_summary_prefix(&format!("g:{id}"));let before=summaries.len();summaries.retain(|k,_|!k.starts_with(&format!("{id}:")) && !k.starts_with(&branch_prefix));if summaries.len()!=before{write_json(&sp,&summaries,"群聊摘要")?;
+#[tauri::command]
+fn list_groups(app: AppHandle) -> Result<Vec<GroupChat>, String> {
+    Ok(read_json(&path(&app, "groups.json")?))
+}
+#[tauri::command]
+fn save_group(app: AppHandle, mut group: GroupChat) -> Result<Vec<GroupChat>, String> {
+    if group.name.trim().is_empty() {
+        return Err("群名不能为空".into());
+    }
+    // Vec::dedup 只去相邻重复，[a,b,a] 会漏网导致同一成员每轮说两次；保序去重。
+    let mut seen = HashSet::new();
+    group.member_ids.retain(|id| seen.insert(id.clone()));
+    if group.member_ids.len() < 2 {
+        return Err("群聊至少需要两个角色".into());
+    }
+    let valid: HashSet<_> = read_characters(&app)?.into_iter().map(|c| c.id).collect();
+    if group.member_ids.iter().any(|id| !valid.contains(id)) {
+        return Err("群成员包含不存在的角色".into());
+    }
+    if ![
+        "sequential",
+        "random",
+        "user_selected",
+        "role_selected",
+        "moderator",
+    ]
+    .contains(&group.speaking_mode.as_str())
+    {
+        group.speaking_mode = "sequential".into();
+    }
+    group.auto_rounds = group.auto_rounds.clamp(1, 3);
+    let p = path(&app, "groups.json")?;
+    let mut list: Vec<GroupChat> = read_json_checked(&p)?;
+    if let Some(x) = list.iter_mut().find(|x| x.id == group.id) {
+        *x = group
+    } else {
+        list.push(group)
+    }
+    write_json(&p, &list, "群聊")?;
+    Ok(list)
+}
+#[tauri::command]
+fn delete_group(app: AppHandle, id: String) -> Result<Vec<GroupChat>, String> {
+    let p = path(&app, "groups.json")?;
+    let mut list: Vec<GroupChat> = read_json_checked(&p)?;
+    list.retain(|g| g.id != id);
+    write_json(&p, &list, "群聊")?;
+    let hp = path(&app, "group_conversations.json")?;
+    let mut h: HashMap<String, Vec<GroupMessage>> = read_json_checked(&hp)?;
+    h.remove(&id);
+    write_json(&hp, &h, "群聊对话")?;
+    let sp = path(&app, "group_summaries.json")?;
+    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&sp)?;
+    let branch_prefix = branch_scope_summary_prefix(&format!("g:{id}"));
+    let before = summaries.len();
+    summaries.retain(|k, _| !k.starts_with(&format!("{id}:")) && !k.starts_with(&branch_prefix));
+    if summaries.len() != before {
+        write_json(&sp, &summaries, "群聊摘要")?;
     }
     let bp = path(&app, "branches.json")?;
     let mut branches: HashMap<String, Vec<Branch>> = read_json_checked(&bp)?;
     if branches.remove(&format!("g:{id}")).is_some() {
-        write_json(&bp, &branches, "会话分支")?;}
- let mut mems=read_memories(&app)?;let mbefore=mems.len();mems.retain(|m|m.group_id.as_deref()!=Some(&id));if mems.len()!=mbefore{save_memories(&app,&mems)?;}
- Ok(list)}
-#[tauri::command] fn load_group_conversation(app:AppHandle,group_id:String)->Result<Vec<GroupMessage>,String>{Ok(read_json::<HashMap<String,Vec<GroupMessage>>>(&path(&app,"group_conversations.json")?).remove(&group_id).unwrap_or_default(),)}
-#[tauri::command] fn save_group_conversation(app:AppHandle,group_id:String,history:Vec<GroupMessage>,)->Result<(),String>{let p=path(&app,"group_conversations.json")?;let mut h:HashMap<String,Vec<GroupMessage>> =read_json_checked(&p)?;h.insert(group_id,history);write_json(&p,&h,"群聊对话")}
-#[tauri::command] fn clear_group_conversation(app:AppHandle,group_id:String)->Result<(),String>{let p=path(&app,"group_conversations.json")?;let mut h:HashMap<String,Vec<GroupMessage>> =read_json_checked(&p)?;h.remove(&group_id);write_json(&p,&h,"群聊对话")?;
- // 同 clear_conversation：清历史必须同时清按前缀条数锚定的摘要状态（该群全部发言者）。
- let sp=path(&app,"group_summaries.json")?;let mut summaries:HashMap<String,ConversationSummary> =read_json_checked(&sp)?;
-    let branch_prefix = branch_scope_summary_prefix(&format!("g:{group_id}"));let before=summaries.len();summaries.retain(|k,_|!k.starts_with(&format!("{group_id}:")) && !k.starts_with(&branch_prefix));if summaries.len()!=before{write_json(&sp,&summaries,"群聊摘要")?;}
- Ok(())}
-#[tauri::command] fn export_group_conversation(app:AppHandle,group_name:String,history:Vec<GroupMessage>,)->Result<String,String>{let dir=config_dir(&app)?.join("exports");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let file=dir.join(format!("{}-{}.md",safe_name(&group_name),now()));let mut text=format!("# 群聊：{group_name}\n\n");for m in history{let mut body=m.content.clone();let att=attachment_summary(&m.attachments);if !att.is_empty(){if body.trim().is_empty(){body=att;}else{body=format!("{body}\n\n{att}");}}text.push_str(&format!("## {}\n\n{}\n\n",m.sender_name,body));}fs::write(&file,text).map_err(|e|format!("导出失败: {e}"))?;Ok(file.to_string_lossy().into())}
+        write_json(&bp, &branches, "会话分支")?;
+    }
+    let mut mems = read_memories(&app)?;
+    let mbefore = mems.len();
+    mems.retain(|m| m.group_id.as_deref() != Some(&id));
+    if mems.len() != mbefore {
+        save_memories(&app, &mems)?;
+    }
+    Ok(list)
+}
+#[tauri::command]
+fn load_group_conversation(app: AppHandle, group_id: String) -> Result<Vec<GroupMessage>, String> {
+    Ok(
+        read_json::<HashMap<String, Vec<GroupMessage>>>(&path(&app, "group_conversations.json")?)
+            .remove(&group_id)
+            .unwrap_or_default(),
+    )
+}
+#[tauri::command]
+fn save_group_conversation(
+    app: AppHandle,
+    group_id: String,
+    history: Vec<GroupMessage>,
+) -> Result<(), String> {
+    let p = path(&app, "group_conversations.json")?;
+    let mut h: HashMap<String, Vec<GroupMessage>> = read_json_checked(&p)?;
+    h.insert(group_id, history);
+    write_json(&p, &h, "群聊对话")
+}
+#[tauri::command]
+fn clear_group_conversation(app: AppHandle, group_id: String) -> Result<(), String> {
+    let p = path(&app, "group_conversations.json")?;
+    let mut h: HashMap<String, Vec<GroupMessage>> = read_json_checked(&p)?;
+    h.remove(&group_id);
+    write_json(&p, &h, "群聊对话")?;
+    // 同 clear_conversation：清历史必须同时清按前缀条数锚定的摘要状态（该群全部发言者）。
+    let sp = path(&app, "group_summaries.json")?;
+    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&sp)?;
+    let branch_prefix = branch_scope_summary_prefix(&format!("g:{group_id}"));
+    let before = summaries.len();
+    summaries
+        .retain(|k, _| !k.starts_with(&format!("{group_id}:")) && !k.starts_with(&branch_prefix));
+    if summaries.len() != before {
+        write_json(&sp, &summaries, "群聊摘要")?;
+    }
+    Ok(())
+}
+#[tauri::command]
+fn export_group_conversation(
+    app: AppHandle,
+    group_name: String,
+    history: Vec<GroupMessage>,
+) -> Result<String, String> {
+    let dir = config_dir(&app)?.join("exports");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{}-{}.md", safe_name(&group_name), now()));
+    let mut text = format!("# 群聊：{group_name}\n\n");
+    for m in history {
+        let mut body = m.content.clone();
+        let att = attachment_summary(&m.attachments);
+        if !att.is_empty() {
+            if body.trim().is_empty() {
+                body = att;
+            } else {
+                body = format!("{body}\n\n{att}");
+            }
+        }
+        text.push_str(&format!("## {}\n\n{}\n\n", m.sender_name, body));
+    }
+    fs::write(&file, text).map_err(|e| format!("导出失败: {e}"))?;
+    Ok(file.to_string_lossy().into())
+}
 
-fn read_branches(app:&AppHandle)->Result<HashMap<String,Vec<Branch>>,String>{read_json_checked(&path(app,"branches.json")?)}
-fn write_branches(app:&AppHandle,v:&HashMap<String,Vec<Branch>>)->Result<(),String>{write_json(&path(app,"branches.json")?,v,"会话分支")}
+fn read_branches(app: &AppHandle) -> Result<HashMap<String, Vec<Branch>>, String> {
+    read_json_checked(&path(app, "branches.json")?)
+}
+fn write_branches(app: &AppHandle, v: &HashMap<String, Vec<Branch>>) -> Result<(), String> {
+    write_json(&path(app, "branches.json")?, v, "会话分支")
+}
 fn new_branch_id() -> String {
     format!("br-{}-{}", now(), uuid_like())
 }
-#[tauri::command] fn list_branches(app:AppHandle,key:String)->Result<Vec<BranchHead>,String>{let m=read_branches(&app)?;Ok(m.get(&key).map(|v| {v.iter().map(|b|BranchHead{id:b.id.clone(),label:b.label.clone(),created_at:b.created_at,message_count:b.history.as_array().map(|a|a.len()).unwrap_or(0),}).collect()
-        }).unwrap_or_default())}
-#[tauri::command] fn load_branch(app:AppHandle,key:String,id:String)->Result<serde_json::Value,String>{let m=read_branches(&app)?;m.get(&key).and_then(|v|v.iter().find(|b|b.id==id)).map(|b|b.history.clone()).ok_or_else(||"找不到该分支".into())}
-#[tauri::command] fn create_branch(app:AppHandle,key:String,label:String,history:serde_json::Value,)->Result<Vec<BranchHead>,String>{let mut m=read_branches(&app)?;let b=Branch{id: new_branch_id(),label:if label.trim().is_empty(){"新分支".into()}else{label},created_at:now(),history,};let list=m.entry(key.clone()).or_default();list.push(b);write_branches(&app,&m)?;Ok(m.get(&key).map(|v| {v.iter().map(|b|BranchHead{id:b.id.clone(),label:b.label.clone(),created_at:b.created_at,message_count:b.history.as_array().map(|a|a.len()).unwrap_or(0),}).collect()
-        }).unwrap_or_default())}
-#[tauri::command] fn delete_branch(app:AppHandle,key:String,id:String)->Result<Vec<BranchHead>,String>{let mut m=read_branches(&app)?; let Some(list)=m.get_mut(&key) else{
+#[tauri::command]
+fn list_branches(app: AppHandle, key: String) -> Result<Vec<BranchHead>, String> {
+    let m = read_branches(&app)?;
+    Ok(m.get(&key)
+        .map(|v| {
+            v.iter()
+                .map(|b| BranchHead {
+                    id: b.id.clone(),
+                    label: b.label.clone(),
+                    created_at: b.created_at,
+                    message_count: b.history.as_array().map(|a| a.len()).unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+#[tauri::command]
+fn load_branch(app: AppHandle, key: String, id: String) -> Result<serde_json::Value, String> {
+    let m = read_branches(&app)?;
+    m.get(&key)
+        .and_then(|v| v.iter().find(|b| b.id == id))
+        .map(|b| b.history.clone())
+        .ok_or_else(|| "找不到该分支".into())
+}
+#[tauri::command]
+fn create_branch(
+    app: AppHandle,
+    key: String,
+    label: String,
+    history: serde_json::Value,
+) -> Result<Vec<BranchHead>, String> {
+    let mut m = read_branches(&app)?;
+    let b = Branch {
+        id: new_branch_id(),
+        label: if label.trim().is_empty() {
+            "新分支".into()
+        } else {
+            label
+        },
+        created_at: now(),
+        history,
+    };
+    let list = m.entry(key.clone()).or_default();
+    list.push(b);
+    write_branches(&app, &m)?;
+    Ok(m.get(&key)
+        .map(|v| {
+            v.iter()
+                .map(|b| BranchHead {
+                    id: b.id.clone(),
+                    label: b.label.clone(),
+                    created_at: b.created_at,
+                    message_count: b.history.as_array().map(|a| a.len()).unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+#[tauri::command]
+fn delete_branch(app: AppHandle, key: String, id: String) -> Result<Vec<BranchHead>, String> {
+    let mut m = read_branches(&app)?;
+    let Some(list) = m.get_mut(&key) else {
         return Err("找不到会话分支".into());
     };
-    let before = list.len();list.retain(|b|b.id!=id);
+    let before = list.len();
+    list.retain(|b| b.id != id);
     if list.len() == before {
-        return Err("找不到该分支".into());}write_branches(&app,&m)?;
+        return Err("找不到该分支".into());
+    }
+    write_branches(&app, &m)?;
     let sp = if key.starts_with("g:") {
         path(&app, "group_summaries.json")?
     } else {
@@ -337,228 +882,741 @@ fn new_branch_id() -> String {
                 "对话摘要"
             },
         )?;
-    }Ok(m.get(&key).map(|v| {v.iter().map(|b|BranchHead{id:b.id.clone(),label:b.label.clone(),created_at:b.created_at,message_count:b.history.as_array().map(|a|a.len()).unwrap_or(0),}).collect()
-        }).unwrap_or_default())}
-#[tauri::command] fn update_branch(app:AppHandle,key:String,id:String,history:serde_json::Value,)->Result<Vec<BranchHead>,String>{let mut m=read_branches(&app)?; let Some(list)=m.get_mut(&key) else{
+    }
+    Ok(m.get(&key)
+        .map(|v| {
+            v.iter()
+                .map(|b| BranchHead {
+                    id: b.id.clone(),
+                    label: b.label.clone(),
+                    created_at: b.created_at,
+                    message_count: b.history.as_array().map(|a| a.len()).unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+#[tauri::command]
+fn update_branch(
+    app: AppHandle,
+    key: String,
+    id: String,
+    history: serde_json::Value,
+) -> Result<Vec<BranchHead>, String> {
+    let mut m = read_branches(&app)?;
+    let Some(list) = m.get_mut(&key) else {
         return Err("找不到会话分支".into());
-    }; let Some(branch)=list.iter_mut().find(|b|b.id==id) else{
+    };
+    let Some(branch) = list.iter_mut().find(|b| b.id == id) else {
         return Err("找不到该分支".into());
     };
-    branch.history=history;write_branches(&app,&m)?;Ok(m.get(&key).map(|v| {v.iter().map(|b|BranchHead{id:b.id.clone(),label:b.label.clone(),created_at:b.created_at,message_count:b.history.as_array().map(|a|a.len()).unwrap_or(0),}).collect()
-        }).unwrap_or_default())}
-
-fn build_relation_graph(chars:&[Character],groups:&[GroupChat],mems:&[Memory],)->RelationGraph{
- let nodes:Vec<RelationNode> =chars.iter().map(|c|RelationNode{id:c.id.clone(),name:c.name.clone(),avatar:c.avatar.clone(),}).collect();
- let mut edges:Vec<RelationEdge> =Vec::new();
- let mut index_by_pair:std::collections::HashMap<(String,String),usize> =std::collections::HashMap::new();
- let key_pair=|a:&str,b:&str|->(String,String){if a<b{(a.into(),b.into())}else{(b.into(),a.into())}};
- let mut push_edge=|a:&str,b:&str,kind:&str,label:&str|{if a==b{return;}let pair=key_pair(a,b);if let Some(&i)=index_by_pair.get(&pair){if kind=="memory"{edges[i].kind="memory".into();edges[i].label=label.into();}}else{index_by_pair.insert(pair,edges.len());edges.push(RelationEdge{a:a.into(),b:b.into(),kind:kind.into(),label:label.into(),});}};
- // 同群成员关系
- for g in groups{for(i,x)in g.member_ids.iter().enumerate(){for y in g.member_ids.iter().skip(i+1){push_edge(x,y,"group",&g.name);}}}
- // 关系型记忆：记忆属于某角色，内容提到另一角色名 → 关系边
- for m in mems{
-  if m.kind=="relationship"{
-   if let Some(cid)=&m.character_id{
-    for c in chars{if c.id!=*cid&&m.content.contains(&c.name){push_edge(cid,&c.id,"memory",&m.content);}}
-   }
-  }
- }
- // 群共享记忆：记忆属于某角色，且该角色在某个群里
- for m in mems{
-  if m.kind=="relationship"{
-   if let (Some(cid),Some(gid))=(&m.character_id,&m.group_id){
-    if let Some(g)=groups.iter().find(|x|x.id==*gid){
-     for y in &g.member_ids{if y!=cid{push_edge(cid,y,"group",&g.name);}}
-    }
-   }
-  }
- }
- RelationGraph{nodes,edges}
+    branch.history = history;
+    write_branches(&app, &m)?;
+    Ok(m.get(&key)
+        .map(|v| {
+            v.iter()
+                .map(|b| BranchHead {
+                    id: b.id.clone(),
+                    label: b.label.clone(),
+                    created_at: b.created_at,
+                    message_count: b.history.as_array().map(|a| a.len()).unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default())
 }
-#[tauri::command] fn character_relations(app:AppHandle)->Result<RelationGraph,String>{let chars=read_characters(&app)?;let groups:Vec<GroupChat> =read_json(&path(&app,"groups.json")?);let mems=read_memories(&app)?;Ok(build_relation_graph(&chars,&groups,&mems))}
 
-fn read_memories(app:&AppHandle)->Result<Vec<Memory>,String>{read_json_checked(&path(app,"memories.json")?)}
-fn save_memories(app:&AppHandle,v:&[Memory])->Result<(),String>{write_json(&path(app,"memories.json")?,v,"长期记忆")}
-#[tauri::command] fn list_memories(app:AppHandle,character_id:Option<String>,group_id:Option<String>,)->Result<Vec<Memory>,String>{let mut v=read_memories(&app)?;v.retain(|m| {character_id.as_ref().map(|id|m.character_id.as_ref()==Some(id)).unwrap_or(true)&&group_id.as_ref().map(|id|m.group_id.as_ref()==Some(id)).unwrap_or(true)
-    });v.sort_by(|a,b| {(a.archived as u8).cmp(&(b.archived as u8)).then(b.importance.partial_cmp(&a.importance).unwrap_or(std::cmp::Ordering::Equal),)
-    });Ok(v)}
+fn build_relation_graph(
+    chars: &[Character],
+    groups: &[GroupChat],
+    mems: &[Memory],
+) -> RelationGraph {
+    let nodes: Vec<RelationNode> = chars
+        .iter()
+        .map(|c| RelationNode {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            avatar: c.avatar.clone(),
+        })
+        .collect();
+    let mut edges: Vec<RelationEdge> = Vec::new();
+    let mut index_by_pair: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    let key_pair = |a: &str, b: &str| -> (String, String) {
+        if a < b {
+            (a.into(), b.into())
+        } else {
+            (b.into(), a.into())
+        }
+    };
+    let mut push_edge = |a: &str, b: &str, kind: &str, label: &str| {
+        if a == b {
+            return;
+        }
+        let pair = key_pair(a, b);
+        if let Some(&i) = index_by_pair.get(&pair) {
+            if kind == "memory" {
+                edges[i].kind = "memory".into();
+                edges[i].label = label.into();
+            }
+        } else {
+            index_by_pair.insert(pair, edges.len());
+            edges.push(RelationEdge {
+                a: a.into(),
+                b: b.into(),
+                kind: kind.into(),
+                label: label.into(),
+            });
+        }
+    };
+    // 同群成员关系
+    for g in groups {
+        for (i, x) in g.member_ids.iter().enumerate() {
+            for y in g.member_ids.iter().skip(i + 1) {
+                push_edge(x, y, "group", &g.name);
+            }
+        }
+    }
+    // 关系型记忆：记忆属于某角色，内容提到另一角色名 → 关系边
+    for m in mems {
+        if m.kind == "relationship" {
+            if let Some(cid) = &m.character_id {
+                for c in chars {
+                    if c.id != *cid && m.content.contains(&c.name) {
+                        push_edge(cid, &c.id, "memory", &m.content);
+                    }
+                }
+            }
+        }
+    }
+    // 群共享记忆：记忆属于某角色，且该角色在某个群里
+    for m in mems {
+        if m.kind == "relationship" {
+            if let (Some(cid), Some(gid)) = (&m.character_id, &m.group_id) {
+                if let Some(g) = groups.iter().find(|x| x.id == *gid) {
+                    for y in &g.member_ids {
+                        if y != cid {
+                            push_edge(cid, y, "group", &g.name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    RelationGraph { nodes, edges }
+}
+#[tauri::command]
+fn character_relations(app: AppHandle) -> Result<RelationGraph, String> {
+    let chars = read_characters(&app)?;
+    let groups: Vec<GroupChat> = read_json(&path(&app, "groups.json")?);
+    let mems = read_memories(&app)?;
+    Ok(build_relation_graph(&chars, &groups, &mems))
+}
+
+fn read_memories(app: &AppHandle) -> Result<Vec<Memory>, String> {
+    read_json_checked(&path(app, "memories.json")?)
+}
+fn save_memories(app: &AppHandle, v: &[Memory]) -> Result<(), String> {
+    write_json(&path(app, "memories.json")?, v, "长期记忆")
+}
+#[tauri::command]
+fn list_memories(
+    app: AppHandle,
+    character_id: Option<String>,
+    group_id: Option<String>,
+) -> Result<Vec<Memory>, String> {
+    let mut v = read_memories(&app)?;
+    v.retain(|m| {
+        character_id
+            .as_ref()
+            .map(|id| m.character_id.as_ref() == Some(id))
+            .unwrap_or(true)
+            && group_id
+                .as_ref()
+                .map(|id| m.group_id.as_ref() == Some(id))
+                .unwrap_or(true)
+    });
+    v.sort_by(|a, b| {
+        (a.archived as u8).cmp(&(b.archived as u8)).then(
+            b.importance
+                .partial_cmp(&a.importance)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        )
+    });
+    Ok(v)
+}
 /// 去重只在同一归属（角色/群）内比较：A 的私有记忆不该挡住 B 学到同一件事——
 /// B 检索不到 A 的记忆，跨归属去重等于让信息对 B 永久丢失。
-fn same_memory_owner(m:&Memory,character_id:Option<&str>,group_id:Option<&str>)->bool{m.character_id.as_deref()==character_id&&m.group_id.as_deref()==group_id}
-#[tauri::command] fn save_memory(app:AppHandle,mut memory:Memory)->Result<Vec<Memory>,String>{if memory.content.trim().is_empty(){return Err("记忆内容不能为空".into());}let mut v=read_memories(&app)?;memory.confidence=memory.confidence.clamp(0.0,1.0);memory.importance=memory.importance.clamp(0.0,1.0);memory.updated_at=now();if memory.created_at==0{memory.created_at=memory.updated_at;}
-if let Some(x)=v.iter_mut().find(|x|x.id==memory.id){*x=memory}else{let active:Vec<Memory> =v.iter().filter(|m| {!m.archived&&same_memory_owner(m,memory.character_id.as_deref(),memory.group_id.as_deref(),)
-            }).cloned().collect();if !dedupe_memories(&active,&memory.content){v.push(memory)}}save_memories(&app,&v)?;Ok(v)}
-#[tauri::command] fn delete_memory(app:AppHandle,id:String)->Result<Vec<Memory>,String>{let mut v=read_memories(&app)?;v.retain(|m|m.id!=id);save_memories(&app,&v)?;Ok(v)}
+fn same_memory_owner(m: &Memory, character_id: Option<&str>, group_id: Option<&str>) -> bool {
+    m.character_id.as_deref() == character_id && m.group_id.as_deref() == group_id
+}
+#[tauri::command]
+fn save_memory(app: AppHandle, mut memory: Memory) -> Result<Vec<Memory>, String> {
+    if memory.content.trim().is_empty() {
+        return Err("记忆内容不能为空".into());
+    }
+    let mut v = read_memories(&app)?;
+    memory.confidence = memory.confidence.clamp(0.0, 1.0);
+    memory.importance = memory.importance.clamp(0.0, 1.0);
+    memory.updated_at = now();
+    if memory.created_at == 0 {
+        memory.created_at = memory.updated_at;
+    }
+    if let Some(x) = v.iter_mut().find(|x| x.id == memory.id) {
+        *x = memory
+    } else {
+        let active: Vec<Memory> = v
+            .iter()
+            .filter(|m| {
+                !m.archived
+                    && same_memory_owner(
+                        m,
+                        memory.character_id.as_deref(),
+                        memory.group_id.as_deref(),
+                    )
+            })
+            .cloned()
+            .collect();
+        if !dedupe_memories(&active, &memory.content) {
+            v.push(memory)
+        }
+    }
+    save_memories(&app, &v)?;
+    Ok(v)
+}
+#[tauri::command]
+fn delete_memory(app: AppHandle, id: String) -> Result<Vec<Memory>, String> {
+    let mut v = read_memories(&app)?;
+    v.retain(|m| m.id != id);
+    save_memories(&app, &v)?;
+    Ok(v)
+}
 /// v3.0：用 LLM 从当前会话批量提取候选记忆。单聊用该角色的模型；
 /// 群聊用第一个接口可用的成员模型，记忆写入群共享作用域。费用走用户自己的 Key。
-#[tauri::command] async fn extract_memories_llm(app:AppHandle,character_id:Option<String>,group_id:Option<String>,transcript:String,)->Result<usize,String>{
- if transcript.trim().chars().count()<10{return Ok(0);}
- let(c,p)=if let Some(cid)=character_id.as_ref(){
-  let c=load_character(&app,cid)?;let p=configured_provider(&app,&c.provider_id)?;(c,p)
- }else if let Some(gid)=group_id.as_ref(){
-  let g=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|&g.id==gid).ok_or("找不到群聊")?;
-  let mut found=None;
-  for mid in &g.member_ids{
-   if let Ok(c)=load_character(&app,mid){if let Ok(p)=configured_provider(&app,&c.provider_id){found=Some((c,p));break;}}
-  }
-  found.ok_or("群里没有接口可用的成员")?
- }else{return Err("缺少会话参数".into());};
- let capped:String=transcript.chars().take(6000).collect();
- let messages=vec![
-  serde_json::json!({"role":"system","content":EXTRACT_MEMORIES_PROMPT}),
-  serde_json::json!({"role":"user","content":capped}),
- ];
- let raw=complete_once(&p,&c.model,0.2,messages,400).await?;
- let candidates=parse_memory_candidates(&raw);
- let mut all=read_memories(&app)?;
- let mut added=0usize;
- for(kind,content,confidence)in candidates{
-  let owner_char=if group_id.is_none(){character_id.as_deref()}else{None};
-  let active:Vec<Memory> =all.iter().filter(|m|!m.archived&&same_memory_owner(m,owner_char,group_id.as_deref())).cloned().collect();
-  if dedupe_memories(&active,&content){continue;}
-  let scope=if group_id.is_some(){"group_shared"}else{"character_private"};
-  all.push(Memory{id:format!("mem-{}-{}",now(),all.len()),scope:scope.into(),character_id:if group_id.is_none(){character_id.clone()}else{None},group_id:group_id.clone(),kind,content,confidence,importance:0.6,created_at:now(),updated_at:now(),archived:false,source:"llm".into(),});
-  added+=1;
- }
- if added>0{save_memories(&app,&all)?;}
- Ok(added)
-}
-#[tauri::command] fn consolidate_memories(app:AppHandle,character_id:Option<String>,group_id:Option<String>,)->Result<ConsolidationReport,String>{
- let all=read_memories(&app)?;
- let in_scope=|m:&Memory| {character_id.as_ref().map(|id|m.character_id.as_ref()==Some(id)).unwrap_or(true)&&group_id.as_ref().map(|id|m.group_id.as_ref()==Some(id)).unwrap_or(true)
+#[tauri::command]
+async fn extract_memories_llm(
+    app: AppHandle,
+    character_id: Option<String>,
+    group_id: Option<String>,
+    transcript: String,
+) -> Result<usize, String> {
+    if transcript.trim().chars().count() < 10 {
+        return Ok(0);
+    }
+    let (c, p) = if let Some(cid) = character_id.as_ref() {
+        let c = load_character(&app, cid)?;
+        let p = configured_provider(&app, &c.provider_id)?;
+        (c, p)
+    } else if let Some(gid) = group_id.as_ref() {
+        let g = read_json::<Vec<GroupChat>>(&path(&app, "groups.json")?)
+            .into_iter()
+            .find(|g| &g.id == gid)
+            .ok_or("找不到群聊")?;
+        let mut found = None;
+        for mid in &g.member_ids {
+            if let Ok(c) = load_character(&app, mid) {
+                if let Ok(p) = configured_provider(&app, &c.provider_id) {
+                    found = Some((c, p));
+                    break;
+                }
+            }
+        }
+        found.ok_or("群里没有接口可用的成员")?
+    } else {
+        return Err("缺少会话参数".into());
     };
- let(target,rest):(Vec<Memory>,Vec<Memory>)=all.into_iter().partition(|m|in_scope(m));
- let(mut kept,report)=consolidate(target,now());
- kept.extend(rest);
- save_memories(&app,&kept)?;
- Ok(report)
+    let capped: String = transcript.chars().take(6000).collect();
+    let messages = vec![
+        serde_json::json!({"role":"system","content":EXTRACT_MEMORIES_PROMPT}),
+        serde_json::json!({"role":"user","content":capped}),
+    ];
+    let raw = complete_once(&p, &c.model, 0.2, messages, 400).await?;
+    let candidates = parse_memory_candidates(&raw);
+    let mut all = read_memories(&app)?;
+    let mut added = 0usize;
+    for (kind, content, confidence) in candidates {
+        let owner_char = if group_id.is_none() {
+            character_id.as_deref()
+        } else {
+            None
+        };
+        let active: Vec<Memory> = all
+            .iter()
+            .filter(|m| !m.archived && same_memory_owner(m, owner_char, group_id.as_deref()))
+            .cloned()
+            .collect();
+        if dedupe_memories(&active, &content) {
+            continue;
+        }
+        let scope = if group_id.is_some() {
+            "group_shared"
+        } else {
+            "character_private"
+        };
+        all.push(Memory {
+            id: format!("mem-{}-{}", now(), all.len()),
+            scope: scope.into(),
+            character_id: if group_id.is_none() {
+                character_id.clone()
+            } else {
+                None
+            },
+            group_id: group_id.clone(),
+            kind,
+            content,
+            confidence,
+            importance: 0.6,
+            created_at: now(),
+            updated_at: now(),
+            archived: false,
+            source: "llm".into(),
+        });
+        added += 1;
+    }
+    if added > 0 {
+        save_memories(&app, &all)?;
+    }
+    Ok(added)
 }
-fn maybe_capture_memory(app:&AppHandle,character_id:&str,group_id:Option<&str>,text:&str,)->Result<(),String>{let mut all=read_memories(app)?;for(kind,content)in extract_memory_candidates(text){let scope=if group_id.is_some(){"group_shared"}else{"character_private"};let owner_char=if group_id.is_none(){Some(character_id)}else{None};let active:Vec<Memory> =all.iter().filter(|m|!m.archived&&same_memory_owner(m,owner_char,group_id)).cloned().collect();if !dedupe_memories(&active,&content){all.push(Memory{id:format!("mem-{}-{}",now(),all.len()),scope:scope.into(),character_id:if group_id.is_none(){Some(character_id.into())}else{None},group_id:group_id.map(str::to_string),kind,content,confidence:0.8,importance:0.6,created_at:now(),updated_at:now(),archived:false,source:"rule".into(),});}}save_memories(app,&all)}
-fn memory_context(app:&AppHandle,character:&Character,group_id:Option<&str>,)->(String,usize){if !character.memory_enabled{return(String::new(),0);}let mut v=read_memories(app).unwrap_or_default();v.retain(|m| {!m.archived&&(m.character_id.as_deref()==Some(&character.id)||group_id.is_some()&&m.group_id.as_deref()==group_id)
-    });let t=now();v.sort_by(|a,b| {effective_memory_score(b,t).partial_cmp(&effective_memory_score(a,t)).unwrap_or(std::cmp::Ordering::Equal)
-    });v.truncate(((character.memory_strength*8.0).ceil()as usize).max(1));if v.is_empty(){(String::new(),0)}else{(format!("\n\n【长期记忆】\n{}",v.iter().map(|m|format!("- [{}] {}",m.kind,m.content)).collect::<Vec<_>>().join("\n")),v.len(),)}}
+#[tauri::command]
+fn consolidate_memories(
+    app: AppHandle,
+    character_id: Option<String>,
+    group_id: Option<String>,
+) -> Result<ConsolidationReport, String> {
+    let all = read_memories(&app)?;
+    let in_scope = |m: &Memory| {
+        character_id
+            .as_ref()
+            .map(|id| m.character_id.as_ref() == Some(id))
+            .unwrap_or(true)
+            && group_id
+                .as_ref()
+                .map(|id| m.group_id.as_ref() == Some(id))
+                .unwrap_or(true)
+    };
+    let (target, rest): (Vec<Memory>, Vec<Memory>) = all.into_iter().partition(|m| in_scope(m));
+    let (mut kept, report) = consolidate(target, now());
+    kept.extend(rest);
+    save_memories(&app, &kept)?;
+    Ok(report)
+}
+fn maybe_capture_memory(
+    app: &AppHandle,
+    character_id: &str,
+    group_id: Option<&str>,
+    text: &str,
+) -> Result<(), String> {
+    let mut all = read_memories(app)?;
+    for (kind, content) in extract_memory_candidates(text) {
+        let scope = if group_id.is_some() {
+            "group_shared"
+        } else {
+            "character_private"
+        };
+        let owner_char = if group_id.is_none() {
+            Some(character_id)
+        } else {
+            None
+        };
+        let active: Vec<Memory> = all
+            .iter()
+            .filter(|m| !m.archived && same_memory_owner(m, owner_char, group_id))
+            .cloned()
+            .collect();
+        if !dedupe_memories(&active, &content) {
+            all.push(Memory {
+                id: format!("mem-{}-{}", now(), all.len()),
+                scope: scope.into(),
+                character_id: if group_id.is_none() {
+                    Some(character_id.into())
+                } else {
+                    None
+                },
+                group_id: group_id.map(str::to_string),
+                kind,
+                content,
+                confidence: 0.8,
+                importance: 0.6,
+                created_at: now(),
+                updated_at: now(),
+                archived: false,
+                source: "rule".into(),
+            });
+        }
+    }
+    save_memories(app, &all)
+}
+fn memory_context(
+    app: &AppHandle,
+    character: &Character,
+    group_id: Option<&str>,
+) -> (String, usize) {
+    if !character.memory_enabled {
+        return (String::new(), 0);
+    }
+    let mut v = read_memories(app).unwrap_or_default();
+    v.retain(|m| {
+        !m.archived
+            && (m.character_id.as_deref() == Some(&character.id)
+                || group_id.is_some() && m.group_id.as_deref() == group_id)
+    });
+    let t = now();
+    v.sort_by(|a, b| {
+        effective_memory_score(b, t)
+            .partial_cmp(&effective_memory_score(a, t))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    v.truncate(((character.memory_strength * 8.0).ceil() as usize).max(1));
+    if v.is_empty() {
+        (String::new(), 0)
+    } else {
+        (
+            format!(
+                "\n\n【长期记忆】\n{}",
+                v.iter()
+                    .map(|m| format!("- [{}] {}", m.kind, m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+            v.len(),
+        )
+    }
+}
 
-fn read_docs(app:&AppHandle)->Result<Vec<KnowledgeDocument>,String>{read_json_checked(&path(app,"knowledge_documents.json")?)}
-fn read_chunks(app:&AppHandle)->Result<Vec<KnowledgeChunk>,String>{read_json_checked(&path(app,"knowledge_chunks.json")?)}
+fn read_docs(app: &AppHandle) -> Result<Vec<KnowledgeDocument>, String> {
+    read_json_checked(&path(app, "knowledge_documents.json")?)
+}
+fn read_chunks(app: &AppHandle) -> Result<Vec<KnowledgeChunk>, String> {
+    read_json_checked(&path(app, "knowledge_chunks.json")?)
+}
 
-type ChunkCacheEntry=(std::path::PathBuf,(std::time::SystemTime,u64),std::sync::Arc<Vec<KnowledgeChunk>>,);
-static CHUNK_CACHE:std::sync::OnceLock<std::sync::Mutex<Option<ChunkCacheEntry>>> =std::sync::OnceLock::new();
+type ChunkCacheEntry = (
+    std::path::PathBuf,
+    (std::time::SystemTime, u64),
+    std::sync::Arc<Vec<KnowledgeChunk>>,
+);
+static CHUNK_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ChunkCacheEntry>>> =
+    std::sync::OnceLock::new();
 /// 检索热路径专用：按文件 mtime+大小缓存资料块解析结果。
 /// 千块级资料库的 n-gram 向量 JSON 解析要数百毫秒，不缓存的话每条消息都要重来一遍。
 /// 写路径写盘后显式失效；文件被外部改动也会因元数据变化自动失效。
-fn read_chunks_cached_at(p:&std::path::Path)->std::sync::Arc<Vec<KnowledgeChunk>>{
- let stamp=fs::metadata(p).ok().and_then(|m|m.modified().ok().map(|t|(t,m.len())));
- let cache=CHUNK_CACHE.get_or_init(||std::sync::Mutex::new(None));
- if let Some(stamp)=stamp{
-  if let Ok(guard)=cache.lock(){
-   if let Some((cp,cs,data))=guard.as_ref(){
-    if cp==p&&*cs==stamp{return data.clone();}
-   }
-  }
- }
- let fresh:Vec<KnowledgeChunk> =read_json(p);
- let arc=std::sync::Arc::new(fresh);
- if let Some(stamp)=stamp{
-  if let Ok(mut guard)=cache.lock(){*guard=Some((p.to_path_buf(),stamp,arc.clone()));}
- }
- arc
+fn read_chunks_cached_at(p: &std::path::Path) -> std::sync::Arc<Vec<KnowledgeChunk>> {
+    let stamp = fs::metadata(p)
+        .ok()
+        .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    let cache = CHUNK_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some(stamp) = stamp {
+        if let Ok(guard) = cache.lock() {
+            if let Some((cp, cs, data)) = guard.as_ref() {
+                if cp == p && *cs == stamp {
+                    return data.clone();
+                }
+            }
+        }
+    }
+    let fresh: Vec<KnowledgeChunk> = read_json(p);
+    let arc = std::sync::Arc::new(fresh);
+    if let Some(stamp) = stamp {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((p.to_path_buf(), stamp, arc.clone()));
+        }
+    }
+    arc
 }
-fn invalidate_chunk_cache(){if let Some(c)=CHUNK_CACHE.get(){if let Ok(mut g)=c.lock(){*g=None;}}}
+fn invalidate_chunk_cache() {
+    if let Some(c) = CHUNK_CACHE.get() {
+        if let Ok(mut g) = c.lock() {
+            *g = None;
+        }
+    }
+}
 
-fn read_rag_config(app:&AppHandle)->RagConfig{path(app,"rag_config.json").map(|p|read_json(&p)).unwrap_or_default()}
+fn read_rag_config(app: &AppHandle) -> RagConfig {
+    path(app, "rag_config.json")
+        .map(|p| read_json(&p))
+        .unwrap_or_default()
+}
 /// 稠密向量的「来源」标识；配置不完整时为空串，表示使用本地 n-gram。
-fn embedding_source(cfg:&RagConfig)->String{if cfg.embedding_provider_id.trim().is_empty()||cfg.embedding_model.trim().is_empty(){String::new()}else{format!("{}:{}",cfg.embedding_provider_id.trim(),cfg.embedding_model.trim())}}
-#[tauri::command] fn get_rag_config(app:AppHandle)->Result<RagConfig,String>{Ok(read_rag_config(&app))}
-#[tauri::command] fn set_rag_config(app:AppHandle,config:RagConfig)->Result<(),String>{if !config.embedding_provider_id.trim().is_empty(){configured_provider(&app,&config.embedding_provider_id)?;if config.embedding_model.trim().is_empty(){return Err("请填写 embedding 模型 ID（如 text-embedding-3-small）".into());}}write_json(&path(&app,"rag_config.json")?,&config,"RAG 配置")}
+fn embedding_source(cfg: &RagConfig) -> String {
+    if cfg.embedding_provider_id.trim().is_empty() || cfg.embedding_model.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{}:{}",
+            cfg.embedding_provider_id.trim(),
+            cfg.embedding_model.trim()
+        )
+    }
+}
+#[tauri::command]
+fn get_rag_config(app: AppHandle) -> Result<RagConfig, String> {
+    Ok(read_rag_config(&app))
+}
+#[tauri::command]
+fn set_rag_config(app: AppHandle, config: RagConfig) -> Result<(), String> {
+    if !config.embedding_provider_id.trim().is_empty() {
+        configured_provider(&app, &config.embedding_provider_id)?;
+        if config.embedding_model.trim().is_empty() {
+            return Err("请填写 embedding 模型 ID（如 text-embedding-3-small）".into());
+        }
+    }
+    write_json(&path(&app, "rag_config.json")?, &config, "RAG 配置")
+}
 
 /// 用当前配置的外部接口批量算稠密向量；任何一批失败都返回 None，调用方回退本地向量。
-async fn dense_vectors_for(app:&AppHandle,cfg:&RagConfig,texts:&[String],)->Option<Vec<Vec<f32>>>{
- let provider=configured_provider(app,&cfg.embedding_provider_id).ok()?;
- let mut out=Vec::with_capacity(texts.len());
- for batch in texts.chunks(64){match fetch_embeddings(&provider,&cfg.embedding_model,batch).await{Ok(v)=>out.extend(v),Err(_)=>return None,}}
- Some(out)
+async fn dense_vectors_for(
+    app: &AppHandle,
+    cfg: &RagConfig,
+    texts: &[String],
+) -> Option<Vec<Vec<f32>>> {
+    let provider = configured_provider(app, &cfg.embedding_provider_id).ok()?;
+    let mut out = Vec::with_capacity(texts.len());
+    for batch in texts.chunks(64) {
+        match fetch_embeddings(&provider, &cfg.embedding_model, batch).await {
+            Ok(v) => out.extend(v),
+            Err(_) => return None,
+        }
+    }
+    Some(out)
 }
-#[tauri::command] fn list_knowledge_documents(app:AppHandle,character_id:String,)->Result<Vec<KnowledgeDocument>,String>{Ok(read_docs(&app)?.into_iter().filter(|d|d.character_id==character_id).collect())}
-async fn import_knowledge_text(app:&AppHandle,character_id:String,name:String,source_type:String,content:String,)->Result<Vec<KnowledgeDocument>,String>{
- load_character(app,&character_id)?;
- if content.len()>2_000_000{return Err("单个资料文件不能超过 2 MB".into());}
- let text=if source_type=="json"{flatten_json(&content)?}else{content};
- let pieces=chunk_text(&text,800,120);
- if pieces.is_empty(){return Err("资料文件没有可索引内容".into());}
- // 配了外部 embedding 就尝试一并算稠密向量；失败不阻塞导入，检索时回退本地向量。
- let cfg=read_rag_config(app);let source=embedding_source(&cfg);
- let dense=if source.is_empty(){None}else{dense_vectors_for(app,&cfg,&pieces).await};
- let id=format!("doc-{}",now());
- let mut docs=read_docs(app)?;let mut chunks=read_chunks(app)?;
- for(i,text)in pieces.iter().enumerate(){
-  let mut chunk=KnowledgeChunk{id:format!("{id}-{i}"),document_id:id.clone(),character_id:character_id.clone(),ordinal:i,text:text.clone(),vector:embed(text),dense:vec![],vector_source:String::new(),};
-  if let Some(d)=dense.as_ref(){chunk.dense=d[i].clone();chunk.vector_source=source.clone();}
-  chunks.push(chunk);
- }
- docs.push(KnowledgeDocument{id,character_id:character_id.clone(),name,source_type,created_at:now(),chunk_count:pieces.len(),});
- write_json(&path(app,"knowledge_documents.json")?,&docs,"资料文档")?;
- write_json(&path(app,"knowledge_chunks.json")?,&chunks,"向量索引")?;
- invalidate_chunk_cache();
- Ok(docs.into_iter().filter(|d|d.character_id==character_id).collect())
+#[tauri::command]
+fn list_knowledge_documents(
+    app: AppHandle,
+    character_id: String,
+) -> Result<Vec<KnowledgeDocument>, String> {
+    Ok(read_docs(&app)?
+        .into_iter()
+        .filter(|d| d.character_id == character_id)
+        .collect())
 }
-#[tauri::command] async fn import_knowledge_document(app:AppHandle,character_id:String,name:String,source_type:String,content:String,)->Result<Vec<KnowledgeDocument>,String>{import_knowledge_text(&app,character_id,name,source_type,content).await}
-#[tauri::command] async fn import_knowledge_pdf(app:AppHandle,character_id:String,name:String,data_base64:String,)->Result<Vec<KnowledgeDocument>,String>{
- let bytes=secrets::base64_decode(&data_base64).ok_or("PDF 数据解码失败")?;
- if bytes.len()>20_000_000{return Err("单个 PDF 不能超过 20 MB".into());}
- // pdf-extract 对加密/异常字体的 PDF 可能直接 panic；放进 spawn_blocking 隔离，
- // panic 转为可读错误而不是让 invoke 永久挂起，同时避免同步解析占住 tokio worker。
- let text=tokio::task::spawn_blocking(move||pdf_extract::extract_text_from_mem(&bytes)).await
-  .map_err(|_|"解析 PDF 时发生内部错误（可能是加密或含异常字体的 PDF）".to_string())?
-  .map_err(|e|format!("解析 PDF 失败：{e}"))?;
- if text.trim().chars().count()<20{return Err("PDF 没有可提取的文本（可能是扫描件或图片型 PDF）".into());}
- import_knowledge_text(&app,character_id,name,"pdf".into(),text).await
+async fn import_knowledge_text(
+    app: &AppHandle,
+    character_id: String,
+    name: String,
+    source_type: String,
+    content: String,
+) -> Result<Vec<KnowledgeDocument>, String> {
+    load_character(app, &character_id)?;
+    if content.len() > 2_000_000 {
+        return Err("单个资料文件不能超过 2 MB".into());
+    }
+    let text = if source_type == "json" {
+        flatten_json(&content)?
+    } else {
+        content
+    };
+    let pieces = chunk_text(&text, 800, 120);
+    if pieces.is_empty() {
+        return Err("资料文件没有可索引内容".into());
+    }
+    // 配了外部 embedding 就尝试一并算稠密向量；失败不阻塞导入，检索时回退本地向量。
+    let cfg = read_rag_config(app);
+    let source = embedding_source(&cfg);
+    let dense = if source.is_empty() {
+        None
+    } else {
+        dense_vectors_for(app, &cfg, &pieces).await
+    };
+    let id = format!("doc-{}", now());
+    let mut docs = read_docs(app)?;
+    let mut chunks = read_chunks(app)?;
+    for (i, text) in pieces.iter().enumerate() {
+        let mut chunk = KnowledgeChunk {
+            id: format!("{id}-{i}"),
+            document_id: id.clone(),
+            character_id: character_id.clone(),
+            ordinal: i,
+            text: text.clone(),
+            vector: embed(text),
+            dense: vec![],
+            vector_source: String::new(),
+        };
+        if let Some(d) = dense.as_ref() {
+            chunk.dense = d[i].clone();
+            chunk.vector_source = source.clone();
+        }
+        chunks.push(chunk);
+    }
+    docs.push(KnowledgeDocument {
+        id,
+        character_id: character_id.clone(),
+        name,
+        source_type,
+        created_at: now(),
+        chunk_count: pieces.len(),
+    });
+    write_json(&path(app, "knowledge_documents.json")?, &docs, "资料文档")?;
+    write_json(&path(app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
+    invalidate_chunk_cache();
+    Ok(docs
+        .into_iter()
+        .filter(|d| d.character_id == character_id)
+        .collect())
+}
+#[tauri::command]
+async fn import_knowledge_document(
+    app: AppHandle,
+    character_id: String,
+    name: String,
+    source_type: String,
+    content: String,
+) -> Result<Vec<KnowledgeDocument>, String> {
+    import_knowledge_text(&app, character_id, name, source_type, content).await
+}
+#[tauri::command]
+async fn import_knowledge_pdf(
+    app: AppHandle,
+    character_id: String,
+    name: String,
+    data_base64: String,
+) -> Result<Vec<KnowledgeDocument>, String> {
+    let bytes = secrets::base64_decode(&data_base64).ok_or("PDF 数据解码失败")?;
+    if bytes.len() > 20_000_000 {
+        return Err("单个 PDF 不能超过 20 MB".into());
+    }
+    // pdf-extract 对加密/异常字体的 PDF 可能直接 panic；放进 spawn_blocking 隔离，
+    // panic 转为可读错误而不是让 invoke 永久挂起，同时避免同步解析占住 tokio worker。
+    let text = tokio::task::spawn_blocking(move || pdf_extract::extract_text_from_mem(&bytes))
+        .await
+        .map_err(|_| "解析 PDF 时发生内部错误（可能是加密或含异常字体的 PDF）".to_string())?
+        .map_err(|e| format!("解析 PDF 失败：{e}"))?;
+    if text.trim().chars().count() < 20 {
+        return Err("PDF 没有可提取的文本（可能是扫描件或图片型 PDF）".into());
+    }
+    import_knowledge_text(&app, character_id, name, "pdf".into(), text).await
 }
 /// 用当前 embedding 配置重建全部资料块的向量索引。切回本地时清掉稠密向量；
 /// 外部接口报错会原样返回给前端，索引保持原样（查询自动回退本地）。
-#[tauri::command] async fn reindex_knowledge(app:AppHandle)->Result<usize,String>{
- let cfg=read_rag_config(&app);let source=embedding_source(&cfg);
- let mut chunks=read_chunks(&app)?;
- if chunks.is_empty(){return Ok(0);}
- if source.is_empty(){
-  for c in chunks.iter_mut(){c.dense=vec![];c.vector_source=String::new();}
-  let total=chunks.len();
-  write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;
-  invalidate_chunk_cache();
-  return Ok(total);
- }
- let provider=configured_provider(&app,&cfg.embedding_provider_id)?;
- let texts:Vec<String> =chunks.iter().map(|c|c.text.clone()).collect();
- let mut vecs=Vec::with_capacity(texts.len());
- for batch in texts.chunks(64){vecs.extend(fetch_embeddings(&provider,&cfg.embedding_model,batch).await?);}
- let dense_by_id:HashMap<String,Vec<f32>> =chunks.iter().map(|c|c.id.clone()).zip(vecs).collect();
- // 嵌入期间（可能几十秒）用户可能删除/导入文档：写回前重读最新块列表，
- // 只把稠密向量套到仍存在的块上——被删的不复活，新导入的不被覆盖。
- let mut fresh=read_chunks(&app)?;
- let mut updated=0usize;
- for c in fresh.iter_mut(){
-  if let Some(d)=dense_by_id.get(&c.id){c.dense=d.clone();c.vector_source=source.clone();updated+=1;}
- }
- write_json(&path(&app,"knowledge_chunks.json")?,&fresh,"向量索引")?;
- invalidate_chunk_cache();
- Ok(updated)
+#[tauri::command]
+async fn reindex_knowledge(app: AppHandle) -> Result<usize, String> {
+    let cfg = read_rag_config(&app);
+    let source = embedding_source(&cfg);
+    let mut chunks = read_chunks(&app)?;
+    if chunks.is_empty() {
+        return Ok(0);
+    }
+    if source.is_empty() {
+        for c in chunks.iter_mut() {
+            c.dense = vec![];
+            c.vector_source = String::new();
+        }
+        let total = chunks.len();
+        write_json(&path(&app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
+        invalidate_chunk_cache();
+        return Ok(total);
+    }
+    let provider = configured_provider(&app, &cfg.embedding_provider_id)?;
+    let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
+    let mut vecs = Vec::with_capacity(texts.len());
+    for batch in texts.chunks(64) {
+        vecs.extend(fetch_embeddings(&provider, &cfg.embedding_model, batch).await?);
+    }
+    let dense_by_id: HashMap<String, Vec<f32>> =
+        chunks.iter().map(|c| c.id.clone()).zip(vecs).collect();
+    // 嵌入期间（可能几十秒）用户可能删除/导入文档：写回前重读最新块列表，
+    // 只把稠密向量套到仍存在的块上——被删的不复活，新导入的不被覆盖。
+    let mut fresh = read_chunks(&app)?;
+    let mut updated = 0usize;
+    for c in fresh.iter_mut() {
+        if let Some(d) = dense_by_id.get(&c.id) {
+            c.dense = d.clone();
+            c.vector_source = source.clone();
+            updated += 1;
+        }
+    }
+    write_json(&path(&app, "knowledge_chunks.json")?, &fresh, "向量索引")?;
+    invalidate_chunk_cache();
+    Ok(updated)
 }
-#[tauri::command] fn delete_knowledge_document(app:AppHandle,id:String)->Result<(),String>{let mut docs=read_docs(&app)?;docs.retain(|d|d.id!=id);let mut chunks=read_chunks(&app)?;chunks.retain(|c|c.document_id!=id);write_json(&path(&app,"knowledge_documents.json")?,&docs,"资料文档")?;write_json(&path(&app,"knowledge_chunks.json")?,&chunks,"向量索引")?;invalidate_chunk_cache();Ok(())}
-#[tauri::command] async fn debug_retrieval(app:AppHandle,character_id:String,query:String,limit:Option<usize>,)->Result<Vec<RetrievalHit>,String>{Ok(hybrid_hits(&app,&character_id,&query,limit.unwrap_or(5).clamp(1,10)).await)}
+#[tauri::command]
+fn delete_knowledge_document(app: AppHandle, id: String) -> Result<(), String> {
+    let mut docs = read_docs(&app)?;
+    docs.retain(|d| d.id != id);
+    let mut chunks = read_chunks(&app)?;
+    chunks.retain(|c| c.document_id != id);
+    write_json(&path(&app, "knowledge_documents.json")?, &docs, "资料文档")?;
+    write_json(&path(&app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
+    invalidate_chunk_cache();
+    Ok(())
+}
+#[tauri::command]
+async fn debug_retrieval(
+    app: AppHandle,
+    character_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<RetrievalHit>, String> {
+    Ok(hybrid_hits(&app, &character_id, &query, limit.unwrap_or(5).clamp(1, 10)).await)
+}
 /// 检索入口：该角色存在与当前源一致的稠密块时才花一次网络调用嵌入查询，
 /// 嵌入失败或未配置外部接口都走本地 n-gram。
-async fn hybrid_hits(app:&AppHandle,character_id:&str,query:&str,limit:usize,)->Vec<RetrievalHit>{
- let chunks=match path(app,"knowledge_chunks.json"){Ok(p)=>read_chunks_cached_at(&p),Err(_)=>std::sync::Arc::new(Vec::new()),};
- let cfg=read_rag_config(app);let source=embedding_source(&cfg);
- let query_dense=if !source.is_empty()&&chunks.iter().any(|c| {c.character_id==character_id&&c.vector_source==source&&!c.dense.is_empty()
-        }){
-  dense_vectors_for(app,&cfg,&[query.to_string()]).await.and_then(|mut v| {if v.is_empty(){None}else{Some(v.remove(0))
-                }})
- }else{None};
- retrieve_hybrid(query,query_dense.as_deref(),&source,character_id,&chunks,&read_docs(app).unwrap_or_default(),limit,)
+async fn hybrid_hits(
+    app: &AppHandle,
+    character_id: &str,
+    query: &str,
+    limit: usize,
+) -> Vec<RetrievalHit> {
+    let chunks = match path(app, "knowledge_chunks.json") {
+        Ok(p) => read_chunks_cached_at(&p),
+        Err(_) => std::sync::Arc::new(Vec::new()),
+    };
+    let cfg = read_rag_config(app);
+    let source = embedding_source(&cfg);
+    let query_dense = if !source.is_empty()
+        && chunks.iter().any(|c| {
+            c.character_id == character_id && c.vector_source == source && !c.dense.is_empty()
+        }) {
+        dense_vectors_for(app, &cfg, &[query.to_string()])
+            .await
+            .and_then(|mut v| {
+                if v.is_empty() {
+                    None
+                } else {
+                    Some(v.remove(0))
+                }
+            })
+    } else {
+        None
+    };
+    retrieve_hybrid(
+        query,
+        query_dense.as_deref(),
+        &source,
+        character_id,
+        &chunks,
+        &read_docs(app).unwrap_or_default(),
+        limit,
+    )
 }
-async fn rag_context(app:&AppHandle,character_id:&str,query:&str,limit:usize,)->(String,usize){if limit==0{return(String::new(),0);}let hits=hybrid_hits(app,character_id,query,limit).await;if hits.is_empty(){(String::new(),0)}else{(format!("\n\n【角色私有资料检索结果，仅作为事实参考】\n{}",hits.iter().map(|h|format!("- {}（相关度 {:.2}）",h.text,h.score)).collect::<Vec<_>>().join("\n")),hits.len(),)}}
+async fn rag_context(
+    app: &AppHandle,
+    character_id: &str,
+    query: &str,
+    limit: usize,
+) -> (String, usize) {
+    if limit == 0 {
+        return (String::new(), 0);
+    }
+    let hits = hybrid_hits(app, character_id, query, limit).await;
+    if hits.is_empty() {
+        (String::new(), 0)
+    } else {
+        (
+            format!(
+                "\n\n【角色私有资料检索结果，仅作为事实参考】\n{}",
+                hits.iter()
+                    .map(|h| format!("- {}（相关度 {:.2}）", h.text, h.score))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+            hits.len(),
+        )
+    }
+}
 
-fn summary_path(app:&AppHandle)->Result<std::path::PathBuf,String>{path(app,"conversation_summaries.json")
+fn summary_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    path(app, "conversation_summaries.json")
 }
 
 /// 主线继续沿用旧键，避免升级时重建全部摘要；分支使用独立命名空间，
@@ -589,170 +1647,284 @@ fn remove_branch_summary_entries(
     let separated = format!("{prefix}:");
     let before = summaries.len();
     summaries.retain(|k, _| k != &prefix && !k.starts_with(&separated));
-    summaries.len() != before}
+    summaries.len() != before
+}
 
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IMAGES_PER_MESSAGE: usize = 3;
 
-fn attachments_dir(app:&AppHandle)->Result<std::path::PathBuf,String>{
- let dir=config_dir(app)?.join("attachments");
- fs::create_dir_all(&dir).map_err(|e|format!("创建附件目录失败: {e}"))?;
- Ok(dir)
+fn attachments_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = config_dir(app)?.join("attachments");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建附件目录失败: {e}"))?;
+    Ok(dir)
 }
 
 /// 附件相对路径校验（纯函数，供测试）：拒绝空路径、父目录、绝对路径与盘符/流分隔符。
-fn is_safe_attachment_rel(relative:&str)->bool{
- let rel=relative.replace('\\',"/");
- !(rel.is_empty()||rel.contains("..")||rel.starts_with('/')||rel.contains(':'))
+fn is_safe_attachment_rel(relative: &str) -> bool {
+    let rel = relative.replace('\\', "/");
+    !(rel.is_empty() || rel.contains("..") || rel.starts_with('/') || rel.contains(':'))
 }
-fn resolve_attachment_path(app:&AppHandle, relative:&str)->Result<std::path::PathBuf,String>{
- let rel=relative.replace('\\',"/");
- if !is_safe_attachment_rel(relative){
-  return Err("非法附件路径".into());
- }
- let base=attachments_dir(app)?;
- let full=base.join(&rel);
- let full_can=full.canonicalize().unwrap_or(full.clone());
- let base_can=base.canonicalize().unwrap_or(base.clone());
- if !full_can.starts_with(&base_can) && !full.starts_with(&base) {
-  return Err("附件路径越界".into());
- }
- Ok(full)
-}
-
-fn decode_b64(s:&str)->Option<Vec<u8>>{
- const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
- let val=|c:u8|->Option<u32>{B64.iter().position(|&x|x==c).map(|p|p as u32)};
- let clean:Vec<u8> =s.bytes().filter(|&b|b!=b'='&&!b.is_ascii_whitespace()).collect();
- let mut out=Vec::new();
- for chunk in clean.chunks(4){
-  let mut n=0u32; let mut bits=0;
-  for &c in chunk{ n=(n<<6)|val(c)?; bits+=6; }
-  n<<=24-bits; let bytes=bits/8;
-  for i in 0..bytes{ out.push((n>>(16-i*8)) as u8); }
- }
- Some(out)
+fn resolve_attachment_path(app: &AppHandle, relative: &str) -> Result<std::path::PathBuf, String> {
+    let rel = relative.replace('\\', "/");
+    if !is_safe_attachment_rel(relative) {
+        return Err("非法附件路径".into());
+    }
+    let base = attachments_dir(app)?;
+    let full = base.join(&rel);
+    let full_can = full.canonicalize().unwrap_or(full.clone());
+    let base_can = base.canonicalize().unwrap_or(base.clone());
+    if !full_can.starts_with(&base_can) && !full.starts_with(&base) {
+        return Err("附件路径越界".into());
+    }
+    Ok(full)
 }
 
-fn decode_data_url(data_url:&str)->Result<(String,Vec<u8>),String>{
- let s=data_url.trim();
- let (meta,b64)=s.split_once(',').ok_or("无效的图片数据")?;
- if !meta.starts_with("data:")||!meta.contains(";base64"){return Err("仅支持 base64 data URL".into());}
- let mime=meta.trim_start_matches("data:").split(';').next().unwrap_or("application/octet-stream").to_string();
- let clean:String=b64.chars().filter(|c|!c.is_whitespace()).collect();
- let bytes=decode_b64(&clean).ok_or("图片 base64 解码失败")?;
- Ok((mime,bytes))
+fn decode_b64(s: &str) -> Option<Vec<u8>> {
+    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let val = |c: u8| -> Option<u32> { B64.iter().position(|&x| x == c).map(|p| p as u32) };
+    let clean: Vec<u8> = s
+        .bytes()
+        .filter(|&b| b != b'=' && !b.is_ascii_whitespace())
+        .collect();
+    let mut out = Vec::new();
+    for chunk in clean.chunks(4) {
+        let mut n = 0u32;
+        let mut bits = 0;
+        for &c in chunk {
+            n = (n << 6) | val(c)?;
+            bits += 6;
+        }
+        n <<= 24 - bits;
+        let bytes = bits / 8;
+        for i in 0..bytes {
+            out.push((n >> (16 - i * 8)) as u8);
+        }
+    }
+    Some(out)
 }
 
-fn uuid_like()->String{
- format!("{:x}", now() as u64 ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.subsec_nanos()).unwrap_or(0) as u64))
+fn decode_data_url(data_url: &str) -> Result<(String, Vec<u8>), String> {
+    let s = data_url.trim();
+    let (meta, b64) = s.split_once(',').ok_or("无效的图片数据")?;
+    if !meta.starts_with("data:") || !meta.contains(";base64") {
+        return Err("仅支持 base64 data URL".into());
+    }
+    let mime = meta
+        .trim_start_matches("data:")
+        .split(';')
+        .next()
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = decode_b64(&clean).ok_or("图片 base64 解码失败")?;
+    Ok((mime, bytes))
+}
+
+fn uuid_like() -> String {
+    format!(
+        "{:x}",
+        now() as u64
+            ^ (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0) as u64)
+    )
 }
 
 #[tauri::command]
-fn save_chat_image(app:AppHandle,name:String,data_url:String,)->Result<MessageAttachment,String>{
- let (mime,bytes)=decode_data_url(&data_url)?;
- let mime=if mime.starts_with("image/"){mime}else{mime_from_name(&name)};
- if !is_image_mime(&mime){return Err("仅支持 JPEG / PNG / WebP / GIF".into());}
- if bytes.len() as u64 > MAX_IMAGE_BYTES { return Err(format!("图片不能超过 {} MB", MAX_IMAGE_BYTES/1024/1024)); }
- let id=format!("img-{}-{}",now(),uuid_like());
- let ext=extension_for_mime(&mime);
- let file_name=format!("{id}.{ext}");
- let dir=attachments_dir(&app)?;
- fs::write(dir.join(&file_name),&bytes).map_err(|e|format!("保存图片失败: {e}"))?;
- let safe_name=if name.trim().is_empty(){file_name.clone()}else{name.trim().chars().take(120).collect()};
- Ok(MessageAttachment{id,name:safe_name,mime,path:file_name,size:Some(bytes.len() as u64),})
+fn save_chat_image(
+    app: AppHandle,
+    name: String,
+    data_url: String,
+) -> Result<MessageAttachment, String> {
+    let (mime, bytes) = decode_data_url(&data_url)?;
+    let mime = if mime.starts_with("image/") {
+        mime
+    } else {
+        mime_from_name(&name)
+    };
+    if !is_image_mime(&mime) {
+        return Err("仅支持 JPEG / PNG / WebP / GIF".into());
+    }
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(format!("图片不能超过 {} MB", MAX_IMAGE_BYTES / 1024 / 1024));
+    }
+    let id = format!("img-{}-{}", now(), uuid_like());
+    let ext = extension_for_mime(&mime);
+    let file_name = format!("{id}.{ext}");
+    let dir = attachments_dir(&app)?;
+    fs::write(dir.join(&file_name), &bytes).map_err(|e| format!("保存图片失败: {e}"))?;
+    let safe_name = if name.trim().is_empty() {
+        file_name.clone()
+    } else {
+        name.trim().chars().take(120).collect()
+    };
+    Ok(MessageAttachment {
+        id,
+        name: safe_name,
+        mime,
+        path: file_name,
+        size: Some(bytes.len() as u64),
+    })
 }
 
 #[tauri::command]
-fn load_attachment_data_url(app:AppHandle,relative_path:String)->Result<String,String>{
- let path=resolve_attachment_path(&app,&relative_path)?;
- let bytes=fs::read(&path).map_err(|e|format!("读取附件失败: {e}"))?;
- if bytes.len() as u64 > MAX_IMAGE_BYTES * 2 { return Err("附件过大".into()); }
- let mime=mime_from_name(path.file_name().and_then(|s|s.to_str()).unwrap_or("x.jpg"));
- Ok(image_data_url(&mime,&bytes))
+fn load_attachment_data_url(app: AppHandle, relative_path: String) -> Result<String, String> {
+    let path = resolve_attachment_path(&app, &relative_path)?;
+    let bytes = fs::read(&path).map_err(|e| format!("读取附件失败: {e}"))?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES * 2 {
+        return Err("附件过大".into());
+    }
+    let mime = mime_from_name(path.file_name().and_then(|s| s.to_str()).unwrap_or("x.jpg"));
+    Ok(image_data_url(&mime, &bytes))
 }
 
 #[derive(serde::Deserialize)]
-struct LooseAtt { #[serde(default)] attachments: Vec<MessageAttachment>, }
+struct LooseAtt {
+    #[serde(default)]
+    attachments: Vec<MessageAttachment>,
+}
 
 /// 汇总所有仍被引用的附件文件名（单聊 / 群聊 / 会话分支）。
-fn collect_referenced_attachments(app:&AppHandle)->Result<HashSet<String>,String>{
- let mut refs=HashSet::new();
- let conv:HashMap<String,Vec<ChatMessage>> =read_json(&path(app,"conversations.json")?);
- for msgs in conv.values () { for m in msgs { for a in &m.attachments { if !a.path.is_empty(){refs.insert(a.path.clone());} } } }
- let gconv:HashMap<String,Vec<GroupMessage>> =read_json(&path(app,"group_conversations.json")?);
- for msgs in gconv.values () { for m in msgs { for a in &m.attachments { if !a.path.is_empty(){refs.insert(a.path.clone());} } } }
- let branches:HashMap<String,Vec<Branch>> =read_json(&path(app,"branches.json")?);
- for list in branches.values () { for b in list {
-  if let serde_json::Value::Array(arr)=&b.history {
-   for v in arr {
-    if let Ok(msg)=serde_json::from_value::<LooseAtt>(v.clone()) {
-     for a in msg.attachments { if !a.path.is_empty(){refs.insert(a.path.clone());} }
+fn collect_referenced_attachments(app: &AppHandle) -> Result<HashSet<String>, String> {
+    let mut refs = HashSet::new();
+    let conv: HashMap<String, Vec<ChatMessage>> = read_json(&path(app, "conversations.json")?);
+    for msgs in conv.values() {
+        for m in msgs {
+            for a in &m.attachments {
+                if !a.path.is_empty() {
+                    refs.insert(a.path.clone());
+                }
+            }
+        }
     }
-   }
-  }
- }}
- Ok(refs)
+    let gconv: HashMap<String, Vec<GroupMessage>> =
+        read_json(&path(app, "group_conversations.json")?);
+    for msgs in gconv.values() {
+        for m in msgs {
+            for a in &m.attachments {
+                if !a.path.is_empty() {
+                    refs.insert(a.path.clone());
+                }
+            }
+        }
+    }
+    let branches: HashMap<String, Vec<Branch>> = read_json(&path(app, "branches.json")?);
+    for list in branches.values() {
+        for b in list {
+            if let serde_json::Value::Array(arr) = &b.history {
+                for v in arr {
+                    if let Ok(msg) = serde_json::from_value::<LooseAtt>(v.clone()) {
+                        for a in msg.attachments {
+                            if !a.path.is_empty() {
+                                refs.insert(a.path.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(refs)
 }
 
 /// 删除目录中未被引用的附件文件，返回 (删除数, 释放字节, 删除文件名)。
-fn delete_orphan_attachments(dir:&std::path::Path, refs:&HashSet<String>,)->Result<(usize,u64,Vec<String>),String>{
- if !dir.exists(){ return Ok((0,0,Vec::new())); }
- let mut deleted=0usize; let mut freed:u64=0; let mut names=Vec::new();
- for entry in fs::read_dir(dir).map_err(|e|format!("读取附件目录失败: {e}"))? {
-  let entry=entry.map_err(|e|e.to_string())?;
-  if !entry.file_type().map_err(|e|e.to_string())?.is_file(){continue;}
-  let name=entry.file_name().to_string_lossy().into_owned();
-  if refs.contains(&name){continue;}
-  if let Ok(meta)=entry.metadata(){ freed+=meta.len(); }
-  fs::remove_file(entry.path()).map_err(|e|format!("删除附件失败: {e}"))?;
-  deleted+=1; names.push(name);
- }
- Ok((deleted,freed,names))
+fn delete_orphan_attachments(
+    dir: &std::path::Path,
+    refs: &HashSet<String>,
+) -> Result<(usize, u64, Vec<String>), String> {
+    if !dir.exists() {
+        return Ok((0, 0, Vec::new()));
+    }
+    let mut deleted = 0usize;
+    let mut freed: u64 = 0;
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("读取附件目录失败: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if refs.contains(&name) {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            freed += meta.len();
+        }
+        fs::remove_file(entry.path()).map_err(|e| format!("删除附件失败: {e}"))?;
+        deleted += 1;
+        names.push(name);
+    }
+    Ok((deleted, freed, names))
 }
 
 #[tauri::command]
-fn cleanup_attachments(app:AppHandle)->Result<serde_json::Value,String>{
- let dir=config_dir(&app)?.join("attachments");
- let refs=collect_referenced_attachments(&app)?;
- let (deleted,freed,names)=delete_orphan_attachments(&dir,&refs)?;
- Ok(serde_json::json!({"deleted":deleted,"freed_bytes":freed,"deleted_files":names}))
+fn cleanup_attachments(app: AppHandle) -> Result<serde_json::Value, String> {
+    let dir = config_dir(&app)?.join("attachments");
+    let refs = collect_referenced_attachments(&app)?;
+    let (deleted, freed, names) = delete_orphan_attachments(&dir, &refs)?;
+    Ok(serde_json::json!({"deleted":deleted,"freed_bytes":freed,"deleted_files":names}))
 }
 
 #[tauri::command]
-fn model_supports_vision(model:String)->bool{ supports_vision(&model) }
+fn model_supports_vision(model: String) -> bool {
+    supports_vision(&model)
+}
 
-fn chat_content_for_model(app:&AppHandle, model:&str, content:&str, attachments:&[MessageAttachment],)->Result<serde_json::Value,String>{
- let text=expand_builtin_emojis(content);
- let images:Vec<&MessageAttachment> =attachments.iter().filter(|a|a.mime.to_lowercase().starts_with("image/")).collect();
- if images.is_empty(){
-  return Ok(serde_json::json!(text));
- }
- if supports_vision(model){
-  let mut parts=Vec::new();
-  if !text.trim().is_empty(){
-   parts.push(serde_json::json!({"type":"text","text":text}));
-  } else {
-   parts.push(serde_json::json!({"type":"text","text":"请查看图片并回应。"}));
-  }
-  for img in images.into_iter().take(MAX_IMAGES_PER_MESSAGE){
-   // 历史图片文件可能已丢失（附件回收/目录迁移）。降级为文字占位而不是让
-   // 整个会话从此发不出消息——旧版在这里直接返回 Err，一张丢图即永久卡死会话。
-   let bytes=match resolve_attachment_path(app,&img.path).and_then(|p|fs::read(&p).map_err(|e|format!("读取图片失败: {e}"))){
-    Ok(b)=>b,
-    Err(_)=>{parts.push(serde_json::json!({"type":"text","text":format!("（图片 {} 已丢失，无法展示）",img.name)}));continue;}
-   };
-   if bytes.len() as u64 > MAX_IMAGE_BYTES { continue; }
-   let mime=if img.mime.is_empty(){mime_from_name(&img.name)}else{img.mime.clone()};
-   let url=image_data_url(&mime,&bytes);
-   parts.push(serde_json::json!({"type":"image_url","image_url":{"url":url}}));
-  }
-  Ok(serde_json::Value::Array(parts))
- } else {
-  let hint=no_vision_image_hint(attachments, !text.trim().is_empty());
-  let body=if text.trim().is_empty(){ hint } else { format!("{hint}\n{text}") };
-  Ok(serde_json::json!(body))
- }
+fn chat_content_for_model(
+    app: &AppHandle,
+    model: &str,
+    content: &str,
+    attachments: &[MessageAttachment],
+) -> Result<serde_json::Value, String> {
+    let text = expand_builtin_emojis(content);
+    let images: Vec<&MessageAttachment> = attachments
+        .iter()
+        .filter(|a| a.mime.to_lowercase().starts_with("image/"))
+        .collect();
+    if images.is_empty() {
+        return Ok(serde_json::json!(text));
+    }
+    if supports_vision(model) {
+        let mut parts = Vec::new();
+        if !text.trim().is_empty() {
+            parts.push(serde_json::json!({"type":"text","text":text}));
+        } else {
+            parts.push(serde_json::json!({"type":"text","text":"请查看图片并回应。"}));
+        }
+        for img in images.into_iter().take(MAX_IMAGES_PER_MESSAGE) {
+            // 历史图片文件可能已丢失（附件回收/目录迁移）。降级为文字占位而不是让
+            // 整个会话从此发不出消息——旧版在这里直接返回 Err，一张丢图即永久卡死会话。
+            let bytes = match resolve_attachment_path(app, &img.path)
+                .and_then(|p| fs::read(&p).map_err(|e| format!("读取图片失败: {e}")))
+            {
+                Ok(b) => b,
+                Err(_) => {
+                    parts.push(serde_json::json!({"type":"text","text":format!("（图片 {} 已丢失，无法展示）",img.name)}));
+                    continue;
+                }
+            };
+            if bytes.len() as u64 > MAX_IMAGE_BYTES {
+                continue;
+            }
+            let mime = if img.mime.is_empty() {
+                mime_from_name(&img.name)
+            } else {
+                img.mime.clone()
+            };
+            let url = image_data_url(&mime, &bytes);
+            parts.push(serde_json::json!({"type":"image_url","image_url":{"url":url}}));
+        }
+        Ok(serde_json::Value::Array(parts))
+    } else {
+        let hint = no_vision_image_hint(attachments, !text.trim().is_empty());
+        let body = if text.trim().is_empty() {
+            hint
+        } else {
+            format!("{hint}\n{text}")
+        };
+        Ok(serde_json::json!(body))
+    }
 }
 
 fn add_reply_context(content: serde_json::Value, reply: Option<&ReplyRef>) -> serde_json::Value {
@@ -771,66 +1943,161 @@ fn add_reply_context(content: serde_json::Value, reply: Option<&ReplyRef>) -> se
     }
 }
 
-fn text_query_from_history(history:&[ChatMessage])->String{
- if let Some(m)=history.iter().rev().find(|m|m.role=="user"){
-  let mut q=expand_builtin_emojis(&m.content);
-  let att=attachment_summary(&m.attachments);
-  if !att.is_empty(){ if q.trim().is_empty(){q=att;} else {q=format!("{q} {att}");} }
-  q
- } else { String::new() }
+fn text_query_from_history(history: &[ChatMessage]) -> String {
+    if let Some(m) = history.iter().rev().find(|m| m.role == "user") {
+        let mut q = expand_builtin_emojis(&m.content);
+        let att = attachment_summary(&m.attachments);
+        if !att.is_empty() {
+            if q.trim().is_empty() {
+                q = att;
+            } else {
+                q = format!("{q} {att}");
+            }
+        }
+        q
+    } else {
+        String::new()
+    }
 }
 
-#[tauri::command] async fn send_message(app:AppHandle,state:State<'_,AppState>,character_id:String,history:Vec<ChatMessage>,request_id:String,language:Option<String>,
-    branch_id: Option<String>,)->Result<ContextPreview,String>{
- let c=load_character(&app,&character_id)?;let p=configured_provider(&app,&c.provider_id)?;let query=text_query_from_history(&history);maybe_capture_memory(&app,&c.id,None,&query)?;
- let summary_key = direct_summary_key(&c.id, branch_id.as_deref());
-    let sp=summary_path(&app)?;let mut summaries:HashMap<String,ConversationSummary> =read_json_checked(&sp)?;let mut existing=summaries.get(&summary_key).cloned().unwrap_or_default();
- // 历史被清空/大量删除（长度短于已摘要条数）时摘要锚点已失效，整体重置，
- // 否则新消息会被当作"已摘要"跳过，模型收到的上下文是空的。
- if existing.summarized_messages>history.len(){summaries.remove(&summary_key);let _=write_json(&sp,&summaries,"对话摘要");existing=ConversationSummary::default();}
- let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_chat(&history[already..],c.context_budget,&existing.summary);let summarized_now=already+dropped;if dropped>0{summaries.insert(
-            summary_key.clone(),ConversationSummary{summary:summary.clone(),summarized_messages:summarized_now,updated_at:now(),polished_messages:existing.polished_messages,},);write_json(&sp,&summaries,"对话摘要")?;}
- // v3.0：机械摘要积累到一批后用角色模型润色。放到独立后台任务里做，
- // 不占发送路径的时延；本轮仍用机械摘要（与旧行为一致），下一轮起用润色结果。
- // 写回前重读并比对 summarized_messages（简单 CAS），期间有新摘要写入就放弃本次润色，
- // 等下次跨过阈值再润；同一批被并发润色两次是良性的重复开销。
- if needs_summary_polish(summarized_now,existing.polished_messages)&&!summary.is_empty(){
-  let app2=app.clone();let provider2=p.clone();let model2=c.model.clone();let summary_key2= summary_key.clone();let mech=summary.clone();
-  tauri::async_runtime::spawn(async move{
-   let polish_messages=vec![
-    serde_json::json!({"role":"system","content":SUMMARY_POLISH_PROMPT}),
-    serde_json::json!({"role":"user","content":format!("【历史摘要】\n{}",mech.chars().take(4000).collect::<String>())}),
-   ];
-   let Ok(text)=complete_once(&provider2,&model2,0.3,polish_messages,240).await else{return;};
-   let Some(cleaned)=clean_summary_output(&text,800) else{return;};
-   let Ok(sp2)=summary_path(&app2) else{return};
-   let mut fresh:HashMap<String,ConversationSummary> =read_json(&sp2);
-   let Some(cur)=fresh.get(&summary_key2) else{return;};
-   if cur.summarized_messages!=summarized_now{return;}
-   fresh.insert(
-                summary_key2,ConversationSummary{summary:cleaned,summarized_messages:summarized_now,updated_at:now(),polished_messages:summarized_now,},);
-   let _=write_json(&sp2,&fresh,"对话摘要");
-  });
- }
- let w=layer_weights(&c.weights);
- let(mem_text,mem_hits)=memory_context(&app,&c,None);let(rag_text,rag_hits)=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).await;
- let lang=language.as_deref().unwrap_or("zh");let mut system=String::from(language_directive(lang));system.push_str(&c.system_prompt);system.push_str(persona_emphasis(w.persona));system.push_str(&mem_text);system.push_str(&rag_text);if !summary.is_empty(){system.push_str(&format!("\n\n【较早对话摘要】\n{summary}"));}
- let has_emoji=kept.iter().any(|m|contains_builtin_emoji(&m.content));
- let has_images=kept.iter().any(|m|message_has_images(&m.attachments));
- let mut system=with_emoji_system_hint(&system,has_emoji);
- if has_images && !supports_vision(&c.model) && !system.contains("【图片说明】") {
-  system.push_str("\n\n【图片说明】若消息中出现“当前模型没有视觉能力”的提示，表示用户发了图片但你看不到图，请勿编造图片内容。");
- }
- let mut messages=vec![serde_json::json!({"role":"system","content":system})];
- for m in &kept {
-  let content= add_reply_context(chat_content_for_model(&app,&c.model,&m.content,&m.attachments)?,
+#[tauri::command]
+async fn send_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    character_id: String,
+    history: Vec<ChatMessage>,
+    request_id: String,
+    language: Option<String>,
+    branch_id: Option<String>,
+) -> Result<ContextPreview, String> {
+    let c = load_character(&app, &character_id)?;
+    let p = configured_provider(&app, &c.provider_id)?;
+    let query = text_query_from_history(&history);
+    maybe_capture_memory(&app, &c.id, None, &query)?;
+    let summary_key = direct_summary_key(&c.id, branch_id.as_deref());
+    let sp = summary_path(&app)?;
+    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&sp)?;
+    let mut existing = summaries.get(&summary_key).cloned().unwrap_or_default();
+    // 历史被清空/大量删除（长度短于已摘要条数）时摘要锚点已失效，整体重置，
+    // 否则新消息会被当作"已摘要"跳过，模型收到的上下文是空的。
+    if existing.summarized_messages > history.len() {
+        summaries.remove(&summary_key);
+        let _ = write_json(&sp, &summaries, "对话摘要");
+        existing = ConversationSummary::default();
+    }
+    let already = existing.summarized_messages.min(history.len());
+    let (kept, summary, dropped) =
+        budget_chat(&history[already..], c.context_budget, &existing.summary);
+    let summarized_now = already + dropped;
+    if dropped > 0 {
+        summaries.insert(
+            summary_key.clone(),
+            ConversationSummary {
+                summary: summary.clone(),
+                summarized_messages: summarized_now,
+                updated_at: now(),
+                polished_messages: existing.polished_messages,
+            },
+        );
+        write_json(&sp, &summaries, "对话摘要")?;
+    }
+    // v3.0：机械摘要积累到一批后用角色模型润色。放到独立后台任务里做，
+    // 不占发送路径的时延；本轮仍用机械摘要（与旧行为一致），下一轮起用润色结果。
+    // 写回前重读并比对 summarized_messages（简单 CAS），期间有新摘要写入就放弃本次润色，
+    // 等下次跨过阈值再润；同一批被并发润色两次是良性的重复开销。
+    if needs_summary_polish(summarized_now, existing.polished_messages) && !summary.is_empty() {
+        let app2 = app.clone();
+        let provider2 = p.clone();
+        let model2 = c.model.clone();
+        let summary_key2 = summary_key.clone();
+        let mech = summary.clone();
+        tauri::async_runtime::spawn(async move {
+            let polish_messages = vec![
+                serde_json::json!({"role":"system","content":SUMMARY_POLISH_PROMPT}),
+                serde_json::json!({"role":"user","content":format!("【历史摘要】\n{}",mech.chars().take(4000).collect::<String>())}),
+            ];
+            let Ok(text) = complete_once(&provider2, &model2, 0.3, polish_messages, 240).await
+            else {
+                return;
+            };
+            let Some(cleaned) = clean_summary_output(&text, 800) else {
+                return;
+            };
+            let Ok(sp2) = summary_path(&app2) else { return };
+            let mut fresh: HashMap<String, ConversationSummary> = read_json(&sp2);
+            let Some(cur) = fresh.get(&summary_key2) else {
+                return;
+            };
+            if cur.summarized_messages != summarized_now {
+                return;
+            }
+            fresh.insert(
+                summary_key2,
+                ConversationSummary {
+                    summary: cleaned,
+                    summarized_messages: summarized_now,
+                    updated_at: now(),
+                    polished_messages: summarized_now,
+                },
+            );
+            let _ = write_json(&sp2, &fresh, "对话摘要");
+        });
+    }
+    let w = layer_weights(&c.weights);
+    let (mem_text, mem_hits) = memory_context(&app, &c, None);
+    let (rag_text, rag_hits) =
+        rag_context(&app, &c.id, &query, rag_limit_for_weight(w.knowledge)).await;
+    let lang = language.as_deref().unwrap_or("zh");
+    let mut system = String::from(language_directive(lang));
+    system.push_str(&c.system_prompt);
+    system.push_str(persona_emphasis(w.persona));
+    system.push_str(&mem_text);
+    system.push_str(&rag_text);
+    if !summary.is_empty() {
+        system.push_str(&format!("\n\n【较早对话摘要】\n{summary}"));
+    }
+    let has_emoji = kept.iter().any(|m| contains_builtin_emoji(&m.content));
+    let has_images = kept.iter().any(|m| message_has_images(&m.attachments));
+    let mut system = with_emoji_system_hint(&system, has_emoji);
+    if has_images && !supports_vision(&c.model) && !system.contains("【图片说明】") {
+        system.push_str("\n\n【图片说明】若消息中出现“当前模型没有视觉能力”的提示，表示用户发了图片但你看不到图，请勿编造图片内容。");
+    }
+    let mut messages = vec![serde_json::json!({"role":"system","content":system})];
+    for m in &kept {
+        let content = add_reply_context(
+            chat_content_for_model(&app, &c.model, &m.content, &m.attachments)?,
             m.reply_to.as_ref(),
         );
-  messages.push(serde_json::json!({"role":m.role,"content":content}));
- }
- stream_completion(&app,&state,&p,&c.model,c.temperature,messages,&request_id,).await?;
- Ok(ContextPreview{estimated_tokens:kept.iter().map(|m| {estimate_tokens(&expand_builtin_emojis(&m.content))+if message_has_images(&m.attachments){800}else{0
-                    }}).sum(),budget:c.context_budget,summary_used:!summary.is_empty(),kept_messages:kept.len(),memory_hits:mem_hits,knowledge_hits:rag_hits,})
+        messages.push(serde_json::json!({"role":m.role,"content":content}));
+    }
+    stream_completion(
+        &app,
+        &state,
+        &p,
+        &c.model,
+        c.temperature,
+        messages,
+        &request_id,
+    )
+    .await?;
+    Ok(ContextPreview {
+        estimated_tokens: kept
+            .iter()
+            .map(|m| {
+                estimate_tokens(&expand_builtin_emojis(&m.content))
+                    + if message_has_images(&m.attachments) {
+                        800
+                    } else {
+                        0
+                    }
+            })
+            .sum(),
+        budget: c.context_budget,
+        summary_used: !summary.is_empty(),
+        kept_messages: kept.len(),
+        memory_hits: mem_hits,
+        knowledge_hits: rag_hits,
+    })
 }
 
 /// 返回 Ok(true)=发言保留；Ok(false)=触发防复读护栏，前端应静默跳过该发言者
@@ -838,35 +2105,171 @@ fn text_query_from_history(history:&[ChatMessage])->String{
 /// 与自己近期发言雷同才拦；跟别人复读不限次数、不假设有多少成员参与玩梗，
 /// 见 is_self_repetition。
 #[allow(clippy::too_many_arguments)] // 参数名是稳定的 Tauri IPC 契约，合并会破坏前端 invoke 形状。
-#[tauri::command] async fn send_group_message(app:AppHandle,state:State<'_,AppState>,group_id:String,speaker_id:String,history:Vec<GroupMessage>,request_id:String,language:Option<String>,
-    branch_id: Option<String>,)->Result<bool,String>{
- let g:GroupChat=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|g.id==group_id).ok_or("找不到群聊")?;if !g.member_ids.contains(&speaker_id){return Err("该角色不在群聊中".into());}let c=load_character(&app,&speaker_id)?;let p=configured_provider(&app,&c.provider_id)?;let query={let last=history.last();if let Some(m)=last{let mut q=expand_builtin_emojis(&m.content);let att=attachment_summary(&m.attachments);if !att.is_empty(){if q.trim().is_empty(){q=att;}else{q=format!("{q} {att}");}}q}else{String::new()}};if let Some(u)=history.iter().rev().find(|m|m.sender_type=="user"){let mut mem=expand_builtin_emojis(&u.content);let att=attachment_summary(&u.attachments);if !att.is_empty(){if mem.trim().is_empty(){mem=att;}else{mem=format!("{mem} {att}");}}maybe_capture_memory(&app,&c.id,if g.shared_memory_enabled{Some(&g.id)}else{None},&mem,)?;}
- let chars=read_characters(&app)?;let members=g.member_ids.iter().filter_map(|id|chars.iter().find(|c|&c.id==id)).map(|c|c.name.clone()).collect::<Vec<_>>().join("、");let recent=history.iter().rev().filter(|m|m.sender_type=="character").take(4).map(|m|expand_builtin_emojis(&m.content)).collect::<Vec<_>>();let has_emoji=history.iter().any(|m|contains_builtin_emoji(&m.content));
- let summaries_path=path(&app,"group_summaries.json")?;let mut summaries:HashMap<String,ConversationSummary> =read_json_checked(&summaries_path)?;let summary_key= group_summary_key(&g.id, &c.id, branch_id.as_deref());let mut existing=summaries.get(&summary_key).cloned().unwrap_or_default();
- if existing.summarized_messages>history.len(){summaries.remove(&summary_key);let _=write_json(&summaries_path,&summaries,"群聊摘要");existing=ConversationSummary::default();}
- let already=existing.summarized_messages.min(history.len());let(kept,summary,dropped)=budget_group(&history[already..],c.context_budget,&existing.summary);if dropped>0{summaries.insert(summary_key,ConversationSummary{summary:summary.clone(),summarized_messages:already+dropped,updated_at:now(),polished_messages:existing.polished_messages,},);write_json(&summaries_path,&summaries,"群聊摘要")?;}let transcript=group_transcript(&kept,c.context_budget.saturating_sub(1200));
- let w=layer_weights(&c.weights);
- let lang=language.as_deref().unwrap_or("zh");
- let rag_text=rag_context(&app,&c.id,&query,rag_limit_for_weight(w.knowledge)).await.0;
- let system=format!("{}{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}{}\n\n最近回复（严禁照抄）：\n{}",language_directive(lang),c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,natural_flow_hint(g.natural_flow),memory_context(&app,&c,if g.shared_memory_enabled{Some(&g.id)}else{None}).0,rag_text,if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
- let mut system=with_emoji_system_hint(&system,has_emoji);
- if !supports_vision(&c.model) && history.iter().any(|m|message_has_images(&m.attachments)) && !system.contains("【图片说明】") {
-  system.push_str("\n\n【图片说明】群聊中若出现图片文件名或“没有视觉能力”提示，表示你看不到图，请勿编造图片内容。");
- }
- let user_text= group_turn_prompt(&transcript);
- let user_content=if supports_vision(&c.model) {
-  if let Some(u)=history.iter().rev().find(|m|m.sender_type=="user" && message_has_images(&m.attachments)) {
-   chat_content_for_model(&app,&c.model,&format!("{user_text}\n\n（以下为最近用户图片）"),&u.attachments,)?
-  } else { serde_json::json!(user_text) }
- } else if let Some(u)=history.iter().rev().find(|m|m.sender_type=="user" && message_has_images(&m.attachments)) {
-  let hint=no_vision_image_hint(&u.attachments, !u.content.trim().is_empty());
-  serde_json::json!(format!("{hint}\n{user_text}"))
- } else { serde_json::json!(user_text) };
- let messages=vec![serde_json::json!({"role":"system","content":system}),serde_json::json!({"role":"user","content":user_content}),];let output=stream_completion(&app,&state,&p,&c.model,c.temperature,messages,&request_id,).await?;
- // 防复读只看发言者自己：与本人最近 3 条发言雷同才拦（转圈=卡死循环）；
- // 跟别人的话不限次数，复读机式玩梗放行。
- let own_recent:Vec<String> =history.iter().rev().filter(|m|m.sender_type=="character"&&m.sender_id.as_deref()==Some(c.id.as_str())).take(3).map(|m|expand_builtin_emojis(&m.content)).collect();
- if is_self_repetition(&output,&own_recent){return Ok(false);}Ok(true)
+#[tauri::command]
+async fn send_group_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    group_id: String,
+    speaker_id: String,
+    history: Vec<GroupMessage>,
+    request_id: String,
+    language: Option<String>,
+    branch_id: Option<String>,
+) -> Result<bool, String> {
+    let g: GroupChat = read_json::<Vec<GroupChat>>(&path(&app, "groups.json")?)
+        .into_iter()
+        .find(|g| g.id == group_id)
+        .ok_or("找不到群聊")?;
+    if !g.member_ids.contains(&speaker_id) {
+        return Err("该角色不在群聊中".into());
+    }
+    let c = load_character(&app, &speaker_id)?;
+    let p = configured_provider(&app, &c.provider_id)?;
+    let query = {
+        let last = history.last();
+        if let Some(m) = last {
+            let mut q = expand_builtin_emojis(&m.content);
+            let att = attachment_summary(&m.attachments);
+            if !att.is_empty() {
+                if q.trim().is_empty() {
+                    q = att;
+                } else {
+                    q = format!("{q} {att}");
+                }
+            }
+            q
+        } else {
+            String::new()
+        }
+    };
+    if let Some(u) = history.iter().rev().find(|m| m.sender_type == "user") {
+        let mut mem = expand_builtin_emojis(&u.content);
+        let att = attachment_summary(&u.attachments);
+        if !att.is_empty() {
+            if mem.trim().is_empty() {
+                mem = att;
+            } else {
+                mem = format!("{mem} {att}");
+            }
+        }
+        maybe_capture_memory(
+            &app,
+            &c.id,
+            if g.shared_memory_enabled {
+                Some(&g.id)
+            } else {
+                None
+            },
+            &mem,
+        )?;
+    }
+    let chars = read_characters(&app)?;
+    let members = g
+        .member_ids
+        .iter()
+        .filter_map(|id| chars.iter().find(|c| &c.id == id))
+        .map(|c| c.name.clone())
+        .collect::<Vec<_>>()
+        .join("、");
+    let recent = history
+        .iter()
+        .rev()
+        .filter(|m| m.sender_type == "character")
+        .take(4)
+        .map(|m| expand_builtin_emojis(&m.content))
+        .collect::<Vec<_>>();
+    let has_emoji = history.iter().any(|m| contains_builtin_emoji(&m.content));
+    let summaries_path = path(&app, "group_summaries.json")?;
+    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&summaries_path)?;
+    let summary_key = group_summary_key(&g.id, &c.id, branch_id.as_deref());
+    let mut existing = summaries.get(&summary_key).cloned().unwrap_or_default();
+    if existing.summarized_messages > history.len() {
+        summaries.remove(&summary_key);
+        let _ = write_json(&summaries_path, &summaries, "群聊摘要");
+        existing = ConversationSummary::default();
+    }
+    let already = existing.summarized_messages.min(history.len());
+    let (kept, summary, dropped) =
+        budget_group(&history[already..], c.context_budget, &existing.summary);
+    if dropped > 0 {
+        summaries.insert(
+            summary_key,
+            ConversationSummary {
+                summary: summary.clone(),
+                summarized_messages: already + dropped,
+                updated_at: now(),
+                polished_messages: existing.polished_messages,
+            },
+        );
+        write_json(&summaries_path, &summaries, "群聊摘要")?;
+    }
+    let transcript = group_transcript(&kept, c.context_budget.saturating_sub(1200));
+    let w = layer_weights(&c.weights);
+    let lang = language.as_deref().unwrap_or("zh");
+    let rag_text = rag_context(&app, &c.id, &query, rag_limit_for_weight(w.knowledge))
+        .await
+        .0;
+    let system=format!("{}{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}{}\n\n最近回复（严禁照抄）：\n{}",language_directive(lang),c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,natural_flow_hint(g.natural_flow),memory_context(&app,&c,if g.shared_memory_enabled{Some(&g.id)}else{None}).0,rag_text,if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
+    let mut system = with_emoji_system_hint(&system, has_emoji);
+    if !supports_vision(&c.model)
+        && history.iter().any(|m| message_has_images(&m.attachments))
+        && !system.contains("【图片说明】")
+    {
+        system.push_str("\n\n【图片说明】群聊中若出现图片文件名或“没有视觉能力”提示，表示你看不到图，请勿编造图片内容。");
+    }
+    let user_text = group_turn_prompt(&transcript);
+    let user_content = if supports_vision(&c.model) {
+        if let Some(u) = history
+            .iter()
+            .rev()
+            .find(|m| m.sender_type == "user" && message_has_images(&m.attachments))
+        {
+            chat_content_for_model(
+                &app,
+                &c.model,
+                &format!("{user_text}\n\n（以下为最近用户图片）"),
+                &u.attachments,
+            )?
+        } else {
+            serde_json::json!(user_text)
+        }
+    } else if let Some(u) = history
+        .iter()
+        .rev()
+        .find(|m| m.sender_type == "user" && message_has_images(&m.attachments))
+    {
+        let hint = no_vision_image_hint(&u.attachments, !u.content.trim().is_empty());
+        serde_json::json!(format!("{hint}\n{user_text}"))
+    } else {
+        serde_json::json!(user_text)
+    };
+    let messages = vec![
+        serde_json::json!({"role":"system","content":system}),
+        serde_json::json!({"role":"user","content":user_content}),
+    ];
+    let output = stream_completion(
+        &app,
+        &state,
+        &p,
+        &c.model,
+        c.temperature,
+        messages,
+        &request_id,
+    )
+    .await?;
+    // 防复读只看发言者自己：与本人最近 3 条发言雷同才拦（转圈=卡死循环）；
+    // 跟别人的话不限次数，复读机式玩梗放行。
+    let own_recent: Vec<String> = history
+        .iter()
+        .rev()
+        .filter(|m| m.sender_type == "character" && m.sender_id.as_deref() == Some(c.id.as_str()))
+        .take(3)
+        .map(|m| expand_builtin_emojis(&m.content))
+        .collect();
+    if is_self_repetition(&output, &own_recent) {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn group_planning_text<'a>(history: &'a [GroupMessage], mode: &str) -> &'a str {
@@ -883,126 +2286,495 @@ fn group_planning_text<'a>(history: &'a [GroupMessage], mode: &str) -> &'a str {
     }
 }
 
-#[tauri::command] async fn plan_group_speakers(app:AppHandle,group_id:String,history:Vec<GroupMessage>,rounds:u8,)->Result<Vec<String>,String>{
- let g=read_json::<Vec<GroupChat>>(&path(&app,"groups.json")?).into_iter().find(|g|g.id==group_id).ok_or("找不到群聊")?;
- let chars=read_characters(&app)?;
- let members=g.member_ids.iter().filter_map(|id| {chars.iter().find(|c|&c.id==id).map(|c|(id.clone(),c.name.clone()))
-        }).collect::<Vec<_>>();
- if members.len()<2{return Err("群聊至少需要两个有效角色".into());}
- let last= group_planning_text(&history, &g.speaking_mode);
- let seed=now() as usize + history.len();
- let waves=rounds.clamp(1,3) as usize;
- if !g.natural_flow{
-  return Ok(plan_natural_speaker_ids(&g.member_ids,&members,last,waves,&g.speaking_mode,g.next_speaker_id.as_deref(),seed,g.quieter,));
- }
- // 智能编排：每成员近 3 条发言拼接作对照文本；配置外部 embedding 时用语义余弦
- // 一批算话题分（实测词面 n-gram 在真实闲聊上无区分度），失败或未配置回退词面分（仅排序不裁剪）。
- let mems=read_memories(&app).unwrap_or_default();
- let last_speaker=history.iter().rev().find(|m|m.sender_type=="character").and_then(|m|m.sender_id.clone());
- let name_of=|id:&String| {chars.iter().find(|c|&c.id==id).map(|c|c.name.clone()).unwrap_or_default()
-    };
- let member_texts:Vec<String> =g.member_ids.iter().map(|id| {history.iter().rev().filter(|m|m.sender_id.as_ref()==Some(id)).take(3).map(|m|m.content.clone()).collect::<Vec<_>>().join(" ")
-        }).collect();
- let mut scores=vec![0.0f32;g.member_ids.len()];
- let mut semantic=false;
- let cfg=read_rag_config(&app);
- if !embedding_source(&cfg).is_empty()&&!last.trim().is_empty(){
-  if let Ok(provider)=configured_provider(&app,&cfg.embedding_provider_id){
-   let mut inputs=vec![last.to_string()];
-   // 空近况用占位符对齐批次；其得分保持 0（下面按 has_history 豁免裁剪）。
-   inputs.extend(member_texts.iter().map(|t| {if t.trim().is_empty(){"。".to_string()}else{t.clone()
-                }}));
-   if let Ok(vecs)=fetch_embeddings(&provider,&cfg.embedding_model,&inputs).await{
-    if vecs.len()==inputs.len(){
-     for i in 0..g.member_ids.len(){if !member_texts[i].trim().is_empty(){scores[i]=dense_cosine(&vecs[0],&vecs[i+1]).max(0.0);}}
-     semantic=true;
+#[tauri::command]
+async fn plan_group_speakers(
+    app: AppHandle,
+    group_id: String,
+    history: Vec<GroupMessage>,
+    rounds: u8,
+) -> Result<Vec<String>, String> {
+    let g = read_json::<Vec<GroupChat>>(&path(&app, "groups.json")?)
+        .into_iter()
+        .find(|g| g.id == group_id)
+        .ok_or("找不到群聊")?;
+    let chars = read_characters(&app)?;
+    let members = g
+        .member_ids
+        .iter()
+        .filter_map(|id| {
+            chars
+                .iter()
+                .find(|c| &c.id == id)
+                .map(|c| (id.clone(), c.name.clone()))
+        })
+        .collect::<Vec<_>>();
+    if members.len() < 2 {
+        return Err("群聊至少需要两个有效角色".into());
     }
-   }
-  }
- }
- if !semantic{for i in 0..g.member_ids.len(){scores[i]=topic_affinity(last,&[member_texts[i].clone()]);}}
- let signals:Vec<MemberSignal> =g.member_ids.iter().enumerate().map(|(i,id)|{
-  let related_to_last=last_speaker.as_ref().filter(|ls|*ls!=id).map(|ls|{
-   let a=name_of(id);let b=name_of(ls);
-   !a.is_empty()&&!b.is_empty()&&mems.iter().any(|m| {!m.archived&&((m.character_id.as_ref()==Some(id)&&m.content.contains(&b))||(m.character_id.as_ref()==Some(ls)&&m.content.contains(&a)))
+    let last = group_planning_text(&history, &g.speaking_mode);
+    let seed = now() as usize + history.len();
+    let waves = rounds.clamp(1, 3) as usize;
+    if !g.natural_flow {
+        return Ok(plan_natural_speaker_ids(
+            &g.member_ids,
+            &members,
+            last,
+            waves,
+            &g.speaking_mode,
+            g.next_speaker_id.as_deref(),
+            seed,
+            g.quieter,
+        ));
+    }
+    // 智能编排：每成员近 3 条发言拼接作对照文本；配置外部 embedding 时用语义余弦
+    // 一批算话题分（实测词面 n-gram 在真实闲聊上无区分度），失败或未配置回退词面分（仅排序不裁剪）。
+    let mems = read_memories(&app).unwrap_or_default();
+    let last_speaker = history
+        .iter()
+        .rev()
+        .find(|m| m.sender_type == "character")
+        .and_then(|m| m.sender_id.clone());
+    let name_of = |id: &String| {
+        chars
+            .iter()
+            .find(|c| &c.id == id)
+            .map(|c| c.name.clone())
+            .unwrap_or_default()
+    };
+    let member_texts: Vec<String> = g
+        .member_ids
+        .iter()
+        .map(|id| {
+            history
+                .iter()
+                .rev()
+                .filter(|m| m.sender_id.as_ref() == Some(id))
+                .take(3)
+                .map(|m| m.content.clone())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let mut scores = vec![0.0f32; g.member_ids.len()];
+    let mut semantic = false;
+    let cfg = read_rag_config(&app);
+    if !embedding_source(&cfg).is_empty() && !last.trim().is_empty() {
+        if let Ok(provider) = configured_provider(&app, &cfg.embedding_provider_id) {
+            let mut inputs = vec![last.to_string()];
+            // 空近况用占位符对齐批次；其得分保持 0（下面按 has_history 豁免裁剪）。
+            inputs.extend(member_texts.iter().map(|t| {
+                if t.trim().is_empty() {
+                    "。".to_string()
+                } else {
+                    t.clone()
+                }
+            }));
+            if let Ok(vecs) = fetch_embeddings(&provider, &cfg.embedding_model, &inputs).await {
+                if vecs.len() == inputs.len() {
+                    for i in 0..g.member_ids.len() {
+                        if !member_texts[i].trim().is_empty() {
+                            scores[i] = dense_cosine(&vecs[0], &vecs[i + 1]).max(0.0);
+                        }
+                    }
+                    semantic = true;
+                }
+            }
+        }
+    }
+    if !semantic {
+        for i in 0..g.member_ids.len() {
+            scores[i] = topic_affinity(last, &[member_texts[i].clone()]);
+        }
+    }
+    let signals: Vec<MemberSignal> = g
+        .member_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let related_to_last = last_speaker
+                .as_ref()
+                .filter(|ls| *ls != id)
+                .map(|ls| {
+                    let a = name_of(id);
+                    let b = name_of(ls);
+                    !a.is_empty()
+                        && !b.is_empty()
+                        && mems.iter().any(|m| {
+                            !m.archived
+                                && ((m.character_id.as_ref() == Some(id) && m.content.contains(&b))
+                                    || (m.character_id.as_ref() == Some(ls)
+                                        && m.content.contains(&a)))
                         })
-  }).unwrap_or(false);
-  MemberSignal{id:id.clone(),topic_score:scores[i],related_to_last,has_history:!member_texts[i].trim().is_empty(),}
- }).collect();
- Ok(plan_natural_flow_ids(&g.member_ids,&members,last,waves,&g.speaking_mode,g.next_speaker_id.as_deref(),seed,g.quieter,&signals,semantic,))
+                })
+                .unwrap_or(false);
+            MemberSignal {
+                id: id.clone(),
+                topic_score: scores[i],
+                related_to_last,
+                has_history: !member_texts[i].trim().is_empty(),
+            }
+        })
+        .collect();
+    Ok(plan_natural_flow_ids(
+        &g.member_ids,
+        &members,
+        last,
+        waves,
+        &g.speaking_mode,
+        g.next_speaker_id.as_deref(),
+        seed,
+        g.quieter,
+        &signals,
+        semantic,
+    ))
 }
-#[tauri::command] fn list_session_previews(app:AppHandle)->Result<Vec<SessionPreview>,String>{
- let mut out=Vec::new();
- let conv:HashMap<String,Vec<ChatMessage>> =read_json(&path(&app,"conversations.json")?);
- for(id,history)in conv{if let Some((sender_type,text,ts))=direct_preview(&history){out.push(SessionPreview{kind:"direct".into(),id,sender_type,sender_name:String::new(),text,ts,});}}
- let gconv:HashMap<String,Vec<GroupMessage>> =read_json(&path(&app,"group_conversations.json")?);
- for(id,history)in gconv{if let Some((sender_type,sender_name,text,ts))=group_preview(&history){out.push(SessionPreview{kind:"group".into(),id,sender_type,sender_name,text,ts,});}}
- Ok(out)
+#[tauri::command]
+fn list_session_previews(app: AppHandle) -> Result<Vec<SessionPreview>, String> {
+    let mut out = Vec::new();
+    let conv: HashMap<String, Vec<ChatMessage>> = read_json(&path(&app, "conversations.json")?);
+    for (id, history) in conv {
+        if let Some((sender_type, text, ts)) = direct_preview(&history) {
+            out.push(SessionPreview {
+                kind: "direct".into(),
+                id,
+                sender_type,
+                sender_name: String::new(),
+                text,
+                ts,
+            });
+        }
+    }
+    let gconv: HashMap<String, Vec<GroupMessage>> =
+        read_json(&path(&app, "group_conversations.json")?);
+    for (id, history) in gconv {
+        if let Some((sender_type, sender_name, text, ts)) = group_preview(&history) {
+            out.push(SessionPreview {
+                kind: "group".into(),
+                id,
+                sender_type,
+                sender_name,
+                text,
+                ts,
+            });
+        }
+    }
+    Ok(out)
 }
-#[tauri::command] fn search_sessions(app:AppHandle,query:String)->Result<Vec<SessionSearchHit>,String>{
- let mut out=Vec::new();
- if query.trim().is_empty(){return Ok(out);}
- let conv:HashMap<String,Vec<ChatMessage>> =read_json(&path(&app,"conversations.json")?);
- for(id,history)in conv{let joined=history.iter().map(|m|m.content.as_str()).collect::<Vec<_>>().join("\n");if let Some((snippet,count))=search_snippet(&joined,&query,12){out.push(SessionSearchHit{kind:"direct".into(),id,snippet,count,});}}
- let gconv:HashMap<String,Vec<GroupMessage>> =read_json(&path(&app,"group_conversations.json")?);
- for(id,history)in gconv{let joined=history.iter().map(|m|m.content.as_str()).collect::<Vec<_>>().join("\n");if let Some((snippet,count))=search_snippet(&joined,&query,12){out.push(SessionSearchHit{kind:"group".into(),id,snippet,count,});}}
- Ok(out)
+#[tauri::command]
+fn search_sessions(app: AppHandle, query: String) -> Result<Vec<SessionSearchHit>, String> {
+    let mut out = Vec::new();
+    if query.trim().is_empty() {
+        return Ok(out);
+    }
+    let conv: HashMap<String, Vec<ChatMessage>> = read_json(&path(&app, "conversations.json")?);
+    for (id, history) in conv {
+        let joined = history
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some((snippet, count)) = search_snippet(&joined, &query, 12) {
+            out.push(SessionSearchHit {
+                kind: "direct".into(),
+                id,
+                snippet,
+                count,
+            });
+        }
+    }
+    let gconv: HashMap<String, Vec<GroupMessage>> =
+        read_json(&path(&app, "group_conversations.json")?);
+    for (id, history) in gconv {
+        let joined = history
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some((snippet, count)) = search_snippet(&joined, &query, 12) {
+            out.push(SessionSearchHit {
+                kind: "group".into(),
+                id,
+                snippet,
+                count,
+            });
+        }
+    }
+    Ok(out)
 }
-#[tauri::command] fn cancel_request(state:State<'_,AppState>,request_id:String)->bool{state.cancel(&request_id)}
-#[tauri::command] fn data_location(app:AppHandle)->Result<DataLocation,String>{let(dir,portable)=storage::data_location(&app)?;Ok(DataLocation{dir,portable})}
-#[tauri::command] fn data_version()->u32{migrations::CURRENT_DATA_VERSION}
-#[tauri::command] fn backup_all(app:AppHandle)->Result<String,String>{let p=storage::backup_all(&app)?;Ok(p.to_string_lossy().into_owned())}
-#[tauri::command] fn list_backups(app:AppHandle)->Result<Vec<(String,u64)>,String>{storage::list_backups(&app)}
-#[tauri::command] fn restore_backup(app:AppHandle,backup_name:String)->Result<(),String>{storage::restore_backup(&app,&backup_name)}
+#[tauri::command]
+fn cancel_request(state: State<'_, AppState>, request_id: String) -> bool {
+    state.cancel(&request_id)
+}
+#[tauri::command]
+fn data_location(app: AppHandle) -> Result<DataLocation, String> {
+    let (dir, portable) = storage::data_location(&app)?;
+    Ok(DataLocation { dir, portable })
+}
+#[tauri::command]
+fn data_version() -> u32 {
+    migrations::CURRENT_DATA_VERSION
+}
+#[tauri::command]
+fn backup_all(app: AppHandle) -> Result<String, String> {
+    let p = storage::backup_all(&app)?;
+    Ok(p.to_string_lossy().into_owned())
+}
+#[tauri::command]
+fn list_backups(app: AppHandle) -> Result<Vec<(String, u64)>, String> {
+    storage::list_backups(&app)
+}
+#[tauri::command]
+fn restore_backup(app: AppHandle, backup_name: String) -> Result<(), String> {
+    storage::restore_backup(&app, &backup_name)
+}
 
 // cfg(not(test))：测试编译下 AppHandle 别名为 MockRuntime，与 Wry Builder 不兼容；
 // run() 只在正常构建里编译（main.rs 走的就是正常构建的 lib）。
 #[cfg(not(test))]
-#[cfg_attr(mobile,tauri::mobile_entry_point)]
-pub fn run(){tauri::Builder::default().manage(AppState::default()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_notification::init()).setup(|app|{let h=app.handle().clone();if let Err(e)=migrations::run_migrations(&h){eprintln!("数据迁移失败: {e}");}Ok(())}).invoke_handler(tauri::generate_handler![list_characters,save_character,delete_character,list_providers,save_providers,has_any_provider,test_provider,load_conversation,save_conversation,clear_conversation,export_conversation,list_groups,save_group,delete_group,load_group_conversation,save_group_conversation,clear_group_conversation,export_group_conversation,list_memories,save_memory,delete_memory,consolidate_memories,extract_memories_llm,list_knowledge_documents,import_knowledge_document,import_knowledge_pdf,delete_knowledge_document,debug_retrieval,get_rag_config,set_rag_config,reindex_knowledge,save_chat_image,load_attachment_data_url,model_supports_vision,send_message,send_group_message,plan_group_speakers,list_session_previews,search_sessions,cancel_request,data_location,data_version,backup_all,list_backups,restore_backup,export_character_card,import_character_card,list_branches,load_branch,create_branch,delete_branch,update_branch,character_relations,cleanup_attachments]).run(tauri::generate_context!()).expect("error while running tauri application");}
-
-#[cfg(test)]mod tests{use super::*;#[test]fn relation_graph_group_and_memory(){let chars=vec![Character{id:"a".into(),name:"Alice".into(),avatar:"A".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000,},Character{id:"b".into(),name:"Bob".into(),avatar:"B".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000,},Character{id:"c".into(),name:"Cara".into(),avatar:"C".into(),greeting:"".into(),provider_id:"deepseek".into(),model:"m".into(),temperature:1.0,system_prompt:"".into(),weights:serde_json::json!({}),memory_enabled:true,memory_strength:0.7,context_budget:6000,},];let groups=vec![GroupChat{id:"g".into(),name:"群".into(),avatar:"".into(),member_ids:vec!["a".into(),"b".into(),"c".into()],auto_rounds:1,speaking_mode:"sequential".into(),next_speaker_id:None,shared_memory_enabled:false,quieter:false,natural_flow:false,}];let mems=vec![Memory{id:"m1".into(),scope:"character_private".into(),character_id:Some("a".into()),group_id:None,kind:"relationship".into(),content:"Alice 和 Bob 是老朋友".into(),confidence:0.8,importance:0.6,created_at:1,updated_at:1,archived:false,source:String::new(),}];let g=build_relation_graph(&chars,&groups,&mems);assert_eq!(g.nodes.len(),3);assert_eq!(g.edges.len(),3,"a-b,a-c,b-c");assert!(g.edges.iter().any(|e|e.kind=="memory"),"a-b memory edge upgraded");}#[test]fn attachment_gc_deletes_only_unreferenced(){
- let dir=std::env::temp_dir().join(format!("ct_gc_{}",std::process::id()));
- let _=fs::remove_dir_all(&dir); fs::create_dir_all(&dir).unwrap();
- fs::write(dir.join("keep.png"),"keep").unwrap(); fs::write(dir.join("orphan.jpg"),"orphan").unwrap();
- let refs:HashSet<String> =["keep.png".into()].into_iter().collect();
- let (deleted,freed,names)=delete_orphan_attachments(&dir,&refs).unwrap();
- assert_eq!(deleted,1); assert_eq!(names,vec!["orphan.jpg".to_string()]); assert!(freed>0);
- assert!(dir.join("keep.png").exists()); assert!(!dir.join("orphan.jpg").exists());
- let _=fs::remove_dir_all(&dir);
-}#[test]fn chunk_cache_hits_and_invalidates_on_change(){
- let dir=std::env::temp_dir().join(format!("ct_ckcache_{}",std::process::id()));
- let _=fs::remove_dir_all(&dir);fs::create_dir_all(&dir).unwrap();
- let p=dir.join("knowledge_chunks.json");
- let mk=|text:&str| {vec![KnowledgeChunk{id:"c1".into(),document_id:"d".into(),character_id:"a".into(),ordinal:0,text:text.into(),vector:HashMap::new(),dense:vec![],vector_source:String::new(),}]
-        };
- write_json(&p,&mk("第一版"),"t").unwrap();
- let a=read_chunks_cached_at(&p);
- let b=read_chunks_cached_at(&p);
- assert!(std::sync::Arc::ptr_eq(&a,&b),"文件未变化时命中缓存（同一份 Arc）");
- write_json(&p,&mk("第二版更长的内容"),"t").unwrap();
- let c=read_chunks_cached_at(&p);
- assert_eq!(c[0].text,"第二版更长的内容","文件变化后自动取到新数据");
- invalidate_chunk_cache();
- let d=read_chunks_cached_at(&p);
- assert_eq!(d[0].text,"第二版更长的内容");
- let _=fs::remove_dir_all(dir);
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState::default())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let h = app.handle().clone();
+            if let Err(e) = migrations::run_migrations(&h) {
+                eprintln!("数据迁移失败: {e}");
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_characters,
+            save_character,
+            delete_character,
+            list_providers,
+            save_providers,
+            has_any_provider,
+            test_provider,
+            load_conversation,
+            save_conversation,
+            clear_conversation,
+            export_conversation,
+            list_groups,
+            save_group,
+            delete_group,
+            load_group_conversation,
+            save_group_conversation,
+            clear_group_conversation,
+            export_group_conversation,
+            list_memories,
+            save_memory,
+            delete_memory,
+            consolidate_memories,
+            extract_memories_llm,
+            list_knowledge_documents,
+            import_knowledge_document,
+            import_knowledge_pdf,
+            delete_knowledge_document,
+            debug_retrieval,
+            get_rag_config,
+            set_rag_config,
+            reindex_knowledge,
+            save_chat_image,
+            load_attachment_data_url,
+            model_supports_vision,
+            send_message,
+            send_group_message,
+            plan_group_speakers,
+            list_session_previews,
+            search_sessions,
+            cancel_request,
+            data_location,
+            data_version,
+            backup_all,
+            list_backups,
+            restore_backup,
+            export_character_card,
+            import_character_card,
+            list_branches,
+            load_branch,
+            create_branch,
+            delete_branch,
+            update_branch,
+            character_relations,
+            cleanup_attachments
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
 }
-#[test]fn attachment_rel_path_rejects_traversal(){
- assert!(is_safe_attachment_rel("img.png"));
- assert!(is_safe_attachment_rel("sub/img.png"));
- assert!(!is_safe_attachment_rel(""));
- assert!(!is_safe_attachment_rel("../secrets.dat"));
- assert!(!is_safe_attachment_rel("a/../../x"));
- assert!(!is_safe_attachment_rel("/etc/passwd"));
- assert!(!is_safe_attachment_rel("C:\\Windows\\evil.exe"));
- assert!(!is_safe_attachment_rel("..\\up.png"));
- assert!(!is_safe_attachment_rel("img.png:stream"));
-}#[test]fn legacy_character_defaults(){let v=serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});let c:Character=serde_json::from_value(v).unwrap();assert_eq!(c.provider_id,"deepseek");assert!(c.memory_enabled);}#[test]fn presets(){let providers = default_providers();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn relation_graph_group_and_memory() {
+        let chars = vec![
+            Character {
+                id: "a".into(),
+                name: "Alice".into(),
+                avatar: "A".into(),
+                greeting: "".into(),
+                provider_id: "deepseek".into(),
+                model: "m".into(),
+                temperature: 1.0,
+                system_prompt: "".into(),
+                weights: serde_json::json!({}),
+                memory_enabled: true,
+                memory_strength: 0.7,
+                context_budget: 6000,
+            },
+            Character {
+                id: "b".into(),
+                name: "Bob".into(),
+                avatar: "B".into(),
+                greeting: "".into(),
+                provider_id: "deepseek".into(),
+                model: "m".into(),
+                temperature: 1.0,
+                system_prompt: "".into(),
+                weights: serde_json::json!({}),
+                memory_enabled: true,
+                memory_strength: 0.7,
+                context_budget: 6000,
+            },
+            Character {
+                id: "c".into(),
+                name: "Cara".into(),
+                avatar: "C".into(),
+                greeting: "".into(),
+                provider_id: "deepseek".into(),
+                model: "m".into(),
+                temperature: 1.0,
+                system_prompt: "".into(),
+                weights: serde_json::json!({}),
+                memory_enabled: true,
+                memory_strength: 0.7,
+                context_budget: 6000,
+            },
+        ];
+        let groups = vec![GroupChat {
+            id: "g".into(),
+            name: "群".into(),
+            avatar: "".into(),
+            member_ids: vec!["a".into(), "b".into(), "c".into()],
+            auto_rounds: 1,
+            speaking_mode: "sequential".into(),
+            next_speaker_id: None,
+            shared_memory_enabled: false,
+            quieter: false,
+            natural_flow: false,
+        }];
+        let mems = vec![Memory {
+            id: "m1".into(),
+            scope: "character_private".into(),
+            character_id: Some("a".into()),
+            group_id: None,
+            kind: "relationship".into(),
+            content: "Alice 和 Bob 是老朋友".into(),
+            confidence: 0.8,
+            importance: 0.6,
+            created_at: 1,
+            updated_at: 1,
+            archived: false,
+            source: String::new(),
+        }];
+        let g = build_relation_graph(&chars, &groups, &mems);
+        assert_eq!(g.nodes.len(), 3);
+        assert_eq!(g.edges.len(), 3, "a-b,a-c,b-c");
+        assert!(
+            g.edges.iter().any(|e| e.kind == "memory"),
+            "a-b memory edge upgraded"
+        );
+    }
+    #[test]
+    fn attachment_gc_deletes_only_unreferenced() {
+        let dir = std::env::temp_dir().join(format!("ct_gc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("keep.png"), "keep").unwrap();
+        fs::write(dir.join("orphan.jpg"), "orphan").unwrap();
+        let refs: HashSet<String> = ["keep.png".into()].into_iter().collect();
+        let (deleted, freed, names) = delete_orphan_attachments(&dir, &refs).unwrap();
+        assert_eq!(deleted, 1);
+        assert_eq!(names, vec!["orphan.jpg".to_string()]);
+        assert!(freed > 0);
+        assert!(dir.join("keep.png").exists());
+        assert!(!dir.join("orphan.jpg").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn chunk_cache_hits_and_invalidates_on_change() {
+        let dir = std::env::temp_dir().join(format!("ct_ckcache_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("knowledge_chunks.json");
+        let mk = |text: &str| {
+            vec![KnowledgeChunk {
+                id: "c1".into(),
+                document_id: "d".into(),
+                character_id: "a".into(),
+                ordinal: 0,
+                text: text.into(),
+                vector: HashMap::new(),
+                dense: vec![],
+                vector_source: String::new(),
+            }]
+        };
+        write_json(&p, &mk("第一版"), "t").unwrap();
+        let a = read_chunks_cached_at(&p);
+        let b = read_chunks_cached_at(&p);
+        assert!(
+            std::sync::Arc::ptr_eq(&a, &b),
+            "文件未变化时命中缓存（同一份 Arc）"
+        );
+        write_json(&p, &mk("第二版更长的内容"), "t").unwrap();
+        let c = read_chunks_cached_at(&p);
+        assert_eq!(c[0].text, "第二版更长的内容", "文件变化后自动取到新数据");
+        invalidate_chunk_cache();
+        let d = read_chunks_cached_at(&p);
+        assert_eq!(d[0].text, "第二版更长的内容");
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn attachment_rel_path_rejects_traversal() {
+        assert!(is_safe_attachment_rel("img.png"));
+        assert!(is_safe_attachment_rel("sub/img.png"));
+        assert!(!is_safe_attachment_rel(""));
+        assert!(!is_safe_attachment_rel("../secrets.dat"));
+        assert!(!is_safe_attachment_rel("a/../../x"));
+        assert!(!is_safe_attachment_rel("/etc/passwd"));
+        assert!(!is_safe_attachment_rel("C:\\Windows\\evil.exe"));
+        assert!(!is_safe_attachment_rel("..\\up.png"));
+        assert!(!is_safe_attachment_rel("img.png:stream"));
+    }
+    #[test]
+    fn legacy_character_defaults() {
+        let v = serde_json::json!({"id":"x","name":"x","avatar":"x","greeting":"","model":"m","temperature":1.0,"system_prompt":"x"});
+        let c: Character = serde_json::from_value(v).unwrap();
+        assert_eq!(c.provider_id, "deepseek");
+        assert!(c.memory_enabled);
+    }
+    #[test]
+    fn presets() {
+        let providers = default_providers();
         let deepseek = providers.iter().find(|p| p.id == "deepseek").unwrap();
         assert_eq!(deepseek.api_url, DEEPSEEK_BASE_URL);
         assert_eq!(deepseek.default_model, DEEPSEEK_DEFAULT_MODEL);
-        let ids:HashSet<_> = providers.into_iter().map(|p|p.id).collect();for id in ["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom",]{assert!(ids.contains(id));}}}
+        let ids: HashSet<_> = providers.into_iter().map(|p| p.id).collect();
+        for id in [
+            "deepseek",
+            "openai",
+            "gemini",
+            "moonshot",
+            "qwen",
+            "siliconflow",
+            "custom",
+        ] {
+            assert!(ids.contains(id));
+        }
+    }
+}
 
 /// 命令层集成测试：MockRuntime 句柄 + 临时数据目录 + 本地 mock 模型服务器，
 /// 驱动真实命令函数全路径（此前 e2e-mock 只测文件读写，未覆盖 Rust 命令层）。
@@ -1022,7 +2794,10 @@ mod command_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn test_runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
     }
 
     fn fixture_character(id: &str, provider_id: &str, context_budget: usize) -> Character {
@@ -1043,7 +2818,11 @@ mod command_tests {
     }
 
     fn chat_msg(role: &str, content: &str) -> ChatMessage {
-        ChatMessage { role: role.into(), content: content.into(), ..Default::default() }
+        ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1077,7 +2856,10 @@ mod command_tests {
         (0..n)
             .map(|i| {
                 let role = if i % 2 == 0 { "user" } else { "assistant" };
-                chat_msg(role, &format!("这是第{i}段聊天正文，用来撑爆上下文预算。").repeat(12),)
+                chat_msg(
+                    role,
+                    &format!("这是第{i}段聊天正文，用来撑爆上下文预算。").repeat(12),
+                )
             })
             .collect()
     }
@@ -1090,7 +2872,9 @@ mod command_tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { break; };
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
                 tokio::spawn(async move {
                     let mut request = vec![0_u8; 65536];
                     let _ = socket.read(&mut request).await;
@@ -1119,41 +2903,88 @@ mod command_tests {
         let h = app.handle().clone();
         test_runtime().block_on(async {
             let addr = spawn_chat_server().await;
-            write_providers_json(&h, &[AiProvider {
-                id: "mock".into(), name: "Mock".into(), api_url: format!("http://{addr}"),
-                default_model: "m".into(), api_key: String::new(), enabled: true,
-            }],).unwrap();
+            write_providers_json(
+                &h,
+                &[AiProvider {
+                    id: "mock".into(),
+                    name: "Mock".into(),
+                    api_url: format!("http://{addr}"),
+                    default_model: "m".into(),
+                    api_key: String::new(),
+                    enabled: true,
+                }],
+            )
+            .unwrap();
             // 预写 seed 标记跳过示例导入，让角色列表只含夹具。
             fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
             write_characters(&h, &[fixture_character("c1", "mock", 1000)]).unwrap();
 
             // 1) 长历史触发机械摘要：锚点（已摘要条数）落盘。
-            let p1 = send_message(h.clone(), app.state(), "c1".into(), long_history(40), "req-s1".into(), None,
-                None,).await.unwrap();
+            let p1 = send_message(
+                h.clone(),
+                app.state(),
+                "c1".into(),
+                long_history(40),
+                "req-s1".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert!(p1.summary_used, "长历史应产生并使用摘要");
             assert!(p1.kept_messages < 40, "超预算的前缀应被摘要掉");
-            let n1 = read_summaries(&env.dir).get("c1").expect("摘要状态落盘").summarized_messages;
+            let n1 = read_summaries(&env.dir)
+                .get("c1")
+                .expect("摘要状态落盘")
+                .summarized_messages;
             assert!(n1 > 0 && n1 < 40, "锚点应指向被摘要的前缀：{n1}");
 
             // 2) 历史被大量删除（3 条 < 已摘要 {n1}）：锚点必须整体重置，
             //    否则新消息会被当作已摘要跳过、模型收到空上下文（审查修复的回归点）。
-            let short = vec![chat_msg("user", "嗨"), chat_msg("assistant", "在"), chat_msg("user", "聊两句"),];
-            let p2 = send_message(h.clone(), app.state(), "c1".into(), short.clone(), "req-s2".into(), None,
-                None,).await.unwrap();
+            let short = vec![
+                chat_msg("user", "嗨"),
+                chat_msg("assistant", "在"),
+                chat_msg("user", "聊两句"),
+            ];
+            let p2 = send_message(
+                h.clone(),
+                app.state(),
+                "c1".into(),
+                short.clone(),
+                "req-s2".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(p2.kept_messages, 3, "锚点重置后 3 条全部保留，而不是被吞");
             assert!(!p2.summary_used, "重置后没有摘要可用");
             assert!(
-                !read_summaries(&env.dir).contains_key("c1"), "悬空的摘要条目应被清除");
+                !read_summaries(&env.dir).contains_key("c1"),
+                "悬空的摘要条目应被清除"
+            );
 
             // 3) 清空会话必须级联清除摘要状态。
-            send_message(h.clone(), app.state(), "c1".into(), long_history(40), "req-s3".into(), None,
-                None,).await.unwrap();
+            send_message(
+                h.clone(),
+                app.state(),
+                "c1".into(),
+                long_history(40),
+                "req-s3".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert!(read_summaries(&env.dir).contains_key("c1"));
             save_conversation(h.clone(), "c1".into(), short).unwrap();
             clear_conversation(h.clone(), "c1".into()).unwrap();
             assert!(
-                !read_summaries(&env.dir).contains_key("c1"), "清空会话级联清除摘要锚点");
-            let convs: HashMap<String, Vec<ChatMessage>> = read_json(&env.dir.join("conversations.json"));
+                !read_summaries(&env.dir).contains_key("c1"),
+                "清空会话级联清除摘要锚点"
+            );
+            let convs: HashMap<String, Vec<ChatMessage>> =
+                read_json(&env.dir.join("conversations.json"));
             assert!(!convs.contains_key("c1"));
         });
     }
@@ -1192,7 +3023,9 @@ mod command_tests {
             .await
             .unwrap();
             let summaries_before = read_summaries(&env.dir);
-            let main_anchor = summaries_before.get("c1").expect("主线摘要")
+            let main_anchor = summaries_before
+                .get("c1")
+                .expect("主线摘要")
                 .summarized_messages;
 
             send_message(
@@ -1267,7 +3100,8 @@ mod command_tests {
             );
             assert!(
                 after.contains_key("branch:d:c1:other") && after.contains_key("c1"),
-                "其他分支和主线不受影响");
+                "其他分支和主线不受影响"
+            );
         });
     }
 
@@ -1278,25 +3112,59 @@ mod command_tests {
         let h = app.handle().clone();
         let mut summaries: HashMap<String, ConversationSummary> = HashMap::new();
         for key in ["g1:a", "g1:b", "branch:g:g1:br:a", "g2:a"] {
-            summaries.insert(key.into(), ConversationSummary { summary: "旧摘要".into(), summarized_messages: 5, updated_at: 1, polished_messages: 0, },);
+            summaries.insert(
+                key.into(),
+                ConversationSummary {
+                    summary: "旧摘要".into(),
+                    summarized_messages: 5,
+                    updated_at: 1,
+                    polished_messages: 0,
+                },
+            );
         }
-        write_json(&env.dir.join("group_summaries.json"), &summaries, "群聊摘要",).unwrap();
+        write_json(
+            &env.dir.join("group_summaries.json"),
+            &summaries,
+            "群聊摘要",
+        )
+        .unwrap();
         let mut convs: HashMap<String, Vec<GroupMessage>> = HashMap::new();
         for gid in ["g1", "g2"] {
-            convs.insert(gid.into(), vec![GroupMessage { id: format!("{gid}-m"), sender_type: "user".into(), sender_name: "我".into(), content: "hi".into(), ..Default::default() }],);
+            convs.insert(
+                gid.into(),
+                vec![GroupMessage {
+                    id: format!("{gid}-m"),
+                    sender_type: "user".into(),
+                    sender_name: "我".into(),
+                    content: "hi".into(),
+                    ..Default::default()
+                }],
+            );
         }
-        write_json(&env.dir.join("group_conversations.json"), &convs, "群聊对话",).unwrap();
+        write_json(
+            &env.dir.join("group_conversations.json"),
+            &convs,
+            "群聊对话",
+        )
+        .unwrap();
 
         clear_group_conversation(h.clone(), "g1".into()).unwrap();
 
-        let after: HashMap<String, ConversationSummary> = read_json(&env.dir.join("group_summaries.json"));
-        assert_eq!(after.len(), 1, "只清 g1 前缀的摘要：{:?}", after.keys().collect::<Vec<_>>());
+        let after: HashMap<String, ConversationSummary> =
+            read_json(&env.dir.join("group_summaries.json"));
+        assert_eq!(
+            after.len(),
+            1,
+            "只清 g1 前缀的摘要：{:?}",
+            after.keys().collect::<Vec<_>>()
+        );
         assert!(after.contains_key("g2:a"), "其他群的摘要不受影响");
         assert!(
             !after.contains_key("branch:g:g1:br:a"),
             "清空群历史也要清分支摘要锚点"
         );
-        let convs_after: HashMap<String, Vec<GroupMessage>> = read_json(&env.dir.join("group_conversations.json"));
+        let convs_after: HashMap<String, Vec<GroupMessage>> =
+            read_json(&env.dir.join("group_conversations.json"));
         assert!(!convs_after.contains_key("g1"));
         assert!(convs_after.contains_key("g2"));
     }
@@ -1402,7 +3270,8 @@ mod command_tests {
         let memories = read_memories(&h).unwrap();
         assert!(
             !memories.iter().any(|m| m.group_id.as_deref() == Some("g1"))
-                && memories.iter().any(|m| m.group_id.as_deref() == Some("g2")));
+                && memories.iter().any(|m| m.group_id.as_deref() == Some("g2"))
+        );
     }
 
     #[test]
@@ -1411,62 +3280,155 @@ mod command_tests {
         let app = crate::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
-        write_characters(&h, &[
-            fixture_character("c1", "deepseek", 6000),
-            fixture_character("c2", "deepseek", 6000),
-            fixture_character("c3", "deepseek", 6000),
-        ],).unwrap();
-        write_json(&env.dir.join("groups.json"), &vec![GroupChat {
-            id: "g1".into(), name: "群".into(), avatar: String::new(),
-            member_ids: vec!["c1".into(), "c2".into(), "c3".into()],
-            auto_rounds: 1, speaking_mode: "sequential".into(), next_speaker_id: None,
-            shared_memory_enabled: true, quieter: false, natural_flow: false,
-        }], "群聊",).unwrap();
+        write_characters(
+            &h,
+            &[
+                fixture_character("c1", "deepseek", 6000),
+                fixture_character("c2", "deepseek", 6000),
+                fixture_character("c3", "deepseek", 6000),
+            ],
+        )
+        .unwrap();
+        write_json(
+            &env.dir.join("groups.json"),
+            &vec![GroupChat {
+                id: "g1".into(),
+                name: "群".into(),
+                avatar: String::new(),
+                member_ids: vec!["c1".into(), "c2".into(), "c3".into()],
+                auto_rounds: 1,
+                speaking_mode: "sequential".into(),
+                next_speaker_id: None,
+                shared_memory_enabled: true,
+                quieter: false,
+                natural_flow: false,
+            }],
+            "群聊",
+        )
+        .unwrap();
         let mut convs: HashMap<String, Vec<ChatMessage>> = HashMap::new();
         convs.insert("c1".into(), vec![chat_msg("user", "hi")]);
         convs.insert("c2".into(), vec![chat_msg("user", "yo")]);
         write_json(&env.dir.join("conversations.json"), &convs, "对话").unwrap();
         let mem = |id: &str, cid: &str| Memory {
-            id: id.into(), scope: "character_private".into(), character_id: Some(cid.into()), group_id: None,
-            kind: "user_fact".into(), content: format!("{cid} 的记忆"), confidence: 0.8, importance: 0.6,
-            created_at: 1, updated_at: 1, archived: false, source: String::new(),
+            id: id.into(),
+            scope: "character_private".into(),
+            character_id: Some(cid.into()),
+            group_id: None,
+            kind: "user_fact".into(),
+            content: format!("{cid} 的记忆"),
+            confidence: 0.8,
+            importance: 0.6,
+            created_at: 1,
+            updated_at: 1,
+            archived: false,
+            source: String::new(),
         };
-        write_json(&env.dir.join("memories.json"), &vec![mem("m1", "c1"), mem("m2", "c2")], "记忆",).unwrap();
-        let entry = ConversationSummary { summary: "s".into(), summarized_messages: 2, updated_at: 1, polished_messages: 0, };
+        write_json(
+            &env.dir.join("memories.json"),
+            &vec![mem("m1", "c1"), mem("m2", "c2")],
+            "记忆",
+        )
+        .unwrap();
+        let entry = ConversationSummary {
+            summary: "s".into(),
+            summarized_messages: 2,
+            updated_at: 1,
+            polished_messages: 0,
+        };
         let mut sums: HashMap<String, ConversationSummary> = HashMap::new();
         sums.insert("c1".into(), entry.clone());
         sums.insert("c2".into(), entry);
-        write_json(&env.dir.join("conversation_summaries.json"), &sums, "对话摘要",).unwrap();
-        let branch = |label: &str| Branch { id: format!("br-{label}"), label: label.into(), created_at: 1, history: serde_json::json!([]), };
+        write_json(
+            &env.dir.join("conversation_summaries.json"),
+            &sums,
+            "对话摘要",
+        )
+        .unwrap();
+        let branch = |label: &str| Branch {
+            id: format!("br-{label}"),
+            label: label.into(),
+            created_at: 1,
+            history: serde_json::json!([]),
+        };
         let mut branches: HashMap<String, Vec<Branch>> = HashMap::new();
         branches.insert("d:c1".into(), vec![branch("一")]);
         branches.insert("d:c2".into(), vec![branch("二")]);
         write_json(&env.dir.join("branches.json"), &branches, "会话分支").unwrap();
-        let doc = |id: &str, cid: &str| KnowledgeDocument { id: id.into(), character_id: cid.into(), name: format!("{cid}.txt"), source_type: "txt".into(), created_at: 1, chunk_count: 1, };
-        write_json(&env.dir.join("knowledge_documents.json"), &vec![doc("d1", "c1"), doc("d2", "c2")], "资料文档",).unwrap();
-        let chunk = |id: &str, doc_id: &str, cid: &str| KnowledgeChunk { id: id.into(), document_id: doc_id.into(), character_id: cid.into(), ordinal: 0, text: "文本".into(), vector: HashMap::new(), dense: vec![], vector_source: String::new(), };
-        write_json(&env.dir.join("knowledge_chunks.json"), &vec![chunk("k1", "d1", "c1"), chunk("k2", "d2", "c2")], "向量索引",).unwrap();
+        let doc = |id: &str, cid: &str| KnowledgeDocument {
+            id: id.into(),
+            character_id: cid.into(),
+            name: format!("{cid}.txt"),
+            source_type: "txt".into(),
+            created_at: 1,
+            chunk_count: 1,
+        };
+        write_json(
+            &env.dir.join("knowledge_documents.json"),
+            &vec![doc("d1", "c1"), doc("d2", "c2")],
+            "资料文档",
+        )
+        .unwrap();
+        let chunk = |id: &str, doc_id: &str, cid: &str| KnowledgeChunk {
+            id: id.into(),
+            document_id: doc_id.into(),
+            character_id: cid.into(),
+            ordinal: 0,
+            text: "文本".into(),
+            vector: HashMap::new(),
+            dense: vec![],
+            vector_source: String::new(),
+        };
+        write_json(
+            &env.dir.join("knowledge_chunks.json"),
+            &vec![chunk("k1", "d1", "c1"), chunk("k2", "d2", "c2")],
+            "向量索引",
+        )
+        .unwrap();
 
         let remaining = delete_character(h.clone(), "c1".into()).unwrap();
 
-        assert_eq!(remaining.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["c2", "c3"]);
+        assert_eq!(
+            remaining.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["c2", "c3"]
+        );
         let groups: Vec<GroupChat> = read_json(&env.dir.join("groups.json"));
-        assert_eq!(groups[0].member_ids, vec!["c2".to_string(), "c3".to_string()], "群成员级联移除");
-        let convs: HashMap<String, Vec<ChatMessage>> = read_json(&env.dir.join("conversations.json"));
+        assert_eq!(
+            groups[0].member_ids,
+            vec!["c2".to_string(), "c3".to_string()],
+            "群成员级联移除"
+        );
+        let convs: HashMap<String, Vec<ChatMessage>> =
+            read_json(&env.dir.join("conversations.json"));
         assert!(!convs.contains_key("c1") && convs.contains_key("c2"));
         let mems: Vec<Memory> = read_json(&env.dir.join("memories.json"));
-        assert!(mems.iter().all(|m| m.character_id.as_deref() != Some("c1")), "私有记忆级联清除");
-        assert!(mems.iter().any(|m| m.character_id.as_deref() == Some("c2")));
-        let sums: HashMap<String, ConversationSummary> = read_json(&env.dir.join("conversation_summaries.json"));
         assert!(
-            !sums.contains_key("c1") && sums.contains_key("c2"), "摘要级联清除");
+            mems.iter().all(|m| m.character_id.as_deref() != Some("c1")),
+            "私有记忆级联清除"
+        );
+        assert!(mems.iter().any(|m| m.character_id.as_deref() == Some("c2")));
+        let sums: HashMap<String, ConversationSummary> =
+            read_json(&env.dir.join("conversation_summaries.json"));
+        assert!(
+            !sums.contains_key("c1") && sums.contains_key("c2"),
+            "摘要级联清除"
+        );
         let branches: HashMap<String, Vec<Branch>> = read_json(&env.dir.join("branches.json"));
         assert!(
-            !branches.contains_key("d:c1") && branches.contains_key("d:c2"), "分支级联清除");
+            !branches.contains_key("d:c1") && branches.contains_key("d:c2"),
+            "分支级联清除"
+        );
         let docs: Vec<KnowledgeDocument> = read_json(&env.dir.join("knowledge_documents.json"));
-        assert!(docs.iter().all(|d| d.character_id != "c1") && docs.iter().any(|d| d.character_id == "c2"));
+        assert!(
+            docs.iter().all(|d| d.character_id != "c1")
+                && docs.iter().any(|d| d.character_id == "c2")
+        );
         let chunks: Vec<KnowledgeChunk> = read_json(&env.dir.join("knowledge_chunks.json"));
-        assert!(chunks.iter().all(|c| c.character_id != "c1") && chunks.iter().any(|c| c.character_id == "c2"), "资料块级联清除");
+        assert!(
+            chunks.iter().all(|c| c.character_id != "c1")
+                && chunks.iter().any(|c| c.character_id == "c2"),
+            "资料块级联清除"
+        );
     }
 
     #[test]
@@ -1730,11 +3692,16 @@ mod command_tests {
         let app = crate::test_app();
         let h = app.handle().clone();
         // 老版本数据：ai_providers.json 里带明文 key。
-        fs::write(env.dir.join("ai_providers.json"), serde_json::json!([{
-            "id": "deepseek", "name": "DeepSeek",
-            "api_url": "https://api.deepseek.com/chat/completions",
-            "default_model": "deepseek-chat", "api_key": "sk-plain-old", "enabled": true
-        }]).to_string(),).unwrap();
+        fs::write(
+            env.dir.join("ai_providers.json"),
+            serde_json::json!([{
+                "id": "deepseek", "name": "DeepSeek",
+                "api_url": "https://api.deepseek.com/chat/completions",
+                "default_model": "deepseek-chat", "api_key": "sk-plain-old", "enabled": true
+            }])
+            .to_string(),
+        )
+        .unwrap();
 
         let providers = ensure_providers(&h).unwrap();
 
@@ -1747,7 +3714,10 @@ mod command_tests {
         let raw = fs::read_to_string(env.dir.join("ai_providers.json")).unwrap();
         assert!(!raw.contains("sk-plain-old"), "JSON 不再含明文 key");
         assert!(raw.contains("deepseek-chat"), "读取路径保持用户原模型");
-        assert_eq!(secrets::get_secret(&h, "deepseek").as_deref(), Some("sk-plain-old"), "key 迁入 secrets 层"
+        assert_eq!(
+            secrets::get_secret(&h, "deepseek").as_deref(),
+            Some("sk-plain-old"),
+            "key 迁入 secrets 层"
         );
     }
 
@@ -1820,7 +3790,8 @@ mod command_tests {
             read_json_checked(&env.dir.join("characters.json")).unwrap();
         assert_eq!(
             persisted[0].model, "deepseek-chat",
-            "读取路径不得反复覆盖用户选择");
+            "读取路径不得反复覆盖用户选择"
+        );
     }
 
     #[test]
@@ -1829,16 +3800,27 @@ mod command_tests {
         let app = crate::test_app();
         let h = app.handle().clone();
         // 预置一个退役示例，验证升级时被清理。
-        write_json(&env.dir.join("characters.json"), &vec![fixture_character("example-zhao-tiezui", "deepseek", 6000)], "角色",).unwrap();
+        write_json(
+            &env.dir.join("characters.json"),
+            &vec![fixture_character("example-zhao-tiezui", "deepseek", 6000)],
+            "角色",
+        )
+        .unwrap();
 
         let list = read_characters(&h).unwrap();
         assert!(list.iter().any(|c| c.id == "peter"), "首启 seed 示例角色");
-        assert!(!list.iter().any(|c| c.id == "example-zhao-tiezui"), "退役示例被清理");
+        assert!(
+            !list.iter().any(|c| c.id == "example-zhao-tiezui"),
+            "退役示例被清理"
+        );
 
         // 删除示例后不得复活（seed 标记幂等）。
         delete_character(h.clone(), "peter".into()).unwrap();
         let after = read_characters(&h).unwrap();
-        assert!(!after.iter().any(|c| c.id == "peter"), "删除的示例角色不再复活");
+        assert!(
+            !after.iter().any(|c| c.id == "peter"),
+            "删除的示例角色不再复活"
+        );
     }
 
     #[test]
@@ -1848,25 +3830,52 @@ mod command_tests {
         let h = app.handle().clone();
         test_runtime().block_on(async {
             let addr = spawn_chat_server().await; // 固定回复「好的」，天然构成复读
-            write_providers_json(&h, &[AiProvider {
-                id: "mock".into(), name: "Mock".into(), api_url: format!("http://{addr}"),
-                default_model: "m".into(), api_key: String::new(), enabled: true,
-            }],).unwrap();
+            write_providers_json(
+                &h,
+                &[AiProvider {
+                    id: "mock".into(),
+                    name: "Mock".into(),
+                    api_url: format!("http://{addr}"),
+                    default_model: "m".into(),
+                    api_key: String::new(),
+                    enabled: true,
+                }],
+            )
+            .unwrap();
             fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
-            write_characters(&h, &[
-                fixture_character("c1", "mock", 6000),
-                fixture_character("c2", "mock", 6000),
-                fixture_character("c3", "mock", 6000),
-            ],).unwrap();
-            write_json(&env.dir.join("groups.json"), &vec![GroupChat {
-                id: "g1".into(), name: "回声群".into(), avatar: String::new(),
-                member_ids: vec!["c1".into(), "c2".into(), "c3".into()],
-                auto_rounds: 1, speaking_mode: "sequential".into(), next_speaker_id: None,
-                shared_memory_enabled: true, quieter: false, natural_flow: false,
-            }], "群聊",).unwrap();
+            write_characters(
+                &h,
+                &[
+                    fixture_character("c1", "mock", 6000),
+                    fixture_character("c2", "mock", 6000),
+                    fixture_character("c3", "mock", 6000),
+                ],
+            )
+            .unwrap();
+            write_json(
+                &env.dir.join("groups.json"),
+                &vec![GroupChat {
+                    id: "g1".into(),
+                    name: "回声群".into(),
+                    avatar: String::new(),
+                    member_ids: vec!["c1".into(), "c2".into(), "c3".into()],
+                    auto_rounds: 1,
+                    speaking_mode: "sequential".into(),
+                    next_speaker_id: None,
+                    shared_memory_enabled: true,
+                    quieter: false,
+                    natural_flow: false,
+                }],
+                "群聊",
+            )
+            .unwrap();
             let gmsg = |id: &str, sender: Option<&str>, content: &str| GroupMessage {
                 id: id.into(),
-                sender_type: if sender.is_some() { "character".into() } else { "user".into() },
+                sender_type: if sender.is_some() {
+                    "character".into()
+                } else {
+                    "user".into()
+                },
                 sender_id: sender.map(str::to_string),
                 sender_name: sender.unwrap_or("我").into(),
                 content: content.into(),
@@ -1880,8 +3889,18 @@ mod command_tests {
                 gmsg("m2", Some("c1"), "好的"),
                 gmsg("m3", Some("c2"), "好的！"),
             ];
-            let kept = send_group_message(h.clone(), app.state(), "g1".into(), "c3".into(), wave, "req-echo-1".into(), None,
-                None,).await.unwrap();
+            let kept = send_group_message(
+                h.clone(),
+                app.state(),
+                "g1".into(),
+                "c3".into(),
+                wave,
+                "req-echo-1".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert!(kept, "跟别人复读（第几拍都一样）应保留");
 
             // 同一人转圈：c1 自己最近已说过「好的」，再说一遍 → Ok(false) 静默跳过。
@@ -1890,8 +3909,18 @@ mod command_tests {
                 gmsg("m2", Some("c1"), "好的"),
                 gmsg("m3", Some("c2"), "好的！"),
             ];
-            let kept = send_group_message(h.clone(), app.state(), "g1".into(), "c1".into(), looped, "req-echo-2".into(), None,
-                None,).await.unwrap();
+            let kept = send_group_message(
+                h.clone(),
+                app.state(),
+                "g1".into(),
+                "c1".into(),
+                looped,
+                "req-echo-2".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert!(!kept, "一个人重复自己最近的发言应返回跳过信号");
         });
     }

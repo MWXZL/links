@@ -14,6 +14,7 @@
 npm install
 npm run tauri dev
 npm run verify:all
+npm run verify:security
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run release:build
 npm run release:acceptance -- phase=full port=9239 mockUrl=http://127.0.0.1:9238/v1/chat/completions
