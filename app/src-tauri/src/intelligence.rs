@@ -1111,6 +1111,52 @@ pub fn attachment_summary(attachments: &[crate::models::MessageAttachment]) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn performance_messages(count: usize) -> Vec<ChatMessage> {
+        (0..count)
+            .map(|i| ChatMessage {
+                role: if i + 1 == count {
+                    "user".into()
+                } else {
+                    "assistant".into()
+                },
+                content: if i + 1 == count {
+                    format!("第 {i} 条消息包含 PERF-NEEDLE")
+                } else {
+                    format!("第 {i} 条普通历史消息 {}", "内容".repeat(20))
+                },
+                id: Some(format!("message-{i}")),
+                ts: Some(1_700_000_000 + i as i64),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn median_duration(mut task: impl FnMut()) -> std::time::Duration {
+        task();
+        let mut samples = Vec::with_capacity(3);
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            task();
+            samples.push(started.elapsed());
+        }
+        samples.sort_unstable();
+        samples[1]
+    }
+
+    fn assert_performance_budget(
+        operation: &str,
+        count: usize,
+        elapsed: std::time::Duration,
+        budget_ms: u64,
+    ) {
+        assert!(
+            elapsed <= std::time::Duration::from_millis(budget_ms),
+            "{operation} at {count} items took {:.2}ms (budget {budget_ms}ms)",
+            elapsed.as_secs_f64() * 1000.0
+        );
+    }
+
     #[test]
     fn budget_keeps_recent_and_summarizes_old() {
         let h = (0..20)
@@ -1867,6 +1913,123 @@ mod tests {
         assert!(snippet.contains("红茶"));
         let (en, _) = search_snippet("Hello TEA time", "tea", 4).unwrap();
         assert!(en.contains("TEA"), "保留原文大小写: {en}");
+    }
+
+    #[test]
+    fn performance_baseline_1k_and_10k() {
+        for count in [1_000usize, 10_000] {
+            let history = performance_messages(count);
+            let store = HashMap::from([("bench".to_string(), history.clone())]);
+            let json = serde_json::to_string(&store).unwrap();
+            let history_path = std::env::temp_dir().join(format!(
+                "character-theater-performance-{}-{count}.json",
+                std::process::id()
+            ));
+            std::fs::write(&history_path, &json).unwrap();
+
+            let load = median_duration(|| {
+                let parsed: HashMap<String, Vec<ChatMessage>> =
+                    crate::storage::read_json(std::hint::black_box(&history_path));
+                std::hint::black_box(parsed.get("bench").cloned());
+            });
+            let preview = median_duration(|| {
+                std::hint::black_box(direct_preview(std::hint::black_box(&history)));
+            });
+            let search = median_duration(|| {
+                let joined = history
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                std::hint::black_box(search_snippet(&joined, "PERF-NEEDLE", 12));
+            });
+
+            let docs = vec![KnowledgeDocument {
+                id: "bench-doc".into(),
+                character_id: "bench-character".into(),
+                name: "性能基线资料".into(),
+                source_type: "txt".into(),
+                created_at: 0,
+                chunk_count: count,
+            }];
+            let chunks = (0..count)
+                .map(|i| {
+                    let text = if i + 1 == count {
+                        "PERF-NEEDLE 性能关键资料".to_string()
+                    } else {
+                        format!("第 {i} 个普通资料块")
+                    };
+                    KnowledgeChunk {
+                        id: format!("chunk-{i}"),
+                        document_id: "bench-doc".into(),
+                        character_id: "bench-character".into(),
+                        ordinal: i,
+                        vector: embed(&text),
+                        text,
+                        dense: vec![],
+                        vector_source: String::new(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            let retrieval = median_duration(|| {
+                std::hint::black_box(retrieve_hybrid(
+                    "PERF-NEEDLE",
+                    None,
+                    "",
+                    "bench-character",
+                    std::hint::black_box(&chunks),
+                    &docs,
+                    5,
+                ));
+            });
+            std::fs::remove_file(&history_path).unwrap();
+
+            assert_eq!(
+                direct_preview(&history).map(|(_, text, _)| text),
+                Some(format!("第 {} 条消息包含 PERF-NEEDLE", count - 1))
+            );
+            assert_eq!(
+                search_snippet(
+                    &history
+                        .iter()
+                        .map(|message| message.content.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    "PERF-NEEDLE",
+                    12,
+                )
+                .map(|(_, matches)| matches),
+                Some(1)
+            );
+            assert_eq!(
+                retrieve_hybrid(
+                    "PERF-NEEDLE",
+                    None,
+                    "",
+                    "bench-character",
+                    &chunks,
+                    &docs,
+                    5,
+                )
+                .first()
+                .map(|hit| hit.chunk_id.as_str()),
+                Some(format!("chunk-{}", count - 1).as_str())
+            );
+
+            println!(
+                "PERF_BASELINE items={count} history_load_ms={:.2} sidebar_preview_ms={:.2} search_ms={:.2} rag_retrieval_ms={:.2}",
+                load.as_secs_f64() * 1000.0,
+                preview.as_secs_f64() * 1000.0,
+                search.as_secs_f64() * 1000.0,
+                retrieval.as_secs_f64() * 1000.0,
+            );
+
+            let scale = if count == 1_000 { 1 } else { 5 };
+            assert_performance_budget("history load", count, load, 500 * scale);
+            assert_performance_budget("sidebar preview", count, preview, 100 * scale);
+            assert_performance_budget("cross-session search", count, search, 500 * scale);
+            assert_performance_budget("RAG retrieval", count, retrieval, 500 * scale);
+        }
     }
     #[test]
     fn vision_whitelist_and_deepseek_default() {
