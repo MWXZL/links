@@ -2,9 +2,9 @@
 
 本地桌面 AI 角色聊天：多接口、单聊/群聊、记忆、本地 RAG 与发图。
 
-- 当前版本：**3.3.0**（安装包/便携包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
-- 当前发布：**3.3.0 命名与质量门禁收口**：产品显示名统一为「Links」，并新增可访问性结构回归与规模化性能基线门禁。
-- 版本脉络：**1.9.0** 一次性发布 v1.2–v1.9 全部功能；**2.0.0** 对话质量；**2.1.0** 规模化性能；**3.0.0** 对话质量二期与全项目审查修复；**3.0.1** DeepSeek 一次性兼容迁移；**3.1.0** 会话状态与流式 DOM 重构；**3.2.0** IM 视觉与交互收口；**3.3.0** 命名统一为 Links 与质量门禁扩容。详见 `app/CHANGELOG.md`。
+- 当前版本：**3.3.1**（安装包/便携包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
+- 当前发布：**3.3.1 自用反馈修复**：修掉流式回复多出一栏、弹窗错版且不跟随窗口、图标按钮只有一小片可点、群聊里个别角色整段说英文四处真实体感问题。
+- 版本脉络：**1.9.0** 一次性发布 v1.2–v1.9 全部功能；**2.0.0** 对话质量；**2.1.0** 规模化性能；**3.0.0** 对话质量二期与全项目审查修复；**3.0.1** DeepSeek 一次性兼容迁移；**3.1.0** 会话状态与流式 DOM 重构；**3.2.0** IM 视觉与交互收口；**3.3.0** 命名统一为 Links 与质量门禁扩容；**3.3.1** 自用一周收集到的四处缺陷修复。详见 `app/CHANGELOG.md`。
 
 ## 待办提醒（勿忘）
 
@@ -66,9 +66,9 @@ app\src-tauri\target\release\character-theater.exe
 或安装包：
 
 ```text
-app\src-tauri\target\release\bundle\nsis\Links_3.3.0_x64-setup.exe
-app\src-tauri\target\release\bundle\msi\Links_3.3.0_x64_zh-CN.msi
-app\src-tauri\target\release\bundle\portable\Links_3.3.0_portable.zip
+app\src-tauri\target\release\bundle\nsis\Links_3.3.1_x64-setup.exe
+app\src-tauri\target\release\bundle\msi\Links_3.3.1_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\portable\Links_3.3.1_portable.zip
 ```
 
 （便携版解压到任意目录，双击 exe 即用，数据存同目录 `data/`。）

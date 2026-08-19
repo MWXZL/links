@@ -17,6 +17,26 @@
 > **2026-08-19 3.3.0 release 真身验收通过**（`app/src-tauri/target/live-acceptance-3.3.0-final` 全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 与关闭重启后的 `phase=restore` 均通过，恢复 `Peter + Joe 验收群-quiet`；窗口标题已是 `Links`。同轮另有改名后的覆盖升级实测（四种场景 × 10 项断言），详见「八、升级与数据迁移」。
 
 
+## 3.3.1 自用反馈修复发布收口
+
+- [x] `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 统一为 3.3.1；数据格式版本保持 v3（纯缺陷修复，不触碰数据结构）。
+- [x] `npm run verify:all` 与 `cargo test` 全绿：前端 63 项单测（4 个文件）、30 项特性检查（新增 4 项分别锁住占位气泡打字点、图标整块可点、弹窗跟随窗口、语言规则收尾）、`ACCESSIBILITY_SMOKE_OK 67 buttons 32 controls 11 dialogs`、mock E2E、12 项人格评测、`RELEASE_METADATA_OK v3.3.1`、Rust 105 项测试与严格 Clippy `-D warnings`。性能基线：1,000 条 `history_load 5.47ms / sidebar 0.01ms / search 4.88ms / rag 2.88ms`，10,000 条 `history_load 38.57ms / sidebar 0.09ms / search 49.09ms / rag 36.50ms`。
+- [x] 3.3.1 NSIS、MSI、portable 构建与 `npm run release:verify -- --artifacts` 产物门禁通过，产物文件名为 `Links_3.3.1_*`：
+  - MSI：7,323,648 bytes，SHA-256 `41c32f2af8c1b0f8d1fe56efe77f216a78e3dc359d3ab41a0d78dd66f7adf51c`。
+  - NSIS：4,856,277 bytes，SHA-256 `567046e2687e3d1f75eafd604818db983bdad1f652c40ccfdeeeb2befa142669`。
+  - portable：7,017,540 bytes，SHA-256 `33afe87d0d9db9c97adec817e349543676b18bf18fcd57294ab8c8dab6e3e05c`；zip 内 exe、`portable.txt` 与说明文件齐全。
+  - 记一次自己踩的顺序错误：先跑完 `release:build` 才把两个新脚本加进 `verify:scripts`，而 `package.json` 是产物新鲜度断言的输入之一——加完立刻把已出的三个包判成陈旧。按 3.3.0 记下的纪律重跑了一次 `release:build`，上面这组哈希与下面两条真身验证都是**重跑之后**那份产物，先前那组（MSI `23c1ffc6…` / NSIS `5fb05787…` / portable `68f5015d…`）已作废。
+- [x] 全新隔离目录 `app/src-tauri/target/live-acceptance-3.3.1` 完成 release 真身 `phase=full`；关闭应用、同目录重启后 `phase=restore` 通过并恢复 `Peter + Joe 验收群-quiet`。本轮把启动步骤固化成 `scripts/acceptance-harness.cjs`（解压便携包 → 独立进程起 mock 模型 → 独立 WebView2 profile + CDP 端口拉起真实 exe → 跑 `live-release-acceptance.mjs`），踩到并写进注释的三个坑：mock 必须独立进程（同进程时 `execFileSync` 阻塞事件循环，应用只会看到「连接超时」）、清理必须按 PID 而不能按镜像名（本机已装版本 exe 同名，`taskkill /IM` 会杀掉用户正在用的应用）、重启前必须等旧 WebView2 释放调试端口（否则新实例放弃开 WebView，进程活着但永远没有 CDP）。
+- [x] 四处修复在 3.3.1 真实 release 二进制上逐条量过：`scripts/verify-331-fixes.cjs` 经 CDP 量真实 DOM 与真实系统提示，11 项全过（`VERIFY_331_FIXES_OK`，结果落 `src-tauri/target/verify-331-fixes.json`）。要点：流式中独立 `typing-row` 为 0、打字点恰好 1 处且在占位气泡的 `.bubble-text` 内；置顶与编辑按钮中心加两角三点 `elementFromPoint` 都命中按钮本身（26×26 全可点）；建群弹窗两行字段 `flex-direction: row` 且同行同 `top`、`left` 互不相同，`min-width: 0` + `max-height` + 内部滚动，视口压到 900×460 后弹窗与保存键仍在窗口内；系统提示开头是`【重要】…简体中文…`、结尾是`【语言 · 最终规则】…`（两处措辞不同，只能分别断言首尾）。
+- [ ] 3.3.0 → 3.3.1 本机覆盖安装：只剩一条卸载条目、一个安装目录、快捷方式指向新 exe，`CharacterTheater/data` 原地保留。
+- 本轮修复的四个问题与根因（全部来自真实自用，不是推测）：
+  1. **回复多出一栏**：3.0.0 为防群聊气泡串而先渲染的空占位气泡，与独立 `typing-row` 同时存在。打字点改画进占位气泡内部（`markAwaitingBubble`），独立一行只在占位气泡滚出渲染窗口时兜底。
+  2. **弹窗错版 + 不跟随窗口**：`.field` 与 `.field-row` 同为单类选择器，`.field.field-row` 缺显式 `flex-direction: row` 时沿用 `column`，被 `align-items:flex-end` 全部靠右堆叠。另给 `.modal` 补 `min-width: 0`（flex 子项默认 `min-width:auto`，超宽 `nowrap` 子元素会顶开 `width`/`max-width`）与 `max-height` + 内部滚动。
+  3. **置顶/编辑只有一小片能点**：`icon()` 产出裸 `<svg class="ui-icon">`，委托点击的 `e.target` 落在 SVG 上，`t.matches("[data-pin-char]")` 静默失败。CSS 加 `pointer-events:none`，委托处理器同时 `raw.closest("button")??raw`，两层都修。
+  4. **群聊里个别角色整段说英文**：语言指令只在长系统提示开头出现一次，被英文人设 + 群聊转录 + 「最近回复」冲淡。新增 `language_tail` 按近因把规则钉在提示末尾（单聊与群聊都加）。同时查明种子里五个示例人设都硬编码英文规则，**Peter 那条措辞最松**（"then just butcher it Peter-style"）而其余四人是"then answer simply in that language"——正好对应只有他整段英文。种子已改为跟随当前对话语言。
+- 注意：示例角色只在首次启动 seed 进用户数据目录，种子改动**不回填已有安装**。已装的 Peter 人设里仍留着旧英文句，靠 `language_tail` 压制；要彻底清掉需在「编辑角色」里手动删该行。`characters/peter.json`（人格评测夹具）故意保留原句不改。
+
+
 ## 3.3.0 命名与质量门禁发布收口
 
 - [x] `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 统一为 3.3.0；数据格式版本保持 v3（改名不触碰数据结构）。
