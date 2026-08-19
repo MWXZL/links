@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 
 /// 当前数据格式版本。新增迁移步骤时 +1，并在 `run_migrations` 里补对应分支。
-pub const CURRENT_DATA_VERSION: u32 = 3;
+pub const CURRENT_DATA_VERSION: u32 = 4;
 const VERSION_FILE: &str = "data_version.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -65,6 +65,8 @@ pub fn run_migrations(app: &AppHandle) -> Result<(), String> {
             1 => migrate_v1_to_v2(app)?,
             // v2 -> v3：只迁移仍使用官方旧默认值的 DeepSeek 配置；代理和自定义模型保持原样。
             2 => migrate_v2_to_v3(app)?,
+            // v3 -> v4：示例角色人设里硬编码的英文语言规则改为跟随对话语言（3.3.1 只改了种子）。
+            3 => migrate_v3_to_v4(app)?,
             _ => break,
         }
         version += 1;
@@ -170,6 +172,69 @@ fn migrate_v2_to_v3(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// v3 之前的示例角色人设里硬编码了「Talk in English…」。3.3.1 只改了种子文件，而种子只在
+/// 首启 seed 一次、不回填已有安装，所以已装机器上的示例角色仍带着这一行，只靠系统提示末尾的
+/// `language_tail` 压着。这张表列出全部三条历史原文及其对应的新措辞（跟随对话语言）。
+const SEEDED_LANGUAGE_RULE_REWRITES: [(&str, &str); 3] = [
+    (
+        "- Talk in English, since that's how Peter talks — unless the user writes in another language, then just butcher it Peter-style.",
+        "- Write in whatever language the chat is already using; keep the same dumb, over-confident Peter voice in it.",
+    ),
+    (
+        "- Talk in English unless the user writes another language, then answer simply in that language without breaking character.",
+        "- Write in whatever language the chat is already using; keep the same plain, procedural Joe voice in it.",
+    ),
+    (
+        "- Talk in English unless the user writes another language, then answer simply without breaking character.",
+        "- Write in whatever language the chat is already using; keep the same voice and mannerisms in it.",
+    ),
+];
+
+/// 把人设里硬编码英文的那一行换成跟随对话语言的措辞。
+///
+/// 只做**整行逐字匹配**：用户自己改过那一行（多一个字、少一个标点）就原样保留，绝不猜测。
+/// 返回 `Some` 仅当确实替换了至少一行，调用方据此决定是否落盘；替换后的新措辞不在匹配表里，
+/// 因此重复执行是幂等的。
+fn relax_seeded_language_rule(prompt: &str) -> Option<String> {
+    let mut changed = false;
+    let rewritten = prompt
+        .split('\n')
+        .map(|line| {
+            match SEEDED_LANGUAGE_RULE_REWRITES
+                .iter()
+                .find(|(old, _)| *old == line)
+            {
+                Some((_, replacement)) => {
+                    changed = true;
+                    *replacement
+                }
+                None => line,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    changed.then_some(rewritten)
+}
+
+/// v3 -> v4：把已有安装里示例角色人设中硬编码的英文语言规则改为跟随对话语言。
+///
+/// 只改命中匹配表的那一行，人设其余部分逐字节不动；没有任何角色命中时不写盘。
+fn migrate_v3_to_v4(app: &AppHandle) -> Result<(), String> {
+    let characters_path = data_path(app, "characters.json")?;
+    let mut characters: Vec<Character> = read_json_checked(&characters_path)?;
+    let mut changed = false;
+    for character in &mut characters {
+        if let Some(relaxed) = relax_seeded_language_rule(&character.system_prompt) {
+            character.system_prompt = relaxed;
+            changed = true;
+        }
+    }
+    if changed {
+        write_json(&characters_path, &characters, "角色")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,7 +245,7 @@ mod tests {
     #[test]
     fn current_version_is_monotonic() {
         const {
-            assert!(CURRENT_DATA_VERSION >= 3);
+            assert!(CURRENT_DATA_VERSION >= 4);
         }
     }
 
@@ -275,7 +340,7 @@ mod tests {
 
         run_migrations(h).unwrap();
 
-        assert_eq!(read_version(h), 3);
+        assert_eq!(read_version(h), CURRENT_DATA_VERSION);
         let providers: Vec<AiProvider> =
             read_json_checked(&env.dir.join("ai_providers.json")).unwrap();
         let mut characters: Vec<Character> =
@@ -320,7 +385,7 @@ mod tests {
 
         run_migrations(h).unwrap();
 
-        assert_eq!(read_version(h), 3);
+        assert_eq!(read_version(h), CURRENT_DATA_VERSION);
         let providers: Vec<AiProvider> =
             read_json_checked(&env.dir.join("ai_providers.json")).unwrap();
         let characters: Vec<Character> =
@@ -429,6 +494,91 @@ mod tests {
         assert_eq!(
             crate::secrets::get_secret(h, "deepseek").as_deref(),
             Some("sk-midway")
+        );
+    }
+
+    // ---- v3 -> v4：示例角色硬编码英文语言规则的整行替换 ----
+
+    fn seeded_english_line() -> &'static str {
+        SEEDED_LANGUAGE_RULE_REWRITES[0].0
+    }
+
+    #[test]
+    fn seeded_language_rule_is_rewritten_line_for_line() {
+        for (old, replacement) in SEEDED_LANGUAGE_RULE_REWRITES {
+            let prompt = format!("## RULES\n- Keep replies SHORT.\n{old}\n\nYou are someone.");
+            let relaxed = relax_seeded_language_rule(&prompt).expect("历史原文应被替换");
+            assert_eq!(
+                relaxed,
+                format!("## RULES\n- Keep replies SHORT.\n{replacement}\n\nYou are someone.")
+            );
+            assert!(
+                relax_seeded_language_rule(&relaxed).is_none(),
+                "替换后再跑一遍应无副作用（幂等）"
+            );
+        }
+    }
+
+    #[test]
+    fn user_edited_or_unrelated_prompts_are_left_untouched() {
+        let edited = format!("{} 顺便说中文。", seeded_english_line());
+        for prompt in [
+            String::new(),
+            "只有中文人设，没有语言规则。".to_string(),
+            edited,
+            seeded_english_line().replace("Talk", "Speak"),
+        ] {
+            assert!(
+                relax_seeded_language_rule(&prompt).is_none(),
+                "非逐字匹配的人设不得改动：{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_to_v4_relaxes_seeded_personas_without_touching_custom_ones() {
+        let env = crate::storage::test_env::scoped_data_dir("mig-language-v4");
+        let app = crate::test_app();
+        let h = app.handle();
+        fs::write(env.dir.join("data_version.json"), "{\"version\":3}").unwrap();
+        let mut seeded = character("peter", "deepseek", "deepseek-v4-flash");
+        seeded.system_prompt =
+            format!("## RULES\n{}\n- Keep replies SHORT.", seeded_english_line());
+        let mut custom = character("mine", "deepseek", "deepseek-v4-flash");
+        custom.system_prompt = "我自己写的人设，一个字都不许动。".to_string();
+        write_json(
+            &env.dir.join("characters.json"),
+            &[seeded, custom.clone()],
+            "角色",
+        )
+        .unwrap();
+
+        run_migrations(h).unwrap();
+
+        assert_eq!(read_version(h), CURRENT_DATA_VERSION);
+        let after: Vec<Character> = read_json_checked(&env.dir.join("characters.json")).unwrap();
+        assert!(
+            !after[0].system_prompt.contains("Talk in English"),
+            "示例角色的英文硬编码应被清掉"
+        );
+        assert!(
+            after[0]
+                .system_prompt
+                .contains(SEEDED_LANGUAGE_RULE_REWRITES[0].1),
+            "应换成跟随对话语言的措辞"
+        );
+        assert!(
+            after[0].system_prompt.contains("- Keep replies SHORT."),
+            "人设其余行保持原样"
+        );
+        assert_eq!(after[1].system_prompt, custom.system_prompt);
+
+        // 重入：版本已到最新，再跑一遍不改动任何字节。
+        let before_bytes = fs::read(env.dir.join("characters.json")).unwrap();
+        run_migrations(h).unwrap();
+        assert_eq!(
+            fs::read(env.dir.join("characters.json")).unwrap(),
+            before_bytes
         );
     }
 }

@@ -32,5 +32,9 @@ dist/
 dist-ssr/
 *.local
 
+# Agent harness：launch.json 是共享的开发服务器配置，本地权限/状态不入库
+.claude/settings.local.json
+.claude/*.local.json
+
 # Personal shortcuts
 Peter Chat.lnk
