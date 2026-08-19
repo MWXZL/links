@@ -24,14 +24,14 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-notification": "^2.3.3",
     "@tauri-apps/plugin-opener": "^2",
-    "lucide": "^0.544.0"
+    "lucide": "^1.31.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "adm-zip": "^0.6.0",
     "happy-dom": "^20.11.2",
-    "typescript": "~5.6.2",
-    "vite": "^6.0.3",
+    "typescript": "~7.0.2",
+    "vite": "^8.2.1",
     "vitest": "^4.1.10"
   }
 }
