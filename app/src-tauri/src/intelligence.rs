@@ -738,9 +738,15 @@ pub struct MemberSignal {
 
 /// 2026-08-13 实测校准：真实闲聊语料上词面 n-gram 无区分度（同/跨话题中位相关度都是 0），
 /// 因此沉默裁剪只在话题分来自语义 embedding 时启用；词面分只影响排序。
-/// 语义裁剪用相对判据（低于榜首 60% 且低于绝对下限），对不同 embedding 模型的分布尺度稳健。
+/// 2026-08-19 用真实 embedding（SiliconFlow `BAAI/bge-m3`，1024 维）复验，把当初拍的 0.6
+/// 换成从真实分布推导的 0.725，量法与数据见 `scripts/verify-flow-semantics.mjs`：
+/// 同话题余弦中位 0.615、跨话题 0.421，有区分度但两条带子重叠——相对榜首看，同话题最低
+/// 0.832、跨话题最高 0.964，不存在零错误的阈值。误噤声（该说话的人被闭麦）比漏裁剪（跑题
+/// 的人插句话，退化成没开这个功能）更伤，所以取 0.832 往下留 10% 余量。
+/// `FLOW_SEMANTIC_FLOOR` 对 bge-m3 从不生效（该模型余弦下限约 0.28），保留它是给分数尺度
+/// 更低的模型兜底，别因为「用不上」删掉。
 const FLOW_SEMANTIC_FLOOR: f32 = 0.15;
-const FLOW_RELATIVE_CUT: f32 = 0.6;
+const FLOW_RELATIVE_CUT: f32 = 0.725;
 const FLOW_RELATION_BONUS: f32 = 0.15;
 
 /// 词面话题相关度（回退排序用）：成员近期发言与当前话题的最大 n-gram 相似度。
@@ -757,8 +763,9 @@ pub fn topic_affinity(query: &str, texts: &[String]) -> f32 {
 
 /// 智能编排（群高级项，默认关）：点名/指定仍然最优先；其余成员按
 /// 「话题相关度 + 关系加成」排序。`semantic` 为真（话题分来自 embedding）时，
-/// 明显跟不上话题的成员本轮沉默：分数低于榜首的 60% 且低于 0.15，
-/// 有关系记忆或没有发言历史的成员豁免。非语义模式只排序、不裁剪。
+/// 明显跟不上话题的成员本轮沉默——判据是分数低于榜首的 72.5% **或**低于绝对下限 0.15
+/// （`cut` 取两者较大值，所以两个条件是「或」不是「且」）；有关系记忆或没有发言历史的
+/// 成员豁免。非语义模式只排序、不裁剪。
 #[allow(clippy::too_many_arguments)] // 高级编排在基础信号上再叠加语义评分，参数均为独立策略输入。
 pub fn plan_natural_flow_ids(
     member_ids: &[String],
@@ -1634,7 +1641,7 @@ mod tests {
         let signals = vec![
             signal("a", 0.10, true, true), // 话题分低但与上一位发言者有关系记忆 → 豁免裁剪
             signal("b", 0.50, false, true), // 语义贴合话题 → 榜首
-            signal("c", 0.10, false, true), // 明显跑题（低于榜首 60% 且低于下限）→ 沉默
+            signal("c", 0.10, false, true), // 明显跑题（低于榜首 72.5%，也低于下限）→ 沉默
         ];
         let plan = plan_natural_flow_ids(
             &ids,
@@ -1704,6 +1711,63 @@ mod tests {
         );
         assert!(plan.contains(&"b".to_string()), "新成员保留");
         assert!(!plan.contains(&"c".to_string()), "有历史且跑题的成员沉默");
+    }
+    #[test]
+    fn natural_flow_semantic_cut_matches_measured_bge_m3_cosines() {
+        // 下面三组分数是 2026-08-19 用 SiliconFlow `BAAI/bge-m3`（1024 维）真实量到的，
+        // 不是构造值；量法与全部 16 个场景见 `scripts/verify-flow-semantics.mjs`。
+        // 全员 has_history=true 且无关系记忆，即关掉所有豁免、纯考验阈值本身。
+        let members = vec![
+            ("m1".into(), "M1".into()),
+            ("m2".into(), "M2".into()),
+            ("m3".into(), "M3".into()),
+            ("m4".into(), "M4".into()),
+        ];
+        let ids: Vec<String> = vec!["m1".into(), "m2".into(), "m3".into(), "m4".into()];
+        let plan = |scores: [f32; 4]| {
+            let signals: Vec<MemberSignal> = ids
+                .iter()
+                .zip(scores)
+                .map(|(id, s)| signal(id.as_str(), s, false, true))
+                .collect();
+            plan_natural_flow_ids(
+                &ids,
+                &members,
+                "冰箱里最后一罐啤酒谁拿的",
+                1,
+                "sequential",
+                None,
+                0,
+                false,
+                &signals,
+                true,
+            )
+        };
+        // 话题鲜明：触发消息与本人近况余弦 0.732，与其余三人 0.281–0.379。cut=0.531，三人全沉默。
+        assert_eq!(
+            plan([0.732, 0.379, 0.281, 0.328]),
+            vec!["m1".to_string()],
+            "话题鲜明时跑题成员应当全部沉默"
+        );
+        // 0.725 这个数字的来源：同一话题换一种措辞后，较弱那条只有榜首的 0.832 倍
+        // （0.562 / 0.676）。这是 16 个场景里最紧的一处——比例再往上（实测 0.85）
+        // 就会把明明在聊同一件事的成员闭麦，那是比放跑题者插话更伤的错。
+        let two_on_topic = plan([0.676, 0.562, 0.430, 0.534]);
+        assert!(
+            two_on_topic.contains(&"m2".to_string()),
+            "同话题的另一种措辞必须保留（0.562 ≥ cut 0.490）"
+        );
+        assert!(
+            !two_on_topic.contains(&"m3".to_string()),
+            "0.430 低于 cut 0.490 → 沉默"
+        );
+        // 触发消息跟本人话题也只有 0.488、跟别人 0.435–0.455：排名本身就是噪声。
+        // 这时连最低分都够不上 cut（0.354），自然退化成全员发言——想要的兜底，不是漏洞。
+        assert_eq!(
+            plan([0.488, 0.435, 0.455, 0.450]).len(),
+            4,
+            "本轮没有区分度时不该噤声任何人"
+        );
     }
     #[test]
     fn natural_flow_lexical_mode_sorts_but_never_silences() {
