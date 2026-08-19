@@ -30,6 +30,11 @@
 - [x] 3.3.1 → 3.3.2 本机覆盖安装 + 真实数据迁移通过：先存快照与人设备份（`src-tauri/target/install-state-before-332.json`、`src-tauri/target/pre-332-backup/`），`Links_3.3.2_x64-setup.exe /S` 静默升级后启动一次真身触发迁移，再按 PID 优雅关闭（本机已装 exe 同名，全程未用 `taskkill /IM`）。live 数据 10 项断言全过：`data_version` 3 → 4、五个角色都在、`Talk in English` 归零、五条新措辞到位、逐字节只差那一行、其他字段不变、会话（1 个会话 6 条消息）与 providers 完好、迁移写盘留了 `characters.backup.json`、无 `.tmp`/`corrupt-` 残留。安装侧：卸载条目仍只有一条（`Links|Links|3.3.2|Links`）、安装目录仍只有一个（只含 `character-theater.exe` + `uninstall.exe`）、厂商键一个子项、开始菜单与桌面两个快捷方式都指向新 exe。后快照留在 `src-tauri/target/install-state-after-332.json`。
 - [x] 迁移设计上的保守选择（写在这里免得以后当成 bug 改掉）：只做**整行逐字匹配**，匹配表列出全部三条历史原文（Peter 一条、Joe 一条、其余三人共用一条）；用户自己动过那一行就原样保留，没有角色命中时不写盘；替换后的新措辞不在匹配表里，所以重复执行天然幂等。匹配表里的字符串（含 em dash 与撇号）是从 `git show HEAD~3:app/characters/examples.json` 的字节里生成的，不靠手抄。
 - 注意事项（3.3.1 那条注记至此作废）：3.3.1 的 CHANGELOG 曾写「已装好的 Peter 里仍留着那句英文指令，要彻底清掉可在『编辑角色』里删掉那一行」——3.3.2 起不需要手动操作，升级后首次启动自动清掉。
+- [x] 首次推 GitHub 前的推送前检查（还没有远端，本轮只做本地能做完的部分）：
+  - 全历史 83 个提交扫 8 类密钥特征（OpenAI/DeepSeek `sk-`、GitHub token、AWS、Google、Anthropic、PEM 私钥、硬编码 Bearer、非空 `api_key` 字面量）全部 clean；`secrets.dat`、`deepseek_key.txt`、`.env`、`id_rsa`、`*.pfx/p12/pem/keystore` 从未被跟踪过。仓库很小：packed 383 KiB、94 个跟踪文件，最大 blob 是 299 KiB 的 `design/shot.png`。
+  - **删掉 `app/.github/workflows/ci.yml`**：GitHub Actions 只发现**仓库根** `.github/workflows/` 下的 workflow，嵌在 `app/` 里那份永远不会被执行；而且它没有 `working-directory: app`，即便被发现也会在仓库根跑 `npm ci`（那里没有 `package.json`）当场失败。它做的事是根目录 `build.yml` 的严格子集（单 Windows vs 三平台、无依赖审计）。特性检查第 16 项同步改为断言根目录 `../.github/workflows/build.yml` 存在，并加一条 `!app/.github/workflows` 反向断言，防止以后又在 `app/` 下建一个看着有、实际不跑的 CI。
+  - `build.yml` 引用的四个 npm script（`verify:security`/`verify:all`/`verify:scripts`/`release:verify`）与两个脚本文件（`make-portable.mjs`/`verify-release.mjs`）全部解析得到；`npm ci --dry-run` 通过（lock 与 `package.json` 同步，这是 CI 第一步最常见的失败点）；`verify-release.mjs` 的产物新鲜度扫描在 `--artifacts` 分支内，CI 上不带该参数不会要求先有安装包。
+  - 剩下的一步需要人在键盘前：`gh auth login`（gh 2.97.0 已装在 `C:\Program Files\GitHub CLI`，尚未登录）。之后 `gh repo create` + 推 `master`（`build.yml` 的 push 触发分支就是 `master`）。
 
 ## 3.3.1 自用反馈修复发布收口
 
