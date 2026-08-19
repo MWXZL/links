@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 产品命名：正式显示名统一为「Links」，取「把人和角色连起来聊」之意；技术包名 `character-theater`、Tauri identifier、现有数据目录保持不变，避免已有安装与数据迁移。备份文件名改为 `Links_备份_*.zip`，旧名备份仍按扩展名列出、可正常恢复。
 - 工程质量门禁：Rust 源码统一 `rustfmt`；`verify:all` 纳入 `cargo fmt --check` 与严格 Clippy；CI 增加官方 npm 生产依赖审计、Rust advisory job 与 Dependabot 更新配置。
 
 ## 3.2.0 - 2026-08-19

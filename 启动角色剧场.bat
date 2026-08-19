@@ -1,12 +1,12 @@
 ﻿@echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title 角色剧场 · 开发启动
+title Links · 开发启动
 cd /d "%~dp0"
 
 echo.
 echo   ========================================
-echo     角色剧场 · 开发版启动
+echo     Links · 开发版启动
 echo   ========================================
 echo   目录: %CD%
 echo.

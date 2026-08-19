@@ -2,7 +2,7 @@
 name = "character-theater"
 version = "3.2.0"
 description = "A local multi-provider AI character chat and group chat desktop app"
-authors = ["Character Theater"]
+authors = ["Links"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

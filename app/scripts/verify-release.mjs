@@ -17,7 +17,7 @@ assert.equal(lock.version, pkg.version);
 assert.equal(lock.packages[""].version, pkg.version);
 assert.equal(tauri.version, pkg.version);
 assert.equal(cargoVersion, pkg.version);
-assert.equal(tauri.productName, "角色剧场");
+assert.equal(tauri.productName, "Links");
 assert.ok(tauri.identifier && tauri.bundle.publisher && tauri.bundle.copyright);
 assert.ok(tauri.app.security.csp && tauri.app.security.csp !== "null");
 for (const icon of tauri.bundle.icon) {

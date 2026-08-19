@@ -173,7 +173,7 @@ fn backup_all_dir(root: &Path) -> Result<std::path::PathBuf, String> {
     let backups = root.join("backups");
     fs::create_dir_all(&backups).map_err(|e| format!("创建备份目录失败: {e}"))?;
     let stamp = now();
-    let zip_path = backups.join(format!("角色剧场_备份_{stamp}.zip"));
+    let zip_path = backups.join(format!("Links_备份_{stamp}.zip"));
     let file = fs::File::create(&zip_path).map_err(|e| format!("创建备份文件失败: {e}"))?;
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);

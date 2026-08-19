@@ -14,7 +14,7 @@ if (!fs.existsSync(exe)) {
 }
 
 const readme = [
-  `角色剧场 ${pkg.version} 便携版`,
+  `Links ${pkg.version} 便携版`,
   "",
   "使用方法：把整个文件夹解压到任意位置，双击 character-theater.exe 即可。",
   "所有数据（角色、对话、记忆、资料、附件）保存在同目录的 data/ 文件夹，随文件夹整体拷贝即可迁移。",
@@ -31,7 +31,7 @@ zip.addFile("说明.txt", Buffer.from(readme, "utf8"));
 
 const outDir = path.join(root, "src-tauri", "target", "release", "bundle", "portable");
 fs.mkdirSync(outDir, { recursive: true });
-const out = path.join(outDir, `角色剧场_${pkg.version}_portable.zip`);
+const out = path.join(outDir, `Links_${pkg.version}_portable.zip`);
 zip.writeZip(out);
 const size = fs.statSync(out).size;
 console.log(`PORTABLE_OK ${path.relative(root, out)} ${size} bytes`);

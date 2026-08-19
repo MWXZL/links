@@ -80,7 +80,7 @@ try {
     privacyVisible: !document.querySelector('#privacy-overlay').classList.contains('hidden'),
     characters: [...document.querySelectorAll(${JSON.stringify(charNameSelector)})].map((node) => node.textContent),
   }))()`);
-  assert.equal(initial.title, "角色剧场");
+  assert.equal(initial.title, "Links");
 
   if (args.relaunch === "true") {
     assert.equal(initial.privacyVisible, false);

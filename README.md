@@ -1,4 +1,4 @@
-# 角色剧场
+# Links
 
 本地桌面 AI 角色聊天：多接口、单聊/群聊、记忆、本地 RAG 与发图。
 
@@ -17,7 +17,7 @@
 ├── README.md                   # 本入口
 ├── 产品计划书.md               # 唯一产品/版本路线图
 ├── AGENTS.md                   # 协作与代码落点
-├── 启动角色剧场.bat            # 开发版一键启动
+├── 启动角色剧场.bat            # 开发版一键启动（兼容入口）
 └── app/                        # 唯一工程
     ├── src/                    # 前端
     │   ├── main.ts             # UI 编排
@@ -66,9 +66,9 @@ app\src-tauri\target\release\character-theater.exe
 或安装包：
 
 ```text
-app\src-tauri\target\release\bundle\nsis\角色剧场_3.2.0_x64-setup.exe
-app\src-tauri\target\release\bundle\msi\角色剧场_3.2.0_x64_zh-CN.msi
-app\src-tauri\target\release\bundle\portable\角色剧场_3.2.0_portable.zip
+app\src-tauri\target\release\bundle\nsis\Links_3.2.0_x64-setup.exe
+app\src-tauri\target\release\bundle\msi\Links_3.2.0_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\portable\Links_3.2.0_portable.zip
 ```
 
 （便携版解压到任意目录，双击 exe 即用，数据存同目录 `data/`。）

@@ -28,6 +28,6 @@
 
 ## 清理约定
 
-- 只认二进制：`character-theater.exe` / 安装包 `角色剧场_1.x.x_*`
+- 只认二进制：`character-theater.exe` / 安装包 `Links_1.x.x_*`
 - 不提交：`node_modules/`、`dist/`、`src-tauri/target/`、`*.bak`、`_*.cjs`
 - `target/release/app.exe` 是旧 0.1.0 残留，应删除（勿使用）
