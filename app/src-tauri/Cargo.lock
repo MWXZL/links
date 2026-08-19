@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "character-theater"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "dirs 5.0.1",
  "futures-util",

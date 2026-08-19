@@ -2,18 +2,18 @@
 
 本地桌面 AI 角色聊天：多接口、单聊/群聊、记忆、本地 RAG 与发图。
 
-- 当前版本：**3.3.1**（安装包/便携包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
-- 当前发布：**3.3.1 自用反馈修复**：修掉流式回复多出一栏、弹窗错版且不跟随窗口、图标按钮只有一小片可点、群聊里个别角色整段说英文四处真实体感问题。
-- 版本脉络：**1.9.0** 一次性发布 v1.2–v1.9 全部功能；**2.0.0** 对话质量；**2.1.0** 规模化性能；**3.0.0** 对话质量二期与全项目审查修复；**3.0.1** DeepSeek 一次性兼容迁移；**3.1.0** 会话状态与流式 DOM 重构；**3.2.0** IM 视觉与交互收口；**3.3.0** 命名统一为 Links 与质量门禁扩容；**3.3.1** 自用一周收集到的四处缺陷修复。详见 `app/CHANGELOG.md`。
+- 当前版本：**3.3.2**（安装包/便携包与 `package.json`/`Cargo.toml`/`tauri.conf.json` 已对齐）
+- 当前发布：**3.3.2 迁移收尾**：3.3.1 只改了示例角色的**种子文件**，种子不回填已有安装——新增数据迁移 `v3 → v4`，把已装机器上五个示例角色人设里硬编码的那行英文规则就地换成跟随对话语言的措辞。
+- 版本脉络：**1.9.0** 一次性发布 v1.2–v1.9 全部功能；**2.0.0** 对话质量；**2.1.0** 规模化性能；**3.0.0** 对话质量二期与全项目审查修复；**3.0.1** DeepSeek 一次性兼容迁移；**3.1.0** 会话状态与流式 DOM 重构；**3.2.0** IM 视觉与交互收口；**3.3.0** 命名统一为 Links 与质量门禁扩容；**3.3.1** 自用一周收集到的四处缺陷修复；**3.3.2** 把 3.3.1 语言修复的另一半（已装数据）用迁移补齐。详见 `app/CHANGELOG.md`。
 
 ## 待办提醒（勿忘）
 
-- **智能编排语义参数待实机复验**：群聊「智能编排」的沉默裁剪只在配置了外部 embedding 接口时启用，参数（低于榜首 60% 且 <0.15 才沉默）尚未在真实 embedding 上复验——DeepSeek 没有 `/embeddings` 端点。等在设置「资料向量」里配好 SiliconFlow / OpenAI / 通义等任一带 embeddings 的接口后，让 Agent 用真实群聊语料复验语义余弦的区分度，必要时微调这两个参数。背景见 `app/CHANGELOG.md` Unreleased（v3.0）「智能编排实测校准」与 `产品计划书.md` v3.0 段。
+- **智能编排语义参数待实机复验**：群聊「智能编排」的沉默裁剪只在配置了外部 embedding 接口时启用，参数（低于榜首 60% 且 <0.15 才沉默）尚未在真实 embedding 上复验——DeepSeek 没有 `/embeddings` 端点。2026-08-19 排查过本机：凭据管理器里只有 DeepSeek 一个应用 Key，`11434`/`1234`/`8080`/`5000` 均未监听、也没有 ollama 之类的本地推理二进制，所以**当前本机拿不出任何 embeddings 端点**。两条可行路径：注册一个带 embeddings 的免费额度接口（SiliconFlow 等），或本机装 Ollama 跑 `nomic-embed-text` / `bge-m3`（顺带把「自定义兼容接口」这条路也走通）。就绪后在设置「资料向量」里配好，让 Agent 用真实群聊语料复验语义余弦的区分度，必要时微调这两个参数。背景见 `app/CHANGELOG.md` Unreleased（v3.0）「智能编排实测校准」与 `产品计划书.md` v3.0 段。
 
 ## 目录心智模型
 
 ```text
-未命名/                         # 仓库根
+聊天群/                         # 仓库根（X:\聊天群）
 ├── README.md                   # 本入口
 ├── 产品计划书.md               # 唯一产品/版本路线图
 ├── AGENTS.md                   # 协作与代码落点
@@ -66,9 +66,9 @@ app\src-tauri\target\release\character-theater.exe
 或安装包：
 
 ```text
-app\src-tauri\target\release\bundle\nsis\Links_3.3.1_x64-setup.exe
-app\src-tauri\target\release\bundle\msi\Links_3.3.1_x64_zh-CN.msi
-app\src-tauri\target\release\bundle\portable\Links_3.3.1_portable.zip
+app\src-tauri\target\release\bundle\nsis\Links_3.3.2_x64-setup.exe
+app\src-tauri\target\release\bundle\msi\Links_3.3.2_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\portable\Links_3.3.2_portable.zip
 ```
 
 （便携版解压到任意目录，双击 exe 即用，数据存同目录 `data/`。）

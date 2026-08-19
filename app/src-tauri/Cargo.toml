@@ -1,6 +1,6 @@
 [package]
 name = "character-theater"
-version = "3.3.1"
+version = "3.3.2"
 description = "A local multi-provider AI character chat and group chat desktop app"
 authors = ["Links"]
 edition = "2021"

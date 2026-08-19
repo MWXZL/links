@@ -17,6 +17,20 @@
 > **2026-08-19 3.3.0 release 真身验收通过**（`app/src-tauri/target/live-acceptance-3.3.0-final` 全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 与关闭重启后的 `phase=restore` 均通过，恢复 `Peter + Joe 验收群-quiet`；窗口标题已是 `Links`。同轮另有改名后的覆盖升级实测（四种场景 × 10 项断言），详见「八、升级与数据迁移」。
 
 
+## 3.3.2 迁移收尾发布收口
+
+- [x] `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 统一为 3.3.2；数据格式版本 **v3 → v4**（本轮唯一的数据结构相关动作就是这条迁移）。
+- [x] `npm run verify:all` 与 `cargo test` 全绿：31 项特性检查（新增 1 项，并把「种子里的语言规则必须逐字出现在迁移表里」写成断言，防止以后改种子却漏改迁移）、Rust 108 项测试（迁移模块 9 → 12）、严格 Clippy `-D warnings`、`RELEASE_METADATA_OK v3.3.2`。
+- [x] 3.3.2 NSIS、MSI、portable 构建与 `npm run release:verify -- --artifacts` 产物门禁通过，产物文件名为 `Links_3.3.2_*`：
+  - MSI：7,299,072 bytes，SHA-256 `d35359bfda71cc21e404273cd487c707feecd2c78f8ea1af2559f5f829f39527`。
+  - NSIS：4,845,234 bytes，SHA-256 `c24a3a4757b50c20837b0e94423e2080d7b891f284df39c58a201210dd4a8e38`。
+  - portable：6,990,371 bytes，SHA-256 `22eb9880b3834f064b320f9535afbad39c859d65c1c3b6741429a513ec71a6c7`；`PORTABLE_CONTENT_OK`。
+  - 这次按 3.3.0/3.3.1 记下的纪律先改完全部源码与五处版本号、再跑 `release:build`，没有重复上一轮「构建完才动 `package.json`、把产物判成陈旧」的错。
+- [x] **先在隔离副本上演练迁移，再动真实安装**：`Links_3.3.2_portable.zip` 解压到 `src-tauri/target/migration-rehearsal-3.3.2`，把真实 `characters.json` 复制进它的 `data/` 并把 `data_version` 按回 3，用独立 WebView2 profile 启动真身触发迁移，7 项断言全过——版本推进到 4、角色数不变、无残留 `Talk in English`、五条都换成跟随对话语言的措辞、**每个角色只有语言那一行变了其余逐字节相同**、名字/模型/接口/权重/记忆强度不变、第二次启动字节不变（幂等）。
+- [x] 3.3.1 → 3.3.2 本机覆盖安装 + 真实数据迁移通过：先存快照与人设备份（`src-tauri/target/install-state-before-332.json`、`src-tauri/target/pre-332-backup/`），`Links_3.3.2_x64-setup.exe /S` 静默升级后启动一次真身触发迁移，再按 PID 优雅关闭（本机已装 exe 同名，全程未用 `taskkill /IM`）。live 数据 10 项断言全过：`data_version` 3 → 4、五个角色都在、`Talk in English` 归零、五条新措辞到位、逐字节只差那一行、其他字段不变、会话（1 个会话 6 条消息）与 providers 完好、迁移写盘留了 `characters.backup.json`、无 `.tmp`/`corrupt-` 残留。安装侧：卸载条目仍只有一条（`Links|Links|3.3.2|Links`）、安装目录仍只有一个（只含 `character-theater.exe` + `uninstall.exe`）、厂商键一个子项、开始菜单与桌面两个快捷方式都指向新 exe。后快照留在 `src-tauri/target/install-state-after-332.json`。
+- [x] 迁移设计上的保守选择（写在这里免得以后当成 bug 改掉）：只做**整行逐字匹配**，匹配表列出全部三条历史原文（Peter 一条、Joe 一条、其余三人共用一条）；用户自己动过那一行就原样保留，没有角色命中时不写盘；替换后的新措辞不在匹配表里，所以重复执行天然幂等。匹配表里的字符串（含 em dash 与撇号）是从 `git show HEAD~3:app/characters/examples.json` 的字节里生成的，不靠手抄。
+- 注意事项（3.3.1 那条注记至此作废）：3.3.1 的 CHANGELOG 曾写「已装好的 Peter 里仍留着那句英文指令，要彻底清掉可在『编辑角色』里删掉那一行」——3.3.2 起不需要手动操作，升级后首次启动自动清掉。
+
 ## 3.3.1 自用反馈修复发布收口
 
 - [x] `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 统一为 3.3.1；数据格式版本保持 v3（纯缺陷修复，不触碰数据结构）。
