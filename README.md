@@ -17,7 +17,7 @@
 ├── README.md                   # 本入口
 ├── 产品计划书.md               # 唯一产品/版本路线图
 ├── AGENTS.md                   # 协作与代码落点
-├── 启动角色剧场.bat            # 开发版一键启动（兼容入口）
+├── 启动Links.bat               # 开发版一键启动
 └── app/                        # 唯一工程
     ├── src/                    # 前端
     │   ├── main.ts             # UI 编排
@@ -42,7 +42,7 @@
 前提：Node.js、Rust、Cargo。
 
 ```bat
-启动角色剧场.bat
+启动Links.bat
 ```
 
 或：
