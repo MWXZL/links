@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 安全依赖：`h2` 0.4.15 → 0.4.16（RUSTSEC-2026-0258，`h2 unbounded empty DATA frames`，公告日期 2026-08-17）。这是 `reqwest`/`hyper` 的传递依赖，只改 `Cargo.lock` 里 h2 那一条（版本 + checksum，依赖表逐字未变），不动任何 `Cargo.toml`。首次真实 CI 的 `security-audit` 就是被这一条判红的：同批还有 19 条 `unmaintained`/`unsound`（GTK3 绑定、`unic-*`、`ttf-parser`、`event-listener`），但那些是 allowed warnings 不致失败，`error: 1 vulnerability found!` 指的只有 h2。
+
 ## 3.3.2 - 2026-08-19
 
 把 3.3.1「个别角色整段说英文」的另一半修完：3.3.1 改的是示例角色**种子文件**，而种子只在首次启动 seed 一次、不回填已有安装——已经装过的机器上五个示例角色的人设里仍然逐字留着 `- Talk in English…`，只靠系统提示末尾新加的 `language_tail` 压着，根因还在数据里。
