@@ -35,6 +35,11 @@
   - **删掉 `app/.github/workflows/ci.yml`**：GitHub Actions 只发现**仓库根** `.github/workflows/` 下的 workflow，嵌在 `app/` 里那份永远不会被执行；而且它没有 `working-directory: app`，即便被发现也会在仓库根跑 `npm ci`（那里没有 `package.json`）当场失败。它做的事是根目录 `build.yml` 的严格子集（单 Windows vs 三平台、无依赖审计）。特性检查第 16 项同步改为断言根目录 `../.github/workflows/build.yml` 存在，并加一条 `!app/.github/workflows` 反向断言，防止以后又在 `app/` 下建一个看着有、实际不跑的 CI。
   - `build.yml` 引用的四个 npm script（`verify:security`/`verify:all`/`verify:scripts`/`release:verify`）与两个脚本文件（`make-portable.mjs`/`verify-release.mjs`）全部解析得到；`npm ci --dry-run` 通过（lock 与 `package.json` 同步，这是 CI 第一步最常见的失败点）；`verify-release.mjs` 的产物新鲜度扫描在 `--artifacts` 分支内，CI 上不带该参数不会要求先有安装包。
   - 剩下的一步需要人在键盘前：`gh auth login`（gh 2.97.0 已装在 `C:\Program Files\GitHub CLI`，尚未登录）。之后 `gh repo create` + 推 `master`（`build.yml` 的 push 触发分支就是 `master`）。
+- [x] **2026-08-19 推送完成并跑通首次真实 CI**：私有仓库 `MWXZL/links`，`master` 跟踪 `origin/master`。PAT 只走 `GH_TOKEN` 环境变量注入、不做 `gh auth login` 持久化（所以之后每次查 CI 都要重新提供，这是有意的取舍）。
+  - **首个绿灯 run 是 `build #12`（10m36s，三平台矩阵 + 全门禁）**。它绿的原因值得记下来：它是 dependabot 把 vite PR #6 **rebase 到已含 h2 修复的 master** 之后触发的 `synchronize` run，是唯一一个 base 里带 `h2 0.4.16` 的 run。
+  - `cargo audit` 是首次真实 CI 唯一的红点，且**推送前的本地门禁抓不到它**——`verify:all` 不含 advisory 扫描，公告 RUSTSEC-2026-0258 又是 2026-08-17 才发的。修复只动 `Cargo.lock` 里 h2 那一条（见 `455dcdf`）。同批还有 19 条 `unmaintained`/`unsound`（GTK3 绑定、`unic-*`、`ttf-parser`、`event-listener`），那些是 allowed warnings 不致失败。
+  - dependabot 15:00 一次性开了 8 个 PR，其中 5 个 run 红（`tiktoken-rs` 0.7→0.12、`futures-util` 0.3.32→0.3.34、`lucide` 0.544→1.31、`dirs` 5→6、`tokio` 1.52.3→1.53.1）。`futures-util` 与 `tokio` 只是 patch 级不该编译失败，红的是同一个原因：它们的 base 还在 h2 修复之前，`security-audit` 判红。这 8 个 PR 是否合并需要单独决策（三个是破坏性大版本跳），本轮一律不动。
+  - 同一批 PR 也把 macOS runner 并发占满了，`build #10`（h2 修复）与 `#11`（本次语义校准）排队一小时以上仍是 `in_progress`——不是卡死，是排队。
 
 ## 3.3.1 自用反馈修复发布收口
 
