@@ -47,7 +47,7 @@ export function supportsVision(model: string): boolean {
   const m = (model || "").toLowerCase();
   if (!m || m.includes("deepseek")) return false;
   // 与 intelligence.rs 的 supports_vision 逐项对齐，改一边必须改另一边。
-  return ["gpt-4o","gpt-4.1","gpt-4-turbo","gpt-4-vision","o1","o3","o4","gemini","claude-3","claude-4","claude-sonnet","claude-opus","claude-haiku","qwen-vl","qwen2-vl","qwen2.5-vl","qvq","llava","glm-4v","glm-4.1v","glm-4.5v","-omni","vision","-vl-","-vl","vl-"].some((n) => m.includes(n));
+  return ["gpt-4o","gpt-4.1","gpt-4-turbo","gpt-4-vision","gpt-5","o1","o3","o4","gemini","claude-3","claude-4","claude-sonnet","claude-opus","claude-haiku","qwen-vl","qwen2-vl","qwen2.5-vl","qvq","llava","glm-4v","glm-4.1v","glm-4.5v","-omni","vision","-vl-","-vl","vl-"].some((n) => m.includes(n));
 }
 
 /** Lightweight markdown for chat bubbles (no HTML pass-through). */

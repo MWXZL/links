@@ -1000,6 +1000,10 @@ pub fn supports_vision(model: &str) -> bool {
         "gpt-4.1",
         "gpt-4-turbo",
         "gpt-4-vision",
+        // GPT-5 系（gpt-5 / gpt-5.4 / gpt-5.5 / gpt-5.6 / mini / nano）官方文档标的输入模态
+        // 就是 text + image、支持特性含 image_input，但 id 里既无 "vision" 也无 "-vl"，
+        // 与 GLM-*V 是同一类漏判。一个词根覆盖整族，出小版本不必再补。
+        "gpt-5",
         "o1",
         "o3",
         "o4",
@@ -2158,6 +2162,31 @@ mod tests {
             "THUDM/GLM-4-32B-0414",
             "THUDM/GLM-Z1-9B-0414",
             "Qwen/Qwen3-30B-A3B-Instruct-2507",
+        ] {
+            assert!(!supports_vision(model), "{model} 不应判为有视觉能力");
+        }
+    }
+    #[test]
+    fn vision_whitelist_covers_gpt5_family() {
+        // OpenAI 文档对 gpt-5 / gpt-5.6 / gpt-5-mini 三页都写着「Input modalities: text, image」
+        // 且支持特性列出 image_input，所以整族必须判为有视觉。
+        for model in [
+            "gpt-5",
+            "gpt-5-2025-08-07",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5.4",
+            "gpt-5.6",
+            "gpt-5.6-sol",
+        ] {
+            assert!(supports_vision(model), "{model} 应判为有视觉能力");
+        }
+        // 不能把同前缀的非对话/旧模型一起捞进来
+        for model in [
+            "gpt-4",
+            "gpt-3.5-turbo",
+            "gpt-image-2",
+            "text-embedding-3-large",
         ] {
             assert!(!supports_vision(model), "{model} 不应判为有视觉能力");
         }

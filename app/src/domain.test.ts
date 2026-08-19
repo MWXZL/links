@@ -103,6 +103,21 @@ describe("vision capability", () => {
     ])
       expect(supportsVision(model), model).toBe(false);
   });
+  // 与 intelligence.rs 的 vision_whitelist_covers_gpt5_family 同一批模型 id。
+  it("covers the GPT-5 family without hitting gpt-4/image models", () => {
+    for (const model of [
+      "gpt-5",
+      "gpt-5-2025-08-07",
+      "gpt-5-mini",
+      "gpt-5-nano",
+      "gpt-5.4",
+      "gpt-5.6",
+      "gpt-5.6-sol",
+    ])
+      expect(supportsVision(model), model).toBe(true);
+    for (const model of ["gpt-4", "gpt-3.5-turbo", "gpt-image-2", "text-embedding-3-large"])
+      expect(supportsVision(model), model).toBe(false);
+  });
 });
 
 describe("markdown lite", () => {
