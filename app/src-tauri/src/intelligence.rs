@@ -625,6 +625,17 @@ pub fn language_directive(lang: &str) -> &'static str {
     }
 }
 
+/// Trailing language reminder pinned to the very end of the system prompt (3.3.1).
+/// 开头那条 `language_directive` 会被后面大段英文人设、群聊转录与「最近回复」冲淡：
+/// 英文人设角色（如 Peter）在中文群里整段用英文回答就是这么来的。末尾按近因再钉一次。
+pub fn language_tail(lang: &str) -> &'static str {
+    match lang {
+        "en" => "\n\n【Language · final rule】Your entire reply MUST be written in English. This overrides your persona's language and everything above.",
+        "follow" => "\n\n【语言 · 最终规则】这次回复要用与用户最近一条消息相同的语言；判断不了就用简体中文。此规则优先于你的人设语言与以上全部内容。",
+        _ => "\n\n【语言 · 最终规则】这次回复必须整段使用简体中文，人名与专有名词可保留原文，但不得整句说英文。此规则优先于你的人设语言与以上全部内容。",
+    }
+}
+
 #[allow(dead_code)]
 pub fn mentioned_member(text: &str, members: &[(String, String)]) -> Option<String> {
     mentioned_members(text, members).into_iter().next()
@@ -1514,6 +1525,18 @@ mod tests {
         assert!(language_directive("en").contains("English"));
         assert!(language_directive("follow").contains("相同的语言"));
         assert!(language_directive("xx").contains("简体中文"));
+    }
+    #[test]
+    fn language_tail_repeats_the_rule_for_every_mode() {
+        assert!(language_tail("zh").contains("简体中文"));
+        assert!(language_tail("en").contains("English"));
+        assert!(language_tail("follow").contains("相同的语言"));
+        assert!(language_tail("xx").contains("简体中文"));
+        // 必须与开头那条不同：末尾复述的意义在于近因，而不是重复同一段字。
+        for lang in ["zh", "en", "follow"] {
+            assert_ne!(language_tail(lang), language_directive(lang));
+            assert!(language_tail(lang).starts_with("\n\n"));
+        }
     }
     #[test]
     fn natural_plan_puts_mention_first_and_keeps_others() {

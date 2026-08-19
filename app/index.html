@@ -162,7 +162,7 @@
     </div>
 
     <div id="char-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="char-modal-title">
-      <div class="modal modal-wide">
+      <div class="modal modal-wide modal-form">
         <button id="char-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
         <h2 id="char-modal-title">新建角色</h2>
         <div id="char-template-row" class="field field-row">
@@ -194,7 +194,7 @@
     </div>
 
     <div id="group-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="group-modal-title">
-      <div class="modal modal-wide">
+      <div class="modal modal-wide modal-form">
         <button id="group-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
         <h2 id="group-modal-title">新建群聊</h2>
         <div class="form-grid">
@@ -205,6 +205,8 @@
           <div class="field field-row">
             <div class="field-grow"><label for="gf-mode">发言模式</label><select id="gf-mode"><option value="sequential">顺序发言</option><option value="random">随机顺序</option><option value="user_selected">用户指定下一位</option><option value="role_selected">角色 @指定下一位</option><option value="moderator">主持/自由发言</option></select></div>
             <div class="field-grow"><label for="gf-next-speaker">指定下一位</label><select id="gf-next-speaker"><option value="">自动</option></select></div>
+          </div>
+          <div class="field check-stack">
             <label class="check-row"><input id="gf-shared-memory" type="checkbox" checked /> 群共享事件记忆</label>
             <label class="check-row"><input id="gf-quieter" type="checkbox" /> 更安静：被 @ 时只有被点名的人回应，其他人不插话</label>
             <label class="check-row"><input id="gf-natural" type="checkbox" /> 智能编排：按话题相关度与角色关系决定谁先接话；在设置里配置外部 embedding 接口后，明显跟不上话题的成员会本轮沉默</label>

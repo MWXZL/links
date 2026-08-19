@@ -2049,6 +2049,8 @@ async fn send_message(
         rag_context(&app, &c.id, &query, rag_limit_for_weight(w.knowledge)).await;
     let lang = language.as_deref().unwrap_or("zh");
     let mut system = String::from(language_directive(lang));
+    // 分隔符不能省：少了它人设的第一句会和语言指令挤在同一行，模型更容易把整段当人设读过去。
+    system.push_str("\n\n");
     system.push_str(&c.system_prompt);
     system.push_str(persona_emphasis(w.persona));
     system.push_str(&mem_text);
@@ -2062,6 +2064,8 @@ async fn send_message(
     if has_images && !supports_vision(&c.model) && !system.contains("【图片说明】") {
         system.push_str("\n\n【图片说明】若消息中出现“当前模型没有视觉能力”的提示，表示用户发了图片但你看不到图，请勿编造图片内容。");
     }
+    // 语言规则钉在系统提示最末尾：开头那条会被英文人设与长上下文冲淡。
+    system.push_str(language_tail(lang));
     let mut messages = vec![serde_json::json!({"role":"system","content":system})];
     for m in &kept {
         let content = add_reply_context(
@@ -2209,7 +2213,7 @@ async fn send_group_message(
     let rag_text = rag_context(&app, &c.id, &query, rag_limit_for_weight(w.knowledge))
         .await
         .0;
-    let system=format!("{}{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}{}\n\n最近回复（严禁照抄）：\n{}",language_directive(lang),c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,natural_flow_hint(g.natural_flow),memory_context(&app,&c,if g.shared_memory_enabled{Some(&g.id)}else{None}).0,rag_text,if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
+    let system=format!("{}\n\n{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}{}\n\n最近回复（严禁照抄）：\n{}",language_directive(lang),c.system_prompt,persona_emphasis(w.persona),g.name,c.name,members,natural_flow_hint(g.natural_flow),memory_context(&app,&c,if g.shared_memory_enabled{Some(&g.id)}else{None}).0,rag_text,if summary.is_empty(){String::new()}else{format!("\n\n【较早群聊摘要】\n{summary}")},recent.join("\n"));
     let mut system = with_emoji_system_hint(&system, has_emoji);
     if !supports_vision(&c.model)
         && history.iter().any(|m| message_has_images(&m.attachments))
@@ -2217,6 +2221,8 @@ async fn send_group_message(
     {
         system.push_str("\n\n【图片说明】群聊中若出现图片文件名或“没有视觉能力”提示，表示你看不到图，请勿编造图片内容。");
     }
+    // 群聊尤其需要这条：系统提示里塞了英文人设 + 群成员的「最近回复」，开头的语言指令离得太远。
+    system.push_str(language_tail(lang));
     let user_text = group_turn_prompt(&transcript);
     let user_content = if supports_vision(&c.model) {
         if let Some(u) = history

@@ -1,6 +1,6 @@
 import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
-import { bubbleDomId, captureScrollAnchor, findBubble, restoreScrollAnchor, updateBubbleText } from "./chat-dom";
+import { bubbleDomId, captureScrollAnchor, findBubble, markAwaitingBubble, restoreScrollAnchor, updateBubbleText } from "./chat-dom";
 
 function dom() {
   const window = new Window();
@@ -34,6 +34,39 @@ describe("chat DOM boundaries", () => {
     const bubble = document.querySelector(".bubble")!;
     expect(bubble.firstElementChild?.className).toBe("bubble-text");
     expect(bubble.firstElementChild?.textContent).toBe("hello");
+  });
+
+  it("draws the typing dots inside the placeholder bubble and only there", () => {
+    const { document } = dom();
+    const first = bubbleDomId("group", 4, "stream-4");
+    const second = bubbleDomId("group", 5, "stream-5");
+    document.body.innerHTML = `<article data-bubble-id="${first}"><div class="bubble"><div class="bubble-text"></div><div class="bubble-actions"></div></div></article><article data-bubble-id="${second}"><div class="bubble"><div class="bubble-text"></div></div></article>`;
+    const root = document as unknown as ParentNode;
+
+    expect(markAwaitingBubble(root, first)).toBe(true);
+    expect(document.querySelectorAll(".typing-dots").length).toBe(1);
+    expect(document.querySelectorAll(`[data-bubble-id="${first}"] .bubble-text > .typing-dots > span`).length).toBe(3);
+
+    // 换发言者：点只能留在新占位气泡里，旧气泡不许残留一栏。
+    expect(markAwaitingBubble(root, second)).toBe(true);
+    expect(document.querySelectorAll(".typing-dots").length).toBe(1);
+    expect(document.querySelector(`[data-bubble-id="${second}"] .typing-dots`)).toBeTruthy();
+
+    // 首个增量落地后点消失，重渲染不得把点补回已有内容的气泡。
+    expect(updateBubbleText(root, second, "第一个字")).toBe(true);
+    expect(markAwaitingBubble(root, second)).toBe(true);
+    expect(document.querySelectorAll(".typing-dots").length).toBe(0);
+
+    // 生成结束（无占位）时清空所有点，并让调用方回退独立 typing-row。
+    expect(markAwaitingBubble(root, first)).toBe(true);
+    expect(markAwaitingBubble(root, null)).toBe(false);
+    expect(document.querySelectorAll(".typing-dots").length).toBe(0);
+  });
+
+  it("reports no placeholder when the streaming bubble is outside the render window", () => {
+    const { document } = dom();
+    document.body.innerHTML = `<article data-bubble-id="${bubbleDomId("direct", 1, "kept")}"><div class="bubble"><div class="bubble-text">old</div></div></article>`;
+    expect(markAwaitingBubble(document as unknown as ParentNode, bubbleDomId("direct", 9, "scrolled-away"))).toBe(false);
   });
 
   it("restores the scroll anchor after older rows are prepended", () => {

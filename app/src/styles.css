@@ -103,7 +103,9 @@ html[data-theme="dark"] {
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0); color: var(--text); user-select: none; }
 .hidden { display: none !important; }
 button, input, textarea, select { letter-spacing: 0; }
-.ui-icon, [data-icon] > svg { width: 18px; height: 18px; display: block; flex: 0 0 auto; stroke-width: 1.9; }
+/* 图标是纯装饰：必须对指针透明，否则委托点击拿到的 e.target 是图标 svg，
+   按钮只剩图标外的一圈可点（置顶/编辑/气泡动作都曾因此判定失灵）。 */
+.ui-icon, [data-icon] > svg { width: 18px; height: 18px; display: block; flex: 0 0 auto; stroke-width: 1.9; pointer-events: none; }
 .ui-icon.inline-icon { width: 14px; height: 14px; vertical-align: -2px; }
 .modal-title, .field-note { display: flex; align-items: center; gap: 8px; }
 .field-note .ui-icon { color: var(--accent); }
@@ -246,11 +248,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .message-row.user .bubble-text .md-code { background: rgba(35,32,36,.08); }
 .bubble-text .md-at { color: var(--accent); font-weight: 600; }
 .message-row.user .bubble-text .md-at { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 2px; }
+/* 打字点：优先渲染在占位气泡内（.typing-dots），拿不到占位气泡时才退回独立的 .typing-row。
+   两者同时出现就是「回复多了一栏」。 */
 .typing-row { opacity: .95; }
-.typing-row .bubble { display: inline-flex; gap: 5px; align-items: center; min-height: 18px; padding: 14px 16px; }
-.typing-row .bubble span { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); animation: typing-bounce 1s infinite ease-in-out; }
-.typing-row .bubble span:nth-child(2) { animation-delay: .15s; }
-.typing-row .bubble span:nth-child(3) { animation-delay: .3s; }
+.typing-row .bubble { padding: 14px 16px; }
+.typing-row .bubble, .bubble-text > .typing-dots { display: inline-flex; gap: 5px; align-items: center; min-height: 18px; }
+.typing-row .bubble > span, .bubble-text > .typing-dots > span { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); animation: typing-bounce 1s infinite ease-in-out; }
+.typing-row .bubble > span:nth-child(2), .bubble-text > .typing-dots > span:nth-child(2) { animation-delay: .15s; }
+.typing-row .bubble > span:nth-child(3), .bubble-text > .typing-dots > span:nth-child(3) { animation-delay: .3s; }
 @keyframes typing-bounce { 0%, 80%, 100% { transform: translateY(0); opacity: .45; } 40% { transform: translateY(-3px); opacity: 1; } }
 .empty-state { margin: auto; text-align: center; color: var(--text-faint); display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 40px 20px; max-width: 360px; }
 .empty-state .empty-avatar { font-size: 34px; width: 64px; height: 64px; display: grid; place-items: center; border-radius: 50%; background: var(--surface); border: 1px solid var(--border); }
@@ -293,7 +298,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 /* OVERLAYS / MODAL */
 .overlay { position: fixed; inset: 0; background: rgba(13, 20, 24, 0.48); backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center; z-index: 50; animation: fade .16s ease; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
-.modal { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 26px; width: 440px; max-width: 90vw; box-shadow: var(--shadow-lg); animation: pop .18s ease; }
+/* min-width:0：弹窗是 overlay 的 flex 子项，默认 min-width:auto 会让超宽子元素
+   顶开 width/max-width（长复选框文案曾把弹窗撑出屏幕）。
+   max-height + overflow：弹窗必须跟随窗口高度，否则操作按钮被切在窗口外点不到。 */
+.modal { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 26px; width: 440px; max-width: 90vw; min-width: 0; max-height: calc(100vh - 28px); overflow-y: auto; overscroll-behavior: contain; box-shadow: var(--shadow-lg); animation: pop .18s ease; }
 @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .modal-close { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; display: grid; place-items: center; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-dim); font-size: 16px; cursor: pointer; z-index: 2; transition: background .14s, color .14s; }
 .modal-close:hover { background: #fdf3f2; border-color: rgba(192,57,43,.25); color: var(--danger); }
@@ -332,12 +340,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .btn.danger { background: rgba(192,57,43,.08); color: var(--danger); border: 1px solid rgba(192,57,43,.18); }
 .btn.small { padding: 6px 10px; font-size: 12px; }
 .modal-wide { width: 640px; max-width: min(92vw, 720px); }
+/* 表单弹窗：标题与操作区固定，只有表单区滚动，按钮永远可点。 */
+.modal-form { display: flex; flex-direction: column; overflow: hidden; }
+.modal-form > * { flex: 0 0 auto; }
+.modal-form > .form-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; scrollbar-gutter: stable; }
 .form-grid { display: flex; flex-direction: column; gap: 12px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 12.5px; color: var(--text-dim); font-weight: 600; }
 .field-hint { font-weight: 400; color: var(--text-faint); font-size: 12px; }
 .field textarea { min-height: 72px; resize: vertical; line-height: 1.5; }
-.field-row { display: flex; gap: 10px; align-items: flex-end; }
+/* flex-direction 必须显式写 row：.field 与 .field-row 同为单类选择器，
+   少了这行 .field.field-row 会沿用 .field 的 column，字段被 align-items:flex-end
+   全部靠右并纵向堆叠（新建群聊/角色编辑弹窗曾整体错版）。wrap 保证放不下时换行而不是溢出。 */
+.field-row { display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+/* 同行控件不得被挤成不可读的窄条：宁可换行。 */
+.field-row > .field-grow { min-width: 150px; }
+.check-stack { gap: 9px; }
 .field-grow { flex: 1; min-width: 0; }
 .field-narrow { width: 110px; flex: 0 0 auto; }
 .avatar-input { text-align: center; font-size: 22px !important; padding: 8px !important; }
@@ -409,10 +427,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .provider-card-foot .switch { color: var(--text-dim); }
 
 /* Checkboxes / member picker */
-.check-row { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--text-dim); font-size: 13px; cursor: pointer; }
+/* 不能用 white-space:nowrap：说明性长文案的 min-content 宽度会超过弹窗，
+   在 flex 行里既压不下也换不了行。改为可换行，长文案自然独占一行。 */
+.check-row { display: inline-flex; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; cursor: pointer; }
 .check-row input[type="checkbox"],
 .member-row input[type="checkbox"],
 .field input[type="checkbox"] { width: 16px; height: 16px; min-width: 16px; margin: 0; padding: 0; border: none; border-radius: var(--radius-sm); background: transparent; accent-color: var(--accent); flex: 0 0 auto; cursor: pointer; box-shadow: none; }
+/* 顶端对齐后补 2px，让单行复选框看起来仍与文字居中。 */
+.check-row input[type="checkbox"] { margin-top: 2px; }
 .member-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-height: 240px; overflow: auto; padding: 4px; }
 .member-option, .member-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--surface); }
 .member-option input, .member-row input { width: auto !important; }
@@ -500,7 +522,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .scroll-bottom-btn { right: 14px; bottom: 84px; }
   .provider-row, .member-picker { grid-template-columns: 1fr; }
   .compact-settings, .manager-item { align-items: stretch; flex-direction: column; }
-  .check-row { white-space: normal; }
   .manager-item select { max-width: none; }
   .modal-provider { width: calc(100vw - 18px); }
   .settings-modal { height: calc(100vh - 18px); max-height: calc(100vh - 18px); }
