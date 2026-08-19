@@ -13,6 +13,7 @@
 ```bash
 npm install
 npm run tauri dev
+npm run verify:accessibility
 npm run verify:all
 npm run verify:security
 cargo test --manifest-path src-tauri/Cargo.toml

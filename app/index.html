@@ -15,7 +15,7 @@
           <button id="sidebar-close" class="sidebar-close" type="button" title="关闭会话列表" aria-label="关闭会话列表"><span data-icon="x"></span></button>
         </div>
 
-        <div class="char-search"><span class="search-icon" data-icon="search"></span><input id="char-search" type="text" placeholder="搜索角色或群" autocomplete="off" spellcheck="false" /></div>
+        <div class="char-search"><span class="search-icon" data-icon="search"></span><input id="char-search" type="text" placeholder="搜索角色或群" aria-label="搜索角色或群聊" autocomplete="off" spellcheck="false" /></div>
         <div class="sidebar-scroll">
           <div class="sidebar-label"><span>联系人</span><button id="new-char" class="add-char-btn" title="新建角色" aria-label="新建角色" type="button"><span data-icon="plus"></span></button></div>
           <nav id="char-list" class="char-list"></nav>
@@ -36,7 +36,7 @@
           <div id="header-avatar" class="avatar avatar-lg">角</div>
           <div class="header-who">
             <div id="header-name" class="header-name">选择一个角色或群聊</div>
-            <div id="header-status" class="header-status"><span class="dot"></span>今晚想和谁聊？</div>
+            <div id="header-status" class="header-status" role="status" aria-live="polite"><span class="dot"></span>今晚想和谁聊？</div>
           </div>
           <div class="header-spacer"></div>
           <button id="continue-group" class="icon-btn text-btn hidden" type="button" title="继续聊">继续聊</button>
@@ -60,7 +60,7 @@
         <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" type="button" title="回到底部" aria-label="回到底部"><span data-icon="arrowDown"></span></button>
         <footer class="composer">
           <div class="composer-shell">
-            <div id="setup-banner" class="setup-banner hidden" role="status">
+            <div id="setup-banner" class="setup-banner hidden" role="status" aria-live="polite">
               <span id="setup-banner-text">先连接一个模型，才能开口</span>
               <button type="button" id="setup-banner-btn" class="btn primary small">去配置</button>
             </div>
@@ -80,48 +80,48 @@
                 <button type="button" id="image-btn" class="composer-icon-btn" title="发送图片" aria-label="发送图片"><span data-icon="imagePlus"></span></button>
               </div>
               <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif" multiple class="hidden" />
-              <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+              <textarea id="input" rows="1" placeholder="说点什么…" aria-label="消息输入" aria-controls="mention-menu" aria-autocomplete="list"></textarea>
               <button id="send" class="send-btn" type="button" title="发送" aria-label="发送">
                 <span data-icon="send"></span>
               </button>
             </div>
-            <div id="composer-hint" class="composer-hint hidden" role="status"></div>
+            <div id="composer-hint" class="composer-hint hidden" role="status" aria-live="polite"></div>
           </div>
         </footer>
       </section>
     </div>
 
-    <div id="favorites-overlay" class="overlay hidden">
+    <div id="favorites-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="favorites-title">
       <div class="modal modal-fav">
         <button id="fav-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
-        <h2 class="modal-title"><span data-icon="star"></span><span>收藏</span></h2>
+        <h2 id="favorites-title" class="modal-title"><span data-icon="star"></span><span>收藏</span></h2>
         <div id="favorites-list" class="favorites-list"></div>
       </div>
     </div>
 
-    <div id="branch-overlay" class="overlay hidden">
+    <div id="branch-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="branch-title">
       <div class="modal modal-fav">
         <button id="branch-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
-        <h2 class="modal-title"><span data-icon="gitBranch"></span><span>会话分支</span></h2>
+        <h2 id="branch-title" class="modal-title"><span data-icon="gitBranch"></span><span>会话分支</span></h2>
         <div id="branch-mainline" class="branch-mainline"></div>
         <div id="branch-list" class="favorites-list"></div>
       </div>
     </div>
 
-    <div id="relations-overlay" class="overlay hidden">
+    <div id="relations-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="relations-title">
       <div class="modal modal-wide">
         <button id="relations-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
-        <h2 class="modal-title"><span data-icon="network"></span><span>角色关系图</span></h2>
+        <h2 id="relations-title" class="modal-title"><span data-icon="network"></span><span>角色关系图</span></h2>
         <p class="modal-desc">节点=角色，实线=同群，虚线/标注=关系型记忆。</p>
         <div id="relations-canvas" class="relations-canvas"></div>
       </div>
     </div>
 
-    <div id="settings-overlay" class="overlay hidden">
+    <div id="settings-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="modal modal-provider settings-modal">
         <div class="settings-header">
           <button id="modal-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
-          <h2>设置</h2>
+          <h2 id="settings-title">设置</h2>
           <p class="modal-desc">接口、数据和显示偏好分开管理；修改接口后请点“保存并关闭”。</p>
         </div>
         <div class="settings-tabs" role="tablist" aria-label="设置分类">
@@ -143,15 +143,15 @@
             <div class="backup-row">
               <span class="backup-label">备份 / 恢复</span>
               <button type="button" id="backup-all" class="btn ghost small"><span data-icon="archive"></span><span>一键备份</span></button>
-              <select id="backup-list" class="backup-list"></select>
+              <select id="backup-list" class="backup-list" aria-label="选择备份"></select>
               <button type="button" id="backup-restore" class="btn ghost small"><span data-icon="archiveRestore"></span><span>恢复所选</span></button>
             </div>
             <div class="font-size-row"><span class="font-size-label">聊天字号</span><div id="font-size-picker" class="font-size-picker" role="group" aria-label="聊天字号"><button type="button" data-font="small">小</button><button type="button" data-font="medium">中</button><button type="button" data-font="large">大</button></div></div>
             <div class="font-size-row"><span class="font-size-label" title="角色回复使用的语言">对话语言</span><div id="lang-picker" class="font-size-picker" role="group" aria-label="对话语言"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">English</button><button type="button" data-lang="follow">跟随我</button></div></div>
             <div class="font-size-row"><span class="font-size-label" title="界面主题">主题</span><div id="theme-picker" class="font-size-picker" role="group" aria-label="界面主题"><button type="button" data-theme="light">浅色</button><button type="button" data-theme="dark">深色</button><button type="button" data-theme="system">跟随系统</button></div></div>
-            <div class="font-size-row"><span class="font-size-label" title="我的昵称">我的昵称</span><input id="me-name" class="me-input" maxlength="12" placeholder="我" spellcheck="false" /></div>
+            <div class="font-size-row"><span class="font-size-label" title="我的昵称">我的昵称</span><input id="me-name" class="me-input" maxlength="12" placeholder="我" aria-label="我的昵称" spellcheck="false" /></div>
             <input id="me-avatar" class="hidden" value="我" aria-hidden="true" tabindex="-1" />
-            <div class="font-size-row rag-row"><span class="font-size-label" title="资料库检索使用的向量来源；外部接口按其定价计费，调用失败会自动回退本地检索">资料向量</span><select id="rag-provider" class="rag-select"><option value="">内置本地（默认）</option></select><input id="rag-model" class="me-input rag-model" placeholder="embedding 模型 ID" spellcheck="false" /><button type="button" id="rag-apply" class="btn ghost small">应用并重建索引</button></div>
+            <div class="font-size-row rag-row"><span class="font-size-label" title="资料库检索使用的向量来源；外部接口按其定价计费，调用失败会自动回退本地检索">资料向量</span><select id="rag-provider" class="rag-select" aria-label="资料向量提供商"><option value="">内置本地（默认）</option></select><input id="rag-model" class="me-input rag-model" placeholder="embedding 模型 ID" aria-label="资料向量模型" spellcheck="false" /><button type="button" id="rag-apply" class="btn ghost small">应用并重建索引</button></div>
           </section>
         </div>
         <div class="settings-footer">
@@ -161,30 +161,30 @@
       </div>
     </div>
 
-    <div id="char-overlay" class="overlay hidden">
+    <div id="char-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="char-modal-title">
       <div class="modal modal-wide">
         <button id="char-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
         <h2 id="char-modal-title">新建角色</h2>
         <div id="char-template-row" class="field field-row">
-          <div class="field-grow"><label>从模板创建 <span class="field-hint">可选，会预填人设与开场白</span></label><select id="char-template"><option value="">不使用模板</option></select></div>
+          <div class="field-grow"><label for="char-template">从模板创建 <span class="field-hint">可选，会预填人设与开场白</span></label><select id="char-template"><option value="">不使用模板</option></select></div>
         </div>
         <div class="form-grid">
-          <div class="field"><label>名字</label><input id="cf-name" placeholder="角色名" autocomplete="off" spellcheck="false" /></div>
-          <div class="field"><label>开场白 <span class="field-hint">首次进入单聊时显示</span></label><textarea id="cf-greeting" rows="2" placeholder="嘿，你来啦…"></textarea></div>
-          <div class="field"><label>人设 <span class="field-hint">决定角色是谁、怎么说话</span></label><textarea id="cf-system" rows="6" placeholder="你是……，说话风格是……"></textarea></div>
+          <div class="field"><label for="cf-name">名字</label><input id="cf-name" placeholder="角色名" autocomplete="off" spellcheck="false" /></div>
+          <div class="field"><label for="cf-greeting">开场白 <span class="field-hint">首次进入单聊时显示</span></label><textarea id="cf-greeting" rows="2" placeholder="嘿，你来啦…"></textarea></div>
+          <div class="field"><label for="cf-system">人设 <span class="field-hint">决定角色是谁、怎么说话</span></label><textarea id="cf-system" rows="6" placeholder="你是……，说话风格是……"></textarea></div>
           <div class="field field-row">
-            <div class="field-grow"><label>AI 接口</label><select id="cf-provider"></select></div>
-            <div class="field-grow"><label>模型 <span class="field-hint">可随时修改</span></label><input id="cf-model" autocomplete="off" spellcheck="false" placeholder="填写模型 ID" /><div id="cf-model-chips" class="model-chips"></div></div>
-            <div class="field-narrow"><label>温度 <span id="cf-temp-val" class="field-hint">1.0</span></label><input id="cf-temp" type="range" min="0" max="2" step="0.1" value="1" /></div>
+            <div class="field-grow"><label for="cf-provider">AI 接口</label><select id="cf-provider"></select></div>
+            <div class="field-grow"><label for="cf-model">模型 <span class="field-hint">可随时修改</span></label><input id="cf-model" autocomplete="off" spellcheck="false" placeholder="填写模型 ID" /><div id="cf-model-chips" class="model-chips"></div></div>
+            <div class="field-narrow"><label for="cf-temp">温度 <span id="cf-temp-val" class="field-hint">1.0</span></label><input id="cf-temp" type="range" min="0" max="2" step="0.1" value="1" /></div>
           </div>
           <div class="field field-row compact-settings">
-            <div class="field-grow"><label>人设权重 <span id="cf-persona-val" class="field-hint">0.6</span> <span class="field-hint">越高越贴人设口吻</span></label><input id="cf-persona-weight" type="range" min="0" max="1" step="0.1" value="0.6" /></div>
-            <div class="field-grow"><label>资料权重 <span id="cf-knowledge-val" class="field-hint">0.6</span> <span class="field-hint">越高检索越多资料</span></label><input id="cf-knowledge-weight" type="range" min="0" max="1" step="0.1" value="0.6" /></div>
+            <div class="field-grow"><label for="cf-persona-weight">人设权重 <span id="cf-persona-val" class="field-hint">0.6</span> <span class="field-hint">越高越贴人设口吻</span></label><input id="cf-persona-weight" type="range" min="0" max="1" step="0.1" value="0.6" /></div>
+            <div class="field-grow"><label for="cf-knowledge-weight">资料权重 <span id="cf-knowledge-val" class="field-hint">0.6</span> <span class="field-hint">越高检索越多资料</span></label><input id="cf-knowledge-weight" type="range" min="0" max="1" step="0.1" value="0.6" /></div>
           </div>
           <div class="field field-row compact-settings">
             <label class="check-row"><input id="cf-memory-enabled" type="checkbox" checked /> 启用长期记忆</label>
-            <div class="field-grow"><label>记忆强度 <span id="cf-memory-val" class="field-hint">0.7</span></label><input id="cf-memory-strength" type="range" min="0" max="1" step="0.1" value="0.7" /></div>
-            <div class="field-grow"><label>上下文预算（token）</label><input id="cf-context-budget" type="number" min="1000" max="128000" step="500" value="6000" /></div>
+            <div class="field-grow"><label for="cf-memory-strength">记忆强度 <span id="cf-memory-val" class="field-hint">0.7</span></label><input id="cf-memory-strength" type="range" min="0" max="1" step="0.1" value="0.7" /></div>
+            <div class="field-grow"><label for="cf-context-budget">上下文预算（token）</label><input id="cf-context-budget" type="number" min="1000" max="128000" step="500" value="6000" /></div>
           </div>
         </div>
         <p class="field-note"><span data-icon="info"></span><span>每次对话都会调用所选接口的模型，按提供商定价计费。上下文预算越大、历史越长，单次花费越高。</span></p>
@@ -193,18 +193,18 @@
       </div>
     </div>
 
-    <div id="group-overlay" class="overlay hidden">
+    <div id="group-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="group-modal-title">
       <div class="modal modal-wide">
         <button id="group-close" class="modal-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button>
         <h2 id="group-modal-title">新建群聊</h2>
         <div class="form-grid">
           <div class="field field-row">
-            <div class="field-grow"><label>群名</label><input id="gf-name" placeholder="群聊名称" autocomplete="off" /></div>
-            <div class="field-narrow"><label>群聊活跃度</label><input id="gf-rounds" type="number" min="1" max="3" value="1" /></div>
+            <div class="field-grow"><label for="gf-name">群名</label><input id="gf-name" placeholder="群聊名称" autocomplete="off" /></div>
+            <div class="field-narrow"><label for="gf-rounds">群聊活跃度</label><input id="gf-rounds" type="number" min="1" max="3" value="1" /></div>
           </div>
           <div class="field field-row">
-            <div class="field-grow"><label>发言模式</label><select id="gf-mode"><option value="sequential">顺序发言</option><option value="random">随机顺序</option><option value="user_selected">用户指定下一位</option><option value="role_selected">角色 @指定下一位</option><option value="moderator">主持/自由发言</option></select></div>
-            <div class="field-grow"><label>指定下一位</label><select id="gf-next-speaker"><option value="">自动</option></select></div>
+            <div class="field-grow"><label for="gf-mode">发言模式</label><select id="gf-mode"><option value="sequential">顺序发言</option><option value="random">随机顺序</option><option value="user_selected">用户指定下一位</option><option value="role_selected">角色 @指定下一位</option><option value="moderator">主持/自由发言</option></select></div>
+            <div class="field-grow"><label for="gf-next-speaker">指定下一位</label><select id="gf-next-speaker"><option value="">自动</option></select></div>
             <label class="check-row"><input id="gf-shared-memory" type="checkbox" checked /> 群共享事件记忆</label>
             <label class="check-row"><input id="gf-quieter" type="checkbox" /> 更安静：被 @ 时只有被点名的人回应，其他人不插话</label>
             <label class="check-row"><input id="gf-natural" type="checkbox" /> 智能编排：按话题相关度与角色关系决定谁先接话；在设置里配置外部 embedding 接口后，明显跟不上话题的成员会本轮沉默</label>
@@ -217,33 +217,33 @@
     </div>
 
 
-    <div id="memory-overlay" class="overlay hidden">
+    <div id="memory-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="memory-title">
       <div class="modal modal-wide manager-modal">
-        <button id="memory-close" class="modal-close" aria-label="关闭"><span data-icon="x"></span></button><h2>长期记忆</h2>
+        <button id="memory-close" class="modal-close" aria-label="关闭"><span data-icon="x"></span></button><h2 id="memory-title">长期记忆</h2>
         <p class="modal-desc">角色私有记忆只注入该角色；群共享事件只在对应群聊中使用。可手动新增、编辑和删除。「整理」会合并相似记忆，并把超过 30 天未更新的低价值记忆归档（不注入对话，可随时恢复）。</p>
-        <div class="field field-row"><select id="memory-kind"><option value="user_fact">用户事实</option><option value="preference">偏好</option><option value="relationship">关系</option><option value="event">事件</option><option value="running_joke">持续笑点</option></select><input id="memory-content" class="field-grow" placeholder="输入要记住的内容" /><button id="memory-add" class="btn primary">添加</button><button id="memory-consolidate" class="btn ghost" title="合并相似记忆，归档长期未用的低价值记忆">整理</button><button id="memory-extract" class="btn ghost" title="用角色模型从当前会话提取值得记住的信息（一次模型调用，费用自理）">智能提取</button></div>
+        <div class="field field-row"><select id="memory-kind" aria-label="记忆类型"><option value="user_fact">用户事实</option><option value="preference">偏好</option><option value="relationship">关系</option><option value="event">事件</option><option value="running_joke">持续笑点</option></select><input id="memory-content" class="field-grow" placeholder="输入要记住的内容" aria-label="记忆内容" /><button id="memory-add" class="btn primary">添加</button><button id="memory-consolidate" class="btn ghost" title="合并相似记忆，归档长期未用的低价值记忆">整理</button><button id="memory-extract" class="btn ghost" title="用角色模型从当前会话提取值得记住的信息（一次模型调用，费用自理）">智能提取</button></div>
         <div id="memory-list" class="manager-list"></div><div id="memory-error" class="key-error"></div>
       </div>
     </div>
 
-    <div id="knowledge-overlay" class="overlay hidden">
+    <div id="knowledge-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="knowledge-title">
       <div class="modal modal-wide manager-modal">
-        <button id="knowledge-close" class="modal-close" aria-label="关闭"><span data-icon="x"></span></button><h2>本地资料库</h2>
+        <button id="knowledge-close" class="modal-close" aria-label="关闭"><span data-icon="x"></span></button><h2 id="knowledge-title">本地资料库</h2>
         <p class="modal-desc">导入 TXT、Markdown、JSON 或 PDF（取正文文本）。内容会在本机切块并建立向量索引，群聊中每个角色只检索自己的资料。若在设置中配置了外部 embedding 接口，索引与检索会使用该接口，失败时自动回退本地向量。</p>
-        <div class="field field-row"><input id="knowledge-file" type="file" accept=".txt,.md,.markdown,.json,.pdf,text/plain,text/markdown,application/json,application/pdf" /><button id="knowledge-import" class="btn primary">导入并索引</button></div>
+        <div class="field field-row"><input id="knowledge-file" type="file" aria-label="选择资料文件" accept=".txt,.md,.markdown,.json,.pdf,text/plain,text/markdown,application/json,application/pdf" /><button id="knowledge-import" class="btn primary">导入并索引</button></div>
         <div id="knowledge-docs" class="manager-list"></div>
-        <div class="retrieval-debug"><label>检索调试</label><div class="field-row"><input id="retrieval-query" class="field-grow" placeholder="输入查询，查看命中的资料块" /><button id="retrieval-run" class="btn ghost">检索</button></div><div id="retrieval-results" class="manager-list compact"></div></div>
+        <div class="retrieval-debug"><label for="retrieval-query">检索调试</label><div class="field-row"><input id="retrieval-query" class="field-grow" placeholder="输入查询，查看命中的资料块" /><button id="retrieval-run" class="btn ghost">检索</button></div><div id="retrieval-results" class="manager-list compact"></div></div>
         <div id="knowledge-error" class="key-error"></div>
       </div>
     </div>
-    <div id="confirm-overlay" class="overlay hidden">
+    <div id="confirm-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
       <div class="modal"><h2 id="confirm-title">确认</h2><p id="confirm-desc" class="modal-desc"></p><div class="modal-actions"><button id="confirm-cancel" class="btn ghost">取消</button><button id="confirm-ok" class="btn primary">确定</button></div></div>
     </div>
 
-    <div id="privacy-overlay" class="overlay hidden">
+    <div id="privacy-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="privacy-title">
       <div class="modal">
         <div class="privacy-mark" data-icon="theater"></div>
-        <h2>欢迎来到 Links</h2>
+        <h2 id="privacy-title">欢迎来到 Links</h2>
         <p class="modal-desc">开演前，有几件小事想先说明：</p>
         <ul class="privacy-points">
           <li><b>数据留在本机。</b>角色、对话、记忆和资料都以文件形式保存在你自己的电脑上，不会上传到我们的服务器（我们也没有服务器）。</li>
@@ -254,7 +254,7 @@
         <div class="modal-actions"><button id="privacy-ok" class="btn primary">我已了解，开始</button></div>
       </div>
     </div>
-    <div id="toast-root" class="toast-root" aria-live="polite"></div>
-    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true"><img id="lightbox-img" alt="预览" /><button type="button" id="lightbox-close" class="lightbox-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button></div>
+    <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="图片预览"><img id="lightbox-img" alt="预览" /><button type="button" id="lightbox-close" class="lightbox-close" title="关闭" aria-label="关闭"><span data-icon="x"></span></button></div>
   </body>
 </html>
