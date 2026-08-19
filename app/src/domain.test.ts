@@ -81,6 +81,28 @@ describe("vision capability", () => {
     expect(supportsVision("qwen-vl-max")).toBe(true);
     expect(supportsVision("qwen-plus")).toBe(false);
   });
+  // 与 intelligence.rs 的 vision_whitelist_covers_glm_v_and_omni_families 同一批模型 id：
+  // 前后端判定必须一致，否则界面提示会和实际发出的请求对不上。
+  it("covers GLM-*V and Omni families without hitting their text siblings", () => {
+    for (const model of [
+      "Qwen/Qwen3-VL-8B-Instruct",
+      "Qwen/Qwen3-VL-30B-A3B-Thinking",
+      "PaddlePaddle/PaddleOCR-VL-1.5",
+      "zai-org/GLM-4.5V",
+      "THUDM/glm-4v-9b",
+      "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+      "Qwen/Qwen3-Omni-30B-A3B-Captioner",
+    ])
+      expect(supportsVision(model), model).toBe(true);
+    for (const model of [
+      "zai-org/GLM-4.5-Air",
+      "zai-org/GLM-5.2",
+      "THUDM/GLM-4-32B-0414",
+      "THUDM/GLM-Z1-9B-0414",
+      "Qwen/Qwen3-30B-A3B-Instruct-2507",
+    ])
+      expect(supportsVision(model), model).toBe(false);
+  });
 });
 
 describe("markdown lite", () => {

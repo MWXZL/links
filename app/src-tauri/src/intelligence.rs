@@ -1014,6 +1014,13 @@ pub fn supports_vision(model: &str) -> bool {
         "qwen2.5-vl",
         "qvq",
         "llava",
+        // GLM 视觉版的命名是「glm-<版本>v」，末尾那个 v 是唯一标记（zai-org/GLM-4.5V），
+        // 既不含 "vl" 也不含 "vision"，出新版本需要在这里补一行。
+        "glm-4v",
+        "glm-4.1v",
+        "glm-4.5v",
+        // Omni 系天生多模态（Qwen/Qwen3-Omni-30B-A3B-*），同样不含 "vl"。
+        "-omni",
         "vision",
         "-vl-",
         "-vl",
@@ -2128,6 +2135,32 @@ mod tests {
         assert!(supports_vision("gemini-2.0-flash"));
         assert!(supports_vision("qwen-vl-max"));
         assert!(!supports_vision("qwen-plus"));
+    }
+    /// 2026-08-19 用真实接口列出的 11 个视觉模型逐个对过：`GLM-4.5V` 与 `Qwen3-Omni` 曾漏在
+    /// 白名单外——它们既不含 "vl" 也不含 "vision"，选中后图片会被静默换成文字说明。
+    #[test]
+    fn vision_whitelist_covers_glm_v_and_omni_families() {
+        for model in [
+            "Qwen/Qwen3-VL-8B-Instruct",
+            "Qwen/Qwen3-VL-30B-A3B-Thinking",
+            "PaddlePaddle/PaddleOCR-VL-1.5",
+            "zai-org/GLM-4.5V",
+            "THUDM/glm-4v-9b",
+            "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+            "Qwen/Qwen3-Omni-30B-A3B-Captioner",
+        ] {
+            assert!(supports_vision(model), "{model} 应判为有视觉能力");
+        }
+        // 同厂商的纯文本模型不能被上面几个词根误伤
+        for model in [
+            "zai-org/GLM-4.5-Air",
+            "zai-org/GLM-5.2",
+            "THUDM/GLM-4-32B-0414",
+            "THUDM/GLM-Z1-9B-0414",
+            "Qwen/Qwen3-30B-A3B-Instruct-2507",
+        ] {
+            assert!(!supports_vision(model), "{model} 不应判为有视觉能力");
+        }
     }
     #[test]
     fn no_vision_hint_mentions_files() {
