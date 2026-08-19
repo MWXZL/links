@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 3.3.0 - 2026-08-19
 
 - 产品命名：正式显示名统一为「Links」，取「把人和角色连起来聊」之意；技术包名 `character-theater`、Tauri identifier、现有数据目录保持不变，避免已有安装与数据迁移。备份文件名改为 `Links_备份_*.zip`，旧名备份仍按扩展名列出、可正常恢复。
+- 改名后的安装迁移：Windows 安装包新增 preinstall 钩子，安装 Links 前先静默卸载旧显示名版本并清掉它的卸载条目、安装目录、厂商键与快捷方式。Tauri 的 NSIS 安装识别键是产品名 + 厂商名而非 identifier，没有这一步旧版会与新版并存两份（实测复现过）。应用数据目录 `CharacterTheater/data` 全程不动，角色、会话与 Key 无损；旧版正在运行时安装也会被正确接管。
 - 可访问性结构回归：补齐静态与记忆编辑控件的可访问名称、表单标签绑定、设置页 tab/tabpanel 关系、窄屏侧栏抽屉状态、弹窗 dialog 名称与动态状态区域；新增基于真实 `index.html` 的 `verify:accessibility` 并纳入 `verify:all`。
 - 性能基线：新增 `verify:performance`，在 1,000 / 10,000 条规模下测量真实历史 JSON 读取、侧栏预览、跨会话搜索与本地 RAG 检索；输出毫秒结果，并用宽松预算阻止秒级灾难退化，不改变现有 JSON 存储格式。
 - 工程质量门禁：Rust 源码统一 `rustfmt`；`verify:all` 纳入 `cargo fmt --check` 与严格 Clippy；CI 增加官方 npm 生产依赖审计、Rust advisory job 与 Dependabot 更新配置。
+- 发布验证：完整源码门禁、Rust 104 项测试与严格 Clippy 全绿；3.3.0 的 MSI、NSIS、portable 产物门禁通过。旧显示名 3.2.0 → Links 3.3.0 的覆盖升级在四种场景（旧版未运行 / 旧版运行中 / 全新安装 / 同版本重装）各 10 项断言全过，每次都只剩一条卸载条目、一个安装目录、一个厂商键与指向新 exe 的快捷方式，应用数据原地保留。全新 portable 隔离副本的 `phase=full` 以及关闭重启后的 `phase=restore` 均通过，恢复会话为 `Peter + Joe 验收群-quiet`。
 
 ## 3.2.0 - 2026-08-19
 

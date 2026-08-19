@@ -1,4 +1,4 @@
-# 发布检查清单（Links v3.2.x）
+# 发布检查清单（Links v3.3.x）
 
 本文件是打包发布前的手动核对清单。自动化验证见 `npm run verify:all`；本清单覆盖自动化测不到的人工项（安装、升级、真实模型调用）。
 
@@ -13,6 +13,24 @@
 > **2026-08-18 3.1.0 第二轮 release 真身验收通过**（`X:\codex-live-acceptance-3.1.0-20260818-163854` 全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 覆盖接口保存、复制、草稿、引用、编辑重发、稳定分支隔离/重载、生成中上滑锚定、自然群聊与安静模式；关闭应用并使用同一隔离目录重启后，`phase=restore` 正确恢复 `Release-3.1.0-quiet`。
 >
 > **2026-08-19 3.2.0 release 真身验收通过**（`X:\codex-live-acceptance-3.2.0-20260819-000603` 全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 覆盖接口保存、复制、草稿、引用、编辑重发、稳定分支隔离/重载、生成中上滑锚定、自然群聊与安静模式；关闭应用并使用同一隔离目录重启后，`phase=restore` 正确恢复 `Release-3.2.0-quiet`。隔离数据目录保持 data version 3，未引入不可回滚的数据格式变化。
+>
+> **2026-08-19 3.3.0 release 真身验收通过**（`app/src-tauri/target/live-acceptance-3.3.0-final` 全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 与关闭重启后的 `phase=restore` 均通过，恢复 `Peter + Joe 验收群-quiet`；窗口标题已是 `Links`。同轮另有改名后的覆盖升级实测（四种场景 × 10 项断言），详见「八、升级与数据迁移」。
+
+
+## 3.3.0 命名与质量门禁发布收口
+
+- [x] `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 统一为 3.3.0；数据格式版本保持 v3（改名不触碰数据结构）。
+- [x] `npm run verify:all` 与 `cargo test` 全绿（含新增的 `verify:accessibility`、`verify:performance` 与 `cargo fmt --check`）：前端 61 项单测、26 项特性检查、`ACCESSIBILITY_SMOKE_OK 67 buttons 32 controls 11 dialogs`、mock E2E、12 项人格评测、`RELEASE_METADATA_OK v3.3.0 manifests icons csp nsis-rename-hook docs`、Rust 104 项测试与严格 Clippy `-D warnings`。性能基线：1,000 条 `history_load 2.95ms / sidebar 0.00ms / search 4.48ms / rag 2.96ms`，10,000 条 `history_load 31.92ms / sidebar 0.07ms / search 41.23ms / rag 35.13ms`。
+- [x] 3.3.0 NSIS、MSI、portable 构建与 `npm run release:verify -- --artifacts` 产物门禁通过，产物文件名为 `Links_3.3.0_*`：
+  - MSI：7,323,648 bytes，SHA-256 `b151c3eb6031b96a5a9a65d3129245eff162cd1966e5102bb1d8528670b3ceca`。
+  - NSIS：4,857,706 bytes，SHA-256 `875fc730c0933e2d69e76a39104ecbaf2618bd8198dab233ee6704e0e49da407`。
+  - portable：7,018,130 bytes，SHA-256 `d2a050b8d9bf7005147728f0f541d5d04411d857f2eab4e11b645cf2c7dec7df`；zip 内 exe、`portable.txt` 与说明文件齐全。
+  - 注意：`tauri build` 每次都会给 exe 补写 bundle 类型信息并触发重编译，产物不可字节复现——升级验证与真身验收必须针对本次记录的这一份产物跑，重新构建一次哈希就变。本轮先改完全部构建输入（含 `package.json` 的 `verify:scripts`）再统一 `release:build`，产物门禁的「安装包早于应用源码」断言正是这样发现过一次陈旧产物。
+  - 另注：NSIS 装出来的 exe 与 portable/`target/release` 里的 exe 哈希不同，但只差 3 个字节——`__TAURI_BUNDLE_TYPE_VAR_` 后的标记（安装版 `NSS`、便携版 `UNK`，Tauri 在每个 bundler 前打标、打完还原）。两者是同一次编译的同一个二进制，不要当成构建不一致。
+- [x] 旧显示名 3.2.0 → Links 3.3.0 覆盖升级验证通过（见「八、升级与数据迁移」；需要新增的 NSIS preinstall hook 才成立）。
+- [x] 全新隔离目录完成 release 真身 `phase=full`；关闭应用、同目录重启后 `phase=restore` 通过。`app/src-tauri/target/live-acceptance-3.3.0-final` 全新 portable 解压副本 + 独立 WebView2 profile + 本地 mock 模型；窗口标题为 `Links`；`phase=full` 覆盖接口保存（Key 留空保留、固定保存区）、临时开场白动作、复制 Toast、草稿、引用、编辑重发、分支隔离/重载/返回主线、生成中保留草稿与上滑锚定、自然群聊（2 条回复、机械 `@` 为 0）与「更安静」点名回应；重启后 `phase=restore` 恢复 `Peter + Joe 验收群-quiet`。隔离数据目录保持 data version 3，Key 落 `secrets.dat`。
+
+
 
 ## 3.2.0 IM 体验发布收口
 
@@ -144,7 +162,7 @@
 ## 八、升级与数据迁移
 
 - [x] 从 1.1.0 覆盖升级到 3.0.0：旧角色、人设、权重、预算、会话、记忆与资料库均保留（2026-08-18 NSIS 实装已验）。
-- [ ] **改名为 Links 后首次发版必验**：从旧显示名版本（3.2.0「角色剧场」）覆盖升级——identifier `com.character.theater` 未变，需确认 NSIS 认出旧安装而不是并存两份，安装目录与开始菜单/桌面快捷方式改名后无旧名残留，数据目录 `CharacterTheater/data` 沿用、会话与 Key 无损；便携包解压覆盖同理。
+- [x] **改名为 Links 后首次发版必验**：从旧显示名版本（3.2.0「角色剧场」）覆盖升级。注意 Tauri 的 NSIS 安装识别键是 **PRODUCTNAME + MANUFACTURER，不是 identifier**——`com.character.theater` 没变并不能让新包认出旧安装。无 hook 实测确认会并存两份（两条卸载条目、两个安装目录、旧名快捷方式仍指向旧 exe），仅数据目录安全。3.3.0 新增 `src-tauri/nsis-hooks.nsh` 的 `NSIS_HOOK_PREINSTALL`：枚举旧厂商键 `Software\Character Theater` 的子键拿到旧安装位置（不写旧名字面量，文件保持纯 ASCII），静默卸载旧版并清掉残留的 `uninstall.exe`、目录、卸载条目与厂商键。四种场景各 10 项断言全过：旧版未运行升级、**旧版运行中**升级（旧卸载器静默 kill 进程，1.4s 完成不挂起）、全新安装、同版本重装；每次都只剩一条 `Links 3.3.0` 卸载条目、一个 `%LOCALAPPDATA%\Links`、一个 `Software\Links`、两个指向新 exe 的 `Links.lnk`，且 `CharacterTheater/data` 原地保留（5 个角色、升级前写入的标记文件、data version 3）。MSI 侧 `upgradeCode` 未变，本就按主版本升级识别。便携包不涉及注册表。
 - [x] 旧 `deepseek_key.txt` 迁移逻辑仍可重入（1.0 已验）。
 - [x] 旧会话无 `attachments` 字段时仍可正常加载。
 - [x] 旧会话毫秒时间戳在加载时自动归一化为秒（无需手工迁移，见 1.9.0 修复项）。

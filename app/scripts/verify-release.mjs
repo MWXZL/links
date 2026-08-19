@@ -23,11 +23,20 @@ assert.ok(tauri.app.security.csp && tauri.app.security.csp !== "null");
 for (const icon of tauri.bundle.icon) {
   assert.ok(fs.existsSync(path.join(root, "src-tauri", icon)), `缺少图标: ${icon}`);
 }
+// 改名迁移：Tauri 的 NSIS 安装识别看 PRODUCTNAME + MANUFACTURER，不看 identifier，
+// 所以装 Links 前必须由 preinstall hook 卸掉旧显示名安装，否则两份并存。
+const installerHooks = tauri.bundle.windows?.nsis?.installerHooks;
+assert.equal(installerHooks, "nsis-hooks.nsh", "NSIS 未挂载改名迁移 hook");
+const hookSource = read(path.join("src-tauri", installerHooks));
+assert.match(hookSource, /!macro\s+NSIS_HOOK_PREINSTALL/, "hook 缺少 NSIS_HOOK_PREINSTALL");
+assert.match(hookSource, /Software\\Character Theater/, "hook 未清理旧显示名的厂商键");
+assert.doesNotMatch(hookSource, /[^\x00-\x7F]/, "hook 必须保持纯 ASCII（旧显示名靠枚举子键拿到，不写字面量）");
+
 const appReadme = read("README.md");
 assert.doesNotMatch(appReadme, /API Key.*明文保存/);
 assert.doesNotMatch(appReadme, /正式版将迁移到系统安全凭据存储/);
 assert.ok(fs.existsSync(path.join(root, "CHANGELOG.md")));
-console.log(`RELEASE_METADATA_OK v${pkg.version} manifests icons csp docs`);
+console.log(`RELEASE_METADATA_OK v${pkg.version} manifests icons csp nsis-rename-hook docs`);
 
 if (process.argv.includes("--artifacts")) {
   const bundleDir = path.join(root, "src-tauri", "target", "release", "bundle");
@@ -51,7 +60,7 @@ if (process.argv.includes("--artifacts")) {
       newestInput = Math.max(newestInput, stat.mtimeMs);
     }
   };
-  for (const input of ["index.html", "package.json", "src", "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json", "src-tauri/src", "src-tauri/icons", "characters/examples.json"]) scanInput(input);
+  for (const input of ["index.html", "package.json", "src", "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json", "src-tauri/nsis-hooks.nsh", "src-tauri/src", "src-tauri/icons", "characters/examples.json"]) scanInput(input);
   walk(bundleDir);
   assert.ok(artifacts.some((file) => file.toLowerCase().endsWith(".exe")), "缺少 NSIS EXE");
   assert.ok(artifacts.some((file) => file.toLowerCase().endsWith(".msi")), "缺少 MSI");
