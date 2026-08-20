@@ -1,4 +1,4 @@
-# 发布检查清单（Links v3.3.x）
+# 发布检查清单（Links v3.4.x）
 
 本文件是打包发布前的手动核对清单。自动化验证见 `npm run verify:all`；本清单覆盖自动化测不到的人工项（安装、升级、真实模型调用）。
 
@@ -18,6 +18,22 @@
 >
 > **2026-08-19 3.3.2 真身上复验两个长期条件项**（同一个便携隔离副本 + 独立 WebView2 profile + CDP）：外部 embedding 重建索引 **22 项全过**（`scripts/verify-embedding-reindex.cjs`，真实 `BAAI/bge-m3`），发图的 `image_url` 多模态路径**应用侧 21 项全过**（`scripts/verify-vision-image.cjs`，不需要任何 Key）。详见下方「四、聊天体验冒烟」与「五、新功能冒烟」里的对应条目。至此公开分发前的外部条件只剩三样：**一个有余额且带视觉模型的账号**（用来确认厂商侧真能看懂图）、受信任签名、上传与更新器托管。顺带在真身上挖出并修掉一个真 bug：视觉白名单漏了 GLM-\*V 与 Omni 两系（见 CHANGELOG `Unreleased`）。
 
+> **2026-08-20 3.4.0 真身验收通过**（`app/src-tauri/target/live-acceptance-3.4.0-final`，最终产物的全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 与关闭重启后的 `phase=restore` 均通过。本轮新增一项真身门禁「图标几何」（`scripts/verify-icons-live.mjs`），因为这一版换了图标库主版本，而空几何是编译与交互双双测不出来的失败模式。公开分发前的外部条件仍是三样：**一个有余额且带视觉模型的账号**、受信任签名、上传与更新器托管——其中更新器托管现在卡在「仓库是私有的，GitHub Releases 的资产匿名拿不到」这个岔路口，需要一次拍板。
+
+## 3.4.0 参数复验与依赖大扫除发布收口
+
+- [x] `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 统一为 3.4.0。**本轮没有数据格式变化**（`data_version` 仍是 4），所以不需要 3.3.2 那样的迁移演练；升级路径就是普通覆盖安装。
+- [x] `npm run verify:all` 与 `cargo test` 全绿：前端 65 项单测、31 项特性检查、可访问性 67 按钮 / 32 控件 / 11 弹窗、性能基线（1k / 10k 规模）、严格 Clippy `-D warnings`、Rust **111 项**测试、`RELEASE_METADATA_OK v3.4.0`。
+- [x] 3.4.0 NSIS、MSI、portable 构建与 `npm run release:verify -- --artifacts` 产物门禁通过，产物文件名为 `Links_3.4.0_*`：
+  - MSI：7,319,552 bytes，SHA-256 `7c377812ab304f44f03ed8a981a0a161249c588e1c33c1734f114057ff335fa3`。
+  - NSIS：4,856,212 bytes，SHA-256 `ba9a30621be1aa28182931407146e53f4405ad7b08de5225f9f8e33c2d548de2`。
+  - portable：7,009,947 bytes，SHA-256 `6850998b24a5dc934256b24db242179ccc8819d2aa326e6111fa74f2247b421f`；`PORTABLE_CONTENT_OK`。
+  - **本轮构建了两次，发布的是第二次的产物**：第一次构建完成后决定把新的图标真身探针纳入 `verify:scripts`，那要改 `package.json`——而 `package.json` 在 `verify-release.mjs` 的产物新鲜度扫描列表里，于是旧产物立刻被判为「早于应用源码」。这条断言就是为这种情况写的（3.3.0 那轮踩过「构建完才动 `package.json`」的坑），本轮按它的指示重新构建，没有把旧包拿去发。
+- [x] 真身验收在**最终产物**上重跑（`src-tauri/target/live-acceptance-3.4.0-final` 全新解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 覆盖接口保存与 Key 留空、临时开场白动作、复制 Toast、草稿、引用、编辑重发、分支隔离/重载/返回主线、生成中保留草稿与上滑锚定、自然群聊（2 条回复、机械 `@` 为 0）、安静模式点名回应；`phase=restore` 正确恢复 `Peter + Joe 验收群-quiet`。
+  - restore 这一轮的关闭动作是**强杀**（`graceful close timed out`，因为图标探针占着同一个 CDP 目标），重启后会话照样恢复——比优雅关闭更强的持久化证据。
+- [x] **新增一项真身门禁：图标几何**（`scripts/verify-icons-live.mjs`，纳入 `verify:scripts` 语法门禁）。本版换了图标库主版本（`lucide` 0.544 → 1.31），而「图标名还在导出、类型也对、几何路径空了」这种失败 `tsc` 查不出来、交互验收也测不出来（按钮照样能点，只是看不见）。在 3.4.0 真身上实测 **71 个 svg / 208 个几何子节点 / 22 种图标、零空壳**，子节点标签只有 `circle`/`path`/`rect`。
+  - 覆盖边界写在脚本注释里，别读成「36 个图标全验过」：它统计当前页面上实际渲染出来的那些。库级几何失效会让所有图标一起变空壳（这个样本足以否证），单个图标名被删或改名会在 `tsc` 编译 `ui/icons.ts` 的 import 时就报错（到不了这里）；真正落在缝里的只剩「偏偏那一个图标的几何空了」。
+- [ ] **本机覆盖安装（3.3.2 → 3.4.0）待定**：这一步会动用户正在用的那份安装与真实数据，且本轮没有数据迁移、没有新功能，装不装取决于你想不想现在就用上这些修复（视觉白名单补漏对「选了 GLM-*V / GPT-5 却发不了图」是实打实的行为差异）。要装就沿用 3.3.2 那轮的纪律：先 `scripts/install-state.cjs` 存快照与人设备份，再 `Links_3.4.0_x64-setup.exe /S`，启动一次后按 PID 优雅关闭（**本机已装 exe 同名，全程不能 `taskkill /IM`**）。
 
 ## 3.3.2 迁移收尾发布收口
 

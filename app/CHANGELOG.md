@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 3.4.0 - 2026-08-20
+
+没有新界面。本版全是「拿真实环境把当初拍下的参数和判定表打回重做」，外加一次依赖大扫除。三条主线：智能编排的沉默阈值第一次用真实 embedding 量过并重标（0.6 → 0.725，此前等于没开这个功能）；视觉白名单两轮补漏（GLM-*V 与 Omni 两系、GPT-5 全族），这类漏判的后果是静默降级成文字说明而不是报错，所以只读代码看不出来；Dependabot 当时开着的 8 个 PR 全部落地，含 vite 8 / TypeScript 7 / lucide 1 三个主版本，另有安全公告 RUSTSEC-2026-0258 对应的 h2 0.4.16。两个从 v2.0 挂到现在的条件项（外部 embedding 重建索引、发图 image_url 多模态路径）也在 3.3.2 真身上复验完成，复验脚本已纳入门禁。
 
 - 智能编排语义参数按真实 embedding 重新校准（README「勿忘」挂了很久的那条至此结清）：`FLOW_RELATIVE_CUT` 0.6 → **0.725**。2026-08-13 那次只证明了「词面 n-gram 无区分度」，语义路径的两个阈值是照着一般 embedding 分布拍的、从未在真实模型上量过。这次用 SiliconFlow 免费的 `BAAI/bge-m3`（1024 维）量了 8 个互不相交话题 × 2 段近况共 16 个场景，语料构造方式与 `member_texts`（该成员最近 3 条用空格连接）一致、请求形状与 `ai.rs::fetch_embeddings` 逐字一致：
   - **语义路径确实有区分度**：同话题余弦中位 0.615、跨话题 0.421（对比词面 n-gram 的「两者中位都是 0」）。
@@ -28,6 +30,8 @@
   - 门禁：`verify:all` 全绿（`1793 modules transformed`、前端 65 项、31 项特性检查、可访问性 67 按钮 / 32 控件 / 11 弹窗、mock E2E、人格评测 12 例、发布元数据 v3.3.2），`npm audit --omit=dev` 0 个漏洞。
   - 这 3 条加上上一条的 5 个 Rust 升级，就是 Dependabot 当时开着的全部 8 个 PR；版本落到 `master` 后由 Dependabot 自行关闭，不需要 `gh` 或 PAT 去点。
 - 安全依赖：`h2` 0.4.15 → 0.4.16（RUSTSEC-2026-0258，`h2 unbounded empty DATA frames`，公告日期 2026-08-17）。这是 `reqwest`/`hyper` 的传递依赖，只改 `Cargo.lock` 里 h2 那一条（版本 + checksum，依赖表逐字未变），不动任何 `Cargo.toml`。首次真实 CI 的 `security-audit` 就是被这一条判红的：同批还有 19 条 `unmaintained`/`unsound`（GTK3 绑定、`unic-*`、`ttf-parser`、`event-listener`），但那些是 allowed warnings 不致失败，`error: 1 vulnerability found!` 指的只有 h2。
+
+- 发版时新增 `scripts/verify-icons-live.mjs`（纳入 `verify:scripts` 语法门禁）：连上 release 真身的 WebView2，统计每个 `svg.ui-icon` 的几何子节点，判据是**零空壳**。加这条正是因为本版换了图标库主版本——「图标名还在导出、类型也对、几何路径空了」这种失败编译不报错，交互验收也测不出来（按钮照样能点，只是看不见）。3.4.0 产物上实测 **71 个 svg / 208 个几何子节点 / 22 种图标**，子节点标签只有 `circle`/`path`/`rect`。它统计的是当前页面上实际渲染出来的图标，脚本注释里写明了这条覆盖边界：库级几何失效会让所有图标一起变空壳，这个样本足以否证；单个图标名被删或改名则在 `tsc` 编译 import 时就报错，到不了这里。
 
 ## 3.3.2 - 2026-08-19
 
