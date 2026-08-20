@@ -1,7 +1,25 @@
-# 三平台构建流水线（v2.2）：
+# Windows 构建流水线：
 # - 所有 push / PR 跑完整门禁（前端 verify:all + 后端 cargo test）
-# - 打 v* 标签或手动触发时额外产出三平台安装包并上传为构件
-# 本仓库尚未配置远端时此文件不生效；推送到 GitHub 后自动启用。
+# - 打 v* 标签或手动触发时额外产出 Windows 安装包与便携包并上传为构件
+#
+# 【2026-08-21 决定：macOS 与 Linux 已冻结，只专注 Windows】
+# 冻结的是**构建目标**，不是代码——`tauri.conf.json` 的 `bundle.targets` 仍是 "all"
+# （它按宿主平台取有效目标，在 Windows 上就等于 nsis + msi），Rust 侧也没有加任何
+# Windows-only 的 `cfg`。所以这是个可逆的范围收缩，不是平台锁定。两条理由：
+#   1. 唯一实际发布的产物只有 Windows 三件套（见 README「运行已编译的 release」）。
+#      macOS 的 `.dmg`/`.app` 与 Linux 的 `.AppImage`/`.deb` 从来没有在本机构建过、
+#      也从来没有真正发过（`app/RELEASE.md` 二、构建产物那节原样记着）——矩阵在为
+#      两个不发布的平台付钱。
+#   2. 私有仓库的 Actions 分钟是计费的，倍率 Linux 1× / Windows 2× / **macOS 10×**。
+#      三平台矩阵里 macOS 那一条就吃掉大半额度，而它守的正是那个不发布的平台。
+#
+# 解冻是两步（原样在 git 历史里：`git show 69b2446:.github/workflows/build.yml`）：
+#   ① 把下面 matrix 的 `os` 补回 `macos-latest` / `ubuntu-22.04`；
+#   ② 把「Linux 系统依赖（WebKitGTK）」步骤和 dmg / app / appimage / deb 四条构件
+#      路径加回来。那个 apt 步骤是**删掉**而不是留成死代码的：它挂着
+#      `if: runner.os == 'Linux'`，在只有 Windows 的矩阵下永远不执行，包名和
+#      WebKitGTK 版本会悄悄过期而没人发现。
+# 各步骤上的 `runner.os == 'Windows'` 守卫是**故意留着**的——解冻后它们仍然正确。
 name: build
 
 on:
@@ -16,20 +34,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-22.04]
+        # 冻结中：解冻时补回 macos-latest / ubuntu-22.04（见文件头）
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
-
-      - name: Linux 系统依赖（Tauri v2 / WebKitGTK 4.1）
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
-        working-directory: .
 
       - uses: actions/setup-node@v4
         with:
@@ -75,13 +87,12 @@ jobs:
           path: |
             app/src-tauri/target/release/bundle/msi/*.msi
             app/src-tauri/target/release/bundle/nsis/*.exe
-            app/src-tauri/target/release/bundle/dmg/*.dmg
-            app/src-tauri/target/release/bundle/macos/*.app
-            app/src-tauri/target/release/bundle/appimage/*.AppImage
-            app/src-tauri/target/release/bundle/deb/*.deb
             app/src-tauri/target/release/bundle/portable/*.zip
           if-no-files-found: error
 
+  # 这个 job 留在 ubuntu 上，和上面的平台冻结**不矛盾**：`cargo audit` 只读
+  # `Cargo.lock`，与目标平台无关，跑哪个 runner 结果都一样，而 Linux 是 1× 倍率、
+  # Windows 是 2×。这里选 runner 是为了省钱，不是为了支持 Linux。
   security-audit:
     runs-on: ubuntu-22.04
     defaults:

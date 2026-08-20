@@ -151,8 +151,8 @@
 
 - [x] `npm run release:build` 成功产出 Windows 安装包与便携包（3.0.0）。
   - Windows：NSIS `.exe` 安装包 + MSI + `portable.zip`（便携版，解压即用）。
-  - macOS：`.dmg` / `.app`（未在本机构建）。
-  - Linux：`.AppImage` / `.deb`（未在本机构建）。
+  - macOS：`.dmg` / `.app`（未在本机构建；**2026-08-21 起已从 CI 矩阵冻结**，见 `build.yml` 文件头）。
+  - Linux：`.AppImage` / `.deb`（未在本机构建；**2026-08-21 起已从 CI 矩阵冻结**，见 `build.yml` 文件头）。
 - [x] 安装包体积合理；`npm run release:verify -- --artifacts` 通过（含 sha256 与时间戳校验）。
 - 3.0.0 MSI：7,319,552 bytes，SHA-256 `02bf5c263327dfc45fdcbe70809976b42891d05dc5a07afe88366141a935289d`。
 - 3.0.0 NSIS：4,838,585 bytes，SHA-256 `f4c654af6a444cf259a132fccd4bff4d2ec062323bf9cb8f94508027823b3fcf`。
