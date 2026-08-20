@@ -473,6 +473,28 @@ fn similarity(a: &str, b: &str) -> f32 {
     }
 }
 
+/// 防复读护栏的门槛。**和 `CONSOLIDATE_SIMILARITY` 用的是同一个 `similarity`，但这里
+/// 它是对的判据**——记忆去重问的是「说的是不是同一件事」（字面重合答不了），这里问的
+/// 是「这句话是不是又发了一遍」，那正好就是字面重合本身。别因为那边的结论把这边也「修」了。
+///
+/// 2026-08-21 用群聊口气的短句量了 23 对（`repetition_guard_threshold_has_a_real_gap`
+/// 打印全表，`cargo test repetition_guard -- --nocapture`）：
+///
+/// - 逐字/近逐字复读（必须拦）**0.600–1.000**：最低的一对是给自己那句续个笑声，
+///   「笑死我了」⇄「笑死我了哈哈」0.600。
+/// - 换句话说的复读（想拦但拦不到）0.154–0.500。
+/// - **对抗组**（同一角色、字面很近、内容不同，绝不能拦）0.333–**0.500**：
+///   「笑死我了」⇄「气死我了」0.500、「那你去问问乔」⇄「那你去问问布莱恩」0.500、
+///   「我去拿瓶啤酒」⇄「我去拿瓶可乐」0.429。
+/// - 正常的不同发言 **0.000**（中文短句之间几乎没有共享二元组）。
+///
+/// 所以这里**有**一条干净的缝：负例最高 0.500、正例最低 0.600。原先写在行内的 0.76
+/// 落在缝的上方，漏掉「续个笑声再发一遍」这种最廉价的循环形态。取 **0.55**——缝的中点，
+/// 两侧各留 10% 余量。往上调回 0.76 只是把这一类重新放行；往下调到 0.5 以内就会开始
+/// 误拦对抗组，而误拦的后果是该角色本轮被**静默跳过**（用户看不到任何提示）。
+/// 换句话说的复读拦不到是**已知取舍**：这条判据跑在群聊主路径上，不能发网络请求。
+const SELF_REPEAT_SIMILARITY: f32 = 0.55;
+
 /// 群聊防复读护栏 v2：只防「一个人多次发重复消息」。
 /// 跟别人复读永远放行（复读机式玩梗不设限、也不假设有多少成员参与）；
 /// 只在发言者与**自己**的近期发言雷同时拦截——失控循环在有限成员下
@@ -482,7 +504,7 @@ pub fn is_self_repetition(candidate: &str, own_recent: &[String]) -> bool {
     let c = normalize(candidate);
     own_recent
         .iter()
-        .any(|r| similarity(&c, &normalize(r)) > 0.76)
+        .any(|r| similarity(&c, &normalize(r)) > SELF_REPEAT_SIMILARITY)
 }
 
 pub fn chunk_text(text: &str, chunk_chars: usize, overlap: usize) -> Vec<String> {
@@ -576,8 +598,26 @@ pub fn dense_cosine(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// 混合检索：块的稠密向量与当前 embedding 源一致时用稠密余弦（阈值 0.15），
-/// 否则回退本地 n-gram 稀疏余弦（阈值 0.03）。重建索引后同一角色的块全部同源，
+/// 稀疏（本地 n-gram）路径的命中门槛。2026-08-21 用 8 块分属 4 个话题的中文资料
+/// × 7 个查询量过（`sparse_retrieval_threshold_blocks_offtopic_queries`）：
+/// **资料里压根没有答案的查询，8 块一个都过不了线**（榜首 0.000）——这是这条门槛
+/// 最重要的作用，它拦住的是「问了无关的事却往提示词里塞资料」。
+/// 相关块最低 0.048、不相关块最高 0.058，**两者在边缘处是交叠的**，所以这个数
+/// 往上调（比如 0.05）会先丢掉真正相关的块。0.03 留着不动。
+const RETRIEVE_SPARSE_MIN: f32 = 0.03;
+
+/// 稠密（外部 embedding）路径的命中门槛。**这个数很可能从不生效，但还没量过**：
+/// 3.4.0 在真实 `BAAI/bge-m3` 上量到跨话题余弦中位 0.421、下限约 0.28（见
+/// `FLOW_SEMANTIC_FLOOR` 那段），若检索侧的 query↔chunk 分布也在这个尺度上，
+/// 那么 0.15 低于该模型的余弦下限 → 任何查询都会有 `limit` 块过线，包括资料里
+/// 完全没有答案的查询。后果是同一个功能在两种向量源下行为相反：本地 n-gram 下
+/// 问无关的事**一块都不注入**（上面那条已量），换成外部 embedding 后照样注入满额。
+/// 证实它需要一个有余额的 embeddings 账号（手上的 SiliconFlow Key 已 402），
+/// 所以现在只把结论写在这里而不改数——没量过就调，正是要避免的事。
+const RETRIEVE_DENSE_MIN: f32 = 0.15;
+
+/// 混合检索：块的稠密向量与当前 embedding 源一致时用稠密余弦（`RETRIEVE_DENSE_MIN`），
+/// 否则回退本地 n-gram 稀疏余弦（`RETRIEVE_SPARSE_MIN`）。重建索引后同一角色的块全部同源，
 /// 两种得分混排只出现在「刚切换接口还没重建」的过渡期。
 pub fn retrieve_hybrid(
     query: &str,
@@ -601,9 +641,9 @@ pub fn retrieve_hybrid(
                 Some(qd)
                     if !source.is_empty() && c.vector_source == source && !c.dense.is_empty() =>
                 {
-                    (dense_cosine(qd, &c.dense), 0.15)
+                    (dense_cosine(qd, &c.dense), RETRIEVE_DENSE_MIN)
                 }
-                _ => (cosine(&q, &c.vector), 0.03),
+                _ => (cosine(&q, &c.vector), RETRIEVE_SPARSE_MIN),
             };
             if score > min {
                 Some(RetrievalHit {
@@ -1338,6 +1378,193 @@ mod tests {
             retrieve_hybrid("红茶", None, "", "c", &chunks, &docs, 3).len(),
             1
         );
+    }
+    /// 防复读门槛的实测表。`cargo test repetition_guard -- --nocapture` 看全表。
+    /// 判据不是「某个具体分数是多少」，而是**四组之间的相对关系**：真复读整组高于
+    /// 门槛、字面近但内容不同的整组低于门槛，且两者之间留得下余量。
+    #[test]
+    fn repetition_guard_threshold_has_a_real_gap() {
+        // 逐字/近逐字又发一遍——必须拦。最低那对是「给自己续个笑声」。
+        let verbatim = [
+            ("哈哈哈这也太离谱了", "哈哈哈这也太离谱了！"),
+            ("那必须的啊兄弟", "那必须的啊，兄弟"),
+            ("我也是这么想的", "我也是这么想的呀"),
+            ("笑死我了", "笑死我了哈哈"),
+        ];
+        // 同一角色、字面很近、内容不同——绝不能拦（误拦=该角色本轮被静默跳过）。
+        let adversarial = [
+            ("我去拿瓶啤酒", "我去拿瓶可乐"),
+            ("周三我有空", "周四我有空"),
+            ("我觉得可以", "我觉得不行"),
+            ("那你去问问乔", "那你去问问布莱恩"),
+            ("我猜是三十块", "我猜是五十块"),
+            ("笑死我了", "气死我了"),
+            ("这个我同意", "这个我反对"),
+            ("等我五分钟", "等我十分钟"),
+        ];
+        // 换句话说的复读：想拦但拦不到，已知取舍（主路径不发网络请求）。
+        let paraphrase = [
+            ("哈哈哈这也太离谱了", "哈哈哈这真是太离谱了"),
+            ("我觉得这主意不错", "我感觉这主意挺好的"),
+            ("那我先去拿瓶啤酒", "我去拿瓶啤酒先"),
+            ("你说得对我完全同意", "你说的没错我完全赞同"),
+            ("这事儿听着就不靠谱", "这事听起来一点都不靠谱"),
+            ("我早就跟你说过了吧", "我不是早就跟你说过了嘛"),
+        ];
+        // 正常的不同发言：中文短句之间几乎没有共享二元组，实测全 0。
+        let normal = [
+            ("那我先去拿瓶啤酒", "我去看会儿电视"),
+            ("笑死我了", "别闹了正经点"),
+            ("我觉得这主意不错", "这事儿听着就不靠谱"),
+            ("哈哈哈这也太离谱了", "所以你到底打算怎么办"),
+            ("我也是这么想的", "我完全不同意你"),
+        ];
+        let measure = |pairs: &[(&str, &str)]| -> Vec<f32> {
+            pairs
+                .iter()
+                .map(|(a, b)| similarity(&normalize(a), &normalize(b)))
+                .collect()
+        };
+        let report = |label: &str, pairs: &[(&str, &str)], scores: &[f32]| {
+            for ((a, b), s) in pairs.iter().zip(scores) {
+                println!("REPEAT_GUARD {label} {s:.3} {a} | {b}");
+            }
+        };
+        let (v, adv, para, norm) = (
+            measure(&verbatim),
+            measure(&adversarial),
+            measure(&paraphrase),
+            measure(&normal),
+        );
+        report("verbatim", &verbatim, &v);
+        report("adversarial", &adversarial, &adv);
+        report("paraphrase", &paraphrase, &para);
+        report("normal", &normal, &norm);
+        let lo = |s: &[f32]| s.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = |s: &[f32]| s.iter().copied().fold(0.0f32, f32::max);
+        println!(
+            "REPEAT_GUARD ranges verbatim {:.3}-{:.3} adversarial {:.3}-{:.3} paraphrase {:.3}-{:.3} normal {:.3}-{:.3} threshold {SELF_REPEAT_SIMILARITY}",
+            lo(&v),
+            hi(&v),
+            lo(&adv),
+            hi(&adv),
+            lo(&para),
+            hi(&para),
+            lo(&norm),
+            hi(&norm)
+        );
+
+        // 真复读整组必须过线——包括最低的那对（0.600），这正是原来的 0.76 漏掉的一类。
+        for ((a, b), s) in verbatim.iter().zip(&v) {
+            assert!(
+                *s > SELF_REPEAT_SIMILARITY,
+                "逐字复读没被拦：{a} ⇄ {b} = {s}"
+            );
+        }
+        // 字面近但内容不同的整组必须不过线；这一组比上一组更重要（误拦是静默的）。
+        for ((a, b), s) in adversarial
+            .iter()
+            .chain(normal.iter())
+            .zip(adv.iter().chain(&norm))
+        {
+            assert!(
+                *s <= SELF_REPEAT_SIMILARITY,
+                "内容不同的一对被误判成复读：{a} ⇄ {b} = {s}"
+            );
+        }
+        // 缝真的存在，且门槛落在缝里而不是缝的某一边。
+        let (neg_max, pos_min) = (hi(&adv).max(hi(&norm)), lo(&v));
+        assert!(
+            neg_max < pos_min,
+            "两组已经交叠（负例最高 {neg_max} ≥ 正例最低 {pos_min}），这条判据不再可用，别调数——改判据"
+        );
+        assert!(
+            neg_max < SELF_REPEAT_SIMILARITY && SELF_REPEAT_SIMILARITY < pos_min,
+            "门槛 {SELF_REPEAT_SIMILARITY} 掉出缝外（缝是 {neg_max}–{pos_min}）"
+        );
+        // 释义级复读拦不到：写成断言而不是注释，免得哪天默默变了没人知道。
+        assert!(
+            hi(&para) <= SELF_REPEAT_SIMILARITY,
+            "释义级复读现在能拦住了（最高 {}）——如果是有意改的，请更新上方文档",
+            hi(&para)
+        );
+    }
+    /// 稀疏检索门槛的实测：**资料里没有答案的查询，一块都不该过线**。
+    /// `cargo test sparse_retrieval -- --nocapture` 看每个查询的过线数与榜首分。
+    #[test]
+    fn sparse_retrieval_threshold_blocks_offtopic_queries() {
+        let texts = [
+            "咖啡豆的烘焙程度分为浅烘、中烘和深烘，浅烘保留更多果酸，深烘则带出焦糖与巧克力的风味。",
+            "手冲咖啡的水温一般控制在九十二到九十六摄氏度之间，粉水比常用一比十五。",
+            "报销流程：员工在系统提交发票后，由直属主管在三个工作日内审批，财务次月十号统一打款。",
+            "年假规定：入职满一年可享五天带薪年假，满三年起每年增加一天，上限十五天。",
+            "服务器部署在华东二区，数据库每天凌晨三点做一次全量备份，保留三十天。",
+            "接口限流策略为每个令牌每分钟六十次请求，超出后返回四百二十九状态码。",
+            "猫需要定期驱虫，室内猫每三个月一次体内驱虫，疫苗第一年打三针之后每年一针。",
+            "换毛季每天梳毛可以显著减少猫的毛球呕吐，长毛猫建议用针梳配合排梳。",
+        ];
+        let docs = vec![KnowledgeDocument {
+            id: "d".into(),
+            character_id: "c".into(),
+            name: "资料".into(),
+            source_type: "txt".into(),
+            created_at: 0,
+            chunk_count: texts.len(),
+        }];
+        let chunks: Vec<KnowledgeChunk> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| KnowledgeChunk {
+                id: format!("x{i}"),
+                document_id: "d".into(),
+                character_id: "c".into(),
+                ordinal: i,
+                text: (*t).to_string(),
+                vector: embed(t),
+                dense: vec![],
+                vector_source: String::new(),
+            })
+            .collect();
+        // (查询, 正确答案所在块；None 表示资料里压根没有答案)
+        let cases = [
+            ("手冲咖啡水温多少度合适", Some(1usize)),
+            ("报销要多久能到账", Some(2)),
+            ("年假有几天", Some(3)),
+            ("数据库多久备份一次", Some(4)),
+            ("猫多久驱虫一次", Some(6)),
+            ("公司周末加班怎么算钱", None),
+            ("火星上有生命吗", None),
+        ];
+        for (query, want) in cases {
+            // limit 给足，量的是「有多少块过得了线」而不是「取前几条」。
+            let hits = retrieve_hybrid(query, None, "", "c", &chunks, &docs, texts.len());
+            println!(
+                "SPARSE_RETRIEVAL {query} passed {}/{} top {:.3}",
+                hits.len(),
+                texts.len(),
+                hits.first().map(|h| h.score).unwrap_or(0.0)
+            );
+            match want {
+                Some(idx) => {
+                    assert_eq!(
+                        hits.first().map(|h| h.chunk_id.as_str()),
+                        Some(format!("x{idx}").as_str()),
+                        "「{query}」的榜首不是那块真正回答它的资料"
+                    );
+                    assert!(
+                        hits.len() < texts.len(),
+                        "「{query}」把全部 {} 块都放过线了，门槛等于没设",
+                        texts.len()
+                    );
+                }
+                None => assert!(
+                    hits.is_empty(),
+                    "「{query}」在资料里没有答案，却仍注入了 {} 块：{:?}",
+                    hits.len(),
+                    hits.iter().map(|h| h.score).collect::<Vec<_>>()
+                ),
+            }
+        }
     }
     #[test]
     fn dense_cosine_basics() {
