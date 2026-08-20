@@ -1,4 +1,4 @@
-import type { ChatMode } from "./types";
+import type { ChatMode, ReplyRef } from "./types";
 
 export type SessionKind = Exclude<ChatMode, null>;
 
@@ -47,6 +47,30 @@ export class SessionContext {
   branchLoadSeq = 0;
   branchRenderSeq = 0;
 
+  /**
+   * Cursors that point at messages of the *currently selected* conversation:
+   * the quoted reply draft, the multi-select set, and the in-place edit target.
+   *
+   * These used to be module-level globals in main.ts that a session switch left
+   * untouched, so selecting messages, switching chats, then deleting removed the
+   * new conversation's messages at the old conversation's indices — and saving an
+   * in-place edit wrote the old index into the new chat's array.  They live here
+   * so `beginSession`/`clearSession` cannot forget any of them.
+   */
+  pendingReply: ReplyRef | null = null;
+  multiSelect = false;
+  readonly selected = new Set<number>();
+  editingIndex: number | null = null;
+  editingKind: SessionKind | null = null;
+
+  private resetMessageCursors(): void {
+    this.pendingReply = null;
+    this.multiSelect = false;
+    this.selected.clear();
+    this.editingIndex = null;
+    this.editingKind = null;
+  }
+
   beginSession(kind: SessionKind, id: string): number {
     this.epoch += 1;
     this.mode = kind;
@@ -62,6 +86,7 @@ export class SessionContext {
     this.pendingStreamBubble = null;
     this.activeRequestId = null;
     this.abortGroup = false;
+    this.resetMessageCursors();
     return this.epoch;
   }
 
@@ -79,6 +104,7 @@ export class SessionContext {
     this.renderedDirectEnd = 0;
     this.renderedGroupEnd = 0;
     this.scrollPinned = true;
+    this.resetMessageCursors();
   }
 
   isCurrent(epoch: number, kind: ChatMode, id: string): boolean {
