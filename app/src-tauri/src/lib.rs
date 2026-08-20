@@ -1746,6 +1746,36 @@ fn group_summary_key(group_id: &str, speaker_id: &str, branch_id: Option<&str>) 
         .map(|id| format!("branch:g:{group_id}:{id}:{speaker_id}"))
         .unwrap_or_else(|| format!("{group_id}:{speaker_id}"))
 }
+/// 读摘要表并校正锚点，返回（摘要表, 本会话摘要, 可跳过的已摘要条数）。
+///
+/// 历史被清空/大量删除（长度短于已摘要条数）时摘要锚点已失效，整体重置，
+/// 否则新消息会被当作「已摘要」跳过，模型收到的上下文是空的。
+/// 单聊与群聊此前各写一遍这段，其中群聊那份连上面这条说明都没有——
+/// 合到一处是为了让下一个人改的时候不可能只改一边。
+fn load_summary_anchor(
+    path: &std::path::Path,
+    key: &str,
+    history_len: usize,
+    label: &str,
+) -> Result<
+    (
+        HashMap<String, ConversationSummary>,
+        ConversationSummary,
+        usize,
+    ),
+    String,
+> {
+    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(path)?;
+    let mut existing = summaries.get(key).cloned().unwrap_or_default();
+    if existing.summarized_messages > history_len {
+        summaries.remove(key);
+        let _ = write_json(path, &summaries, label);
+        existing = ConversationSummary::default();
+    }
+    let already = existing.summarized_messages.min(history_len);
+    Ok((summaries, existing, already))
+}
+
 fn branch_summary_prefix(key: &str, id: &str) -> String {
     format!("branch:{key}:{id}")
 }
@@ -2091,16 +2121,8 @@ async fn send_message(
     maybe_capture_memory(&app, &c.id, None, &query)?;
     let summary_key = direct_summary_key(&c.id, branch_id.as_deref());
     let sp = summary_path(&app)?;
-    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&sp)?;
-    let mut existing = summaries.get(&summary_key).cloned().unwrap_or_default();
-    // 历史被清空/大量删除（长度短于已摘要条数）时摘要锚点已失效，整体重置，
-    // 否则新消息会被当作"已摘要"跳过，模型收到的上下文是空的。
-    if existing.summarized_messages > history.len() {
-        summaries.remove(&summary_key);
-        let _ = write_json(&sp, &summaries, "对话摘要");
-        existing = ConversationSummary::default();
-    }
-    let already = existing.summarized_messages.min(history.len());
+    let (mut summaries, existing, already) =
+        load_summary_anchor(&sp, &summary_key, history.len(), "对话摘要")?;
     let (kept, summary, dropped) =
         budget_chat(&history[already..], c.context_budget, &existing.summary);
     let summarized_now = already + dropped;
@@ -2292,15 +2314,9 @@ async fn send_group_message(
         .collect::<Vec<_>>();
     let has_emoji = history.iter().any(|m| contains_builtin_emoji(&m.content));
     let summaries_path = path(&app, "group_summaries.json")?;
-    let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&summaries_path)?;
     let summary_key = group_summary_key(&g.id, &c.id, branch_id.as_deref());
-    let mut existing = summaries.get(&summary_key).cloned().unwrap_or_default();
-    if existing.summarized_messages > history.len() {
-        summaries.remove(&summary_key);
-        let _ = write_json(&summaries_path, &summaries, "群聊摘要");
-        existing = ConversationSummary::default();
-    }
-    let already = existing.summarized_messages.min(history.len());
+    let (mut summaries, existing, already) =
+        load_summary_anchor(&summaries_path, &summary_key, history.len(), "群聊摘要")?;
     let (kept, summary, dropped) =
         budget_group(&history[already..], c.context_budget, &existing.summary);
     if dropped > 0 {
@@ -4252,5 +4268,54 @@ mod command_tests {
                 "判不出来时释义对不许合并"
             );
         });
+    }
+
+    /// 摘要锚点失效后必须整体重置：历史被清空/大量删除时若继续沿用 summarized_messages，
+    /// 新消息会被当作「已摘要」跳过，模型收到的上下文是空的。单聊与群聊共用这段逻辑。
+    #[test]
+    fn stale_summary_anchor_is_reset_and_persisted() {
+        let env = test_env::scoped_data_dir("summary-anchor");
+        let p = env.dir.join("anchors.json");
+        let mut summaries: HashMap<String, ConversationSummary> = HashMap::new();
+        summaries.insert(
+            "k".into(),
+            ConversationSummary {
+                summary: "旧摘要".into(),
+                summarized_messages: 5,
+                updated_at: 1,
+                polished_messages: 3,
+            },
+        );
+        write_json(&p, &summaries, "测试摘要").unwrap();
+
+        // 历史只剩 2 条 < 已摘要 5 条 → 锚点失效，重置且落盘
+        let (map, existing, already) = load_summary_anchor(&p, "k", 2, "测试摘要").unwrap();
+        assert_eq!(existing.summarized_messages, 0, "失效锚点必须归零");
+        assert!(existing.summary.is_empty(), "摘要正文一并清掉");
+        assert_eq!(already, 0, "不得再跳过任何消息");
+        assert!(!map.contains_key("k"), "返回的表里也要移除");
+        let on_disk: HashMap<String, ConversationSummary> = read_json_checked(&p).unwrap();
+        assert!(
+            !on_disk.contains_key("k"),
+            "重置必须落盘，否则下次又读回旧锚点"
+        );
+
+        // 历史仍长于已摘要条数 → 原样沿用，不重置
+        write_json(&p, &summaries, "测试摘要").unwrap();
+        let (map, existing, already) = load_summary_anchor(&p, "k", 9, "测试摘要").unwrap();
+        assert_eq!(existing.summarized_messages, 5);
+        assert_eq!(existing.summary, "旧摘要");
+        assert_eq!(already, 5);
+        assert!(map.contains_key("k"));
+
+        // 边界：恰好相等不算失效（等长历史仍是同一段对话）
+        let (_, existing, already) = load_summary_anchor(&p, "k", 5, "测试摘要").unwrap();
+        assert_eq!(existing.summarized_messages, 5, "等长不该触发重置");
+        assert_eq!(already, 5);
+
+        // 从未摘要过的键：返回默认值而不是报错
+        let (_, existing, already) = load_summary_anchor(&p, "missing", 3, "测试摘要").unwrap();
+        assert_eq!(existing.summarized_messages, 0);
+        assert_eq!(already, 0);
     }
 }
