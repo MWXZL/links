@@ -2,10 +2,15 @@
 
 ## 未发布
 
+- **依赖公告扫描从 build.yml 拆到独立的 `audit.yml`，不再挂在每次 push 上**。RustSec（`cargo audit`）与 npm advisory（`npm run verify:security`）这两条是**时间驱动**的：代码一行不改，结论也会随新公告变红。挂在 push 上就意味着「改个 README 错别字也可能收到一封失败邮件」，久了会开始无视红灯——那时候真正的代码问题会被一起无视。拆完两个文件的红灯各有单一含义：`build.yml` 红 = **你的代码有问题**，`audit.yml` 红 = **外面出了新公告**。
+  - 这条检查的价值有实证、所以是搬家不是删除：3.4.0 那次首个真实 CI 唯一的红点就是 RUSTSEC-2026-0258（`h2` 0.4.15），公告 2026-08-17 才发，而推送前的本地门禁**结构上**抓不到它（`verify:all` 不含 advisory 扫描）。要保留的是检查，不是它混在每次 push 里的那个位置。
+  - 四个触发条件各有分工：`schedule` 每周一次（UTC `37 3 * * 1` = 北京时间周一 11:37，分钟刻意不取 0，整点是定时任务高峰会排队）；`push`（仅 master）与 `pull_request` **只在锁文件变动时**跑——锁文件是唯一能让审计结论因代码而改变的东西，所以 Dependabot 的升级 PR 会被扫、源码 PR 不会；`workflow_dispatch` 手动。push 那条不是多余的：3.4.0 修 h2 就是直接改 `Cargo.lock` 一行、没走 PR，少了它就没法确认那次修复真的生效。
+  - 文件头记下了三个 GitHub 的坑，免得以后误判：`schedule` 只在默认分支生效（改 cron 必须合进 master）；仓库连续 60 天无活动 GitHub 会**自动停用**定时 workflow 并发邮件（那封邮件不是出错，是要手动点回来）；cron 是 UTC 不是本地时间。
+  - 特性检查再加一项钉住这个形状（34 → **35**）：`audit.yml` 里必须有 cron、两条审计、两个锁文件路径，且 `build.yml` 里**不得**再出现 `cargo audit` / `verify:security` / `cron`。
 - **CI 构建矩阵冻结到只剩 Windows**（`.github/workflows/build.yml`：矩阵去掉 `macos-latest` / `ubuntu-22.04`，构件路径去掉 `.dmg`/`.app`/`.AppImage`/`.deb`，Linux 的 WebKitGTK apt 步骤删除）。冻结的是**构建目标而不是代码**——`tauri.conf.json` 的 `bundle.targets` 仍是 `"all"`（它按宿主平台取有效目标，在 Windows 上就等于 nsis + msi），Rust 侧也没有加任何 Windows-only 的 `cfg`，所以这是可逆的范围收缩而不是平台锁定。
   - 两条理由：①实际发布的产物一直只有 Windows 三件套，macOS 的 `.dmg`/`.app` 与 Linux 的 `.AppImage`/`.deb` 从来没在本机构建过、也从来没真正发过（`RELEASE.md` 二、构建产物那节原样记着「未在本机构建」）——矩阵在为两个不发布的平台付钱；②私有仓库的 Actions 分钟是计费的，倍率 Linux 1× / Windows 2× / **macOS 10×**，三平台矩阵里 macOS 那一条就吃掉大半额度，而它守的正是那个不发布的平台。
   - **代价说清楚**：mac/Linux 的编译问题从此要到解冻（或真要发那两个平台）时才会发现，而那时最不想踩。这是接受的取舍，不是没想到。
-  - `cargo audit` 那个 job 仍跑在 `ubuntu-22.04` 上，和冻结**不矛盾**：它只读 `Cargo.lock`、与目标平台无关，跑哪个 runner 结果都一样，选 Linux 纯粹因为 1× 比 2× 便宜。理由写在 job 上方，免得下次被当成漏改的。
+  - 审计 job 仍跑在 `ubuntu-22.04` 上（现在在 `audit.yml` 里），和冻结**不矛盾**：它只读锁文件、与目标平台无关，跑哪个 runner 结果都一样，选 Linux 纯粹因为 1× 比 2× 便宜。理由写在 job 上方，免得下次被当成漏改的。
   - 解冻步骤（含原文件的 git 定位 `git show 69b2446:.github/workflows/build.yml`）与「为什么那个 apt 步骤是删掉而不是留成死代码」都写在文件头。特性检查新增一项把冻结钉住（33 → **34**），它在解冻时会**故意变红**，逼着改的人同时更新判据。
 - **群聊防复读的门槛量过之后往下调了：0.76 → 0.55**（`intelligence.rs::is_self_repetition`，原先那个数直接写在行内、从没量过）。这条护栏用的是**和记忆去重同一个** `similarity`，但在这里它是**对的**判据——记忆去重问「说的是不是同一件事」（字面重合答不了），防复读问「这句话是不是又发了一遍」，那正好就是字面重合本身。所以结论也相反：这里**存在**一条干净的缝，只是原来的数落在缝的上方。
   - 用群聊口气的短句量了 23 对（`repetition_guard_threshold_has_a_real_gap`，`cargo test repetition_guard -- --nocapture` 打印全表）：逐字/近逐字复读 **0.600–1.000**、换句话说的复读 0.154–0.500、**对抗组**（同一角色、字面很近、内容不同）0.333–**0.500**、正常的不同发言 **0.000**（中文短句之间几乎不共享二元组）。

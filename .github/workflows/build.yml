@@ -2,6 +2,12 @@
 # - 所有 push / PR 跑完整门禁（前端 verify:all + 后端 cargo test）
 # - 打 v* 标签或手动触发时额外产出 Windows 安装包与便携包并上传为构件
 #
+# 【依赖公告扫描不在本文件里】
+# RustSec / npm advisory 那两条扫描是**时间驱动**的（代码一行不改，结论也会随新公告
+# 变红），2026-08-21 拆到了 `audit.yml`：按 schedule 每周跑一次，外加只在锁文件变动
+# 时跑。这样本文件的红灯就只有一个含义——**你的代码有问题**。别再把它们挪回来，理由
+# 写在 `audit.yml` 文件头。
+#
 # 【2026-08-21 决定：macOS 与 Linux 已冻结，只专注 Windows】
 # 冻结的是**构建目标**，不是代码——`tauri.conf.json` 的 `bundle.targets` 仍是 "all"
 # （它按宿主平台取有效目标，在 Windows 上就等于 nsis + msi），Rust 侧也没有加任何
@@ -58,9 +64,6 @@ jobs:
       - name: 安装前端依赖
         run: npm ci
 
-      - name: 依赖安全审计
-        run: npm run verify:security
-
       - name: 前端门禁（构建 + 单测 + 特性检查 + mock E2E + 发布元数据）
         run: npm run verify:all
 
@@ -89,19 +92,3 @@ jobs:
             app/src-tauri/target/release/bundle/nsis/*.exe
             app/src-tauri/target/release/bundle/portable/*.zip
           if-no-files-found: error
-
-  # 这个 job 留在 ubuntu 上，和上面的平台冻结**不矛盾**：`cargo audit` 只读
-  # `Cargo.lock`，与目标平台无关，跑哪个 runner 结果都一样，而 Linux 是 1× 倍率、
-  # Windows 是 2×。这里选 runner 是为了省钱，不是为了支持 Linux。
-  security-audit:
-    runs-on: ubuntu-22.04
-    defaults:
-      run:
-        working-directory: app/src-tauri
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: 安装 cargo-audit
-        run: cargo install cargo-audit --locked
-      - name: Rust advisory audit
-        run: cargo audit

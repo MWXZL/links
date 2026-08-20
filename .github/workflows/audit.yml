@@ -1,0 +1,79 @@
+# 依赖公告扫描（2026-08-21 从 build.yml 拆出来）：
+#
+# 【为什么单独一个 workflow】
+# 这两条扫描（RustSec 数据库、GitHub Advisory）都是**时间驱动**的：代码一行不改，
+# 结论也会随新公告变红。挂在每次 push 上就意味着「改个 README 错别字也可能收到一封
+# 失败邮件」，久了就会开始无视红灯——那时候真正的代码问题也会被一起无视。所以按
+# 用途把红灯的含义分开：
+#   - build.yml 的红灯 = 你的代码有问题（代码驱动）
+#   - 本文件的红灯     = 外面出了新公告（时间驱动）
+# 这条检查的价值是有实证的、必须保留：3.4.0 那次首个真实 CI 唯一的红点就是 RustSec
+# 报 RUSTSEC-2026-0258（`h2` 0.4.15），公告 2026-08-17 才发，而推送前的本地门禁
+# **结构上**抓不到它（`verify:all` 不含 advisory 扫描）。要保留的是检查，不是它混在
+# 每次 push 里的那个位置。
+#
+# 【四个触发条件，各有分工】
+#   schedule          每周扫一次。不 push 也该知道依赖出了洞——这是本文件的主职责。
+#   push（仅 master） 只在**锁文件变了**时跑。锁文件是唯一能让审计结论因代码而改变的
+#                     东西。这条不是多余的：3.4.0 修 h2 就是直接改 `Cargo.lock` 里
+#                     一条，没走 PR，少了这个触发就没法确认那次修复真的生效了。
+#   pull_request      同样只看锁文件，所以 Dependabot 的升级 PR 会被扫、源码 PR 不会。
+#   workflow_dispatch 手动。发版前想主动确认一次时用。
+#
+# 【三个 GitHub 的坑，记下来免得以后误判】
+#   1. `schedule` 只在**默认分支**上生效——改了 cron 必须合进 master 才算数。
+#   2. 仓库连续 60 天没有活动，GitHub 会**自动停用**定时 workflow 并发邮件通知。
+#      收到那封邮件不是出错，是要手动去 Actions 页面点回来。
+#   3. cron 是 **UTC**，不是本地时间。下面的 `37 3 * * 1` = 北京时间**周一 11:37**。
+#      分钟刻意不取 0：整点是全平台定时任务的高峰，GitHub 会排队甚至丢点。
+name: audit
+
+on:
+  schedule:
+    - cron: "37 3 * * 1"
+  push:
+    branches: [master]
+    paths:
+      - "app/package-lock.json"
+      - "app/src-tauri/Cargo.lock"
+  pull_request:
+    paths:
+      - "app/package-lock.json"
+      - "app/src-tauri/Cargo.lock"
+  workflow_dispatch:
+
+jobs:
+  # 两个 job 都跑在 ubuntu 上，与「只专注 Windows」不矛盾：审计只读锁文件、与目标
+  # 平台无关，跑哪个 runner 结果都一样，而 Linux 是 1× 倍率、Windows 是 2×。
+  npm-advisories:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # 先装依赖再审计，和拆分前 build.yml 里的顺序一致。`npm audit` 在不同 npm
+      # 版本上对「只有锁文件、没有 node_modules」的容忍度不一样，装一遍最省心；
+      # `--ignore-scripts` 是因为这个 job 只审计、不构建。
+      - name: 安装前端依赖
+        run: npm ci --ignore-scripts
+      - name: npm 生产依赖审计
+        run: npm run verify:security
+
+  rust-advisories:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: app/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Rust advisory audit
+        run: cargo audit
