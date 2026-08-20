@@ -271,17 +271,85 @@ pub fn clean_summary_output(raw: &str, max_chars: usize) -> Option<String> {
     Some(s.chars().take(max_chars).collect())
 }
 
+/// 插入端去重：只兜住**逐字近似**的重复（同一句话被再说一遍、只差标点或个别虚词）。
+///
+/// 它抓不住换句话说的同一件事，这是判据本身的性质、不是阈值调得不好——见
+/// `CONSOLIDATE_SIMILARITY` 上方那段实测。释义级别的去重是「整理」的职责
+/// （`consolidate_with_merge_groups`，用模型判定），插入端故意保持零成本、
+/// 不发网络请求：它跑在聊天主路径上（`maybe_capture_memory`）。
 pub fn dedupe_memories(existing: &[Memory], content: &str) -> bool {
     let normalized = normalize(content);
     existing
         .iter()
-        .any(|m| similarity(&normalize(&m.content), &normalized) > 0.82)
+        .any(|m| similarity(&normalize(&m.content), &normalized) > CONSOLIDATE_SIMILARITY)
 }
 
+/// 字符二元 Jaccard 的合并门槛。**这个数字不该再被调**，理由是实测出来的：
+/// 它衡量的是字面重合，而记忆去重要衡量的是「说的是不是同一件事」，两者在真实
+/// 措辞上顺序甚至是反的。2026-08-20 用「智能提取会产出什么」的措辞量了 12 对
+/// （`scripts/verify-memory-merge.mjs`，纯离线）：
+///
+/// - 该合并的（同一件事换句话说）落在 **0.111–0.444**：
+///   「用户是程序员」⇄「用户的职业是程序员」0.444（最高）、「用户的生日是三月七号」⇄
+///   「用户生日在 3 月 7 日」0.133、「用户在做一个聊天软件」⇄「用户正在开发一款聊天
+///   应用」0.111（最低）。
+/// - 不该合并的（不同的事恰好措辞像）落在 **0.250–0.636**：
+///   「用户的生日是三月七号」⇄「用户的生日是三月八号」**0.636**（最高）、
+///   「用户喜欢喝咖啡」⇄「用户喜欢喝茶」0.571、「用户养猫」⇄「用户养狗」0.500。
+///
+/// 该合并的那组整段落在不该合并那组的区间里，最高分还出自互相排斥的一对——判据的
+/// 排序本身是反的，所以**不存在**能分开它们的阈值。往下调只会先把「三月七号/三月
+/// 八号」「喜欢咖啡/喜欢茶」合并掉，而合并是破坏性的（丢掉一条记忆的内容）。
+/// 保留 0.82 是当作「逐字重复」的兜底判据用，不指望它做释义级判断；
+/// 释义级判断走 `MERGE_JUDGE_PROMPT`。`pin_bigram_similarity_cannot_separate_paraphrase_from_contrast`
+/// 把上面这组数拿测试钉住了，防止以后有人靠调这个数来「修」合并不生效。
 const CONSOLIDATE_SIMILARITY: f32 = 0.82;
 const ARCHIVE_MIN_AGE_DAYS: f32 = 30.0;
 const ARCHIVE_SCORE_THRESHOLD: f32 = 0.15;
 const DAY_SECS: f32 = 86_400.0;
+
+/// 「整理」里判断哪些记忆说的是同一件事。只做判断、不改写内容：合并后保留哪一条
+/// 由本地的有效分决定（见 `consolidate_with_merge_groups`），模型只回答分组。
+/// 温度取 0、要求纯 JSON，判不出来就回 `[]`——宁可不合并也不能错合并。
+pub const MERGE_JUDGE_PROMPT: &str = "你在帮忙整理一份长期记忆清单。下面每行是一条记忆，格式为「编号<TAB>内容」。找出**陈述同一件事实**的记忆，把它们的编号分成一组。\n判定标准很严：只有换句话说的同一件事才算同一组（例：「用户是程序员」与「用户的职业是程序员」）。以下都**不算**同一组：同一话题下的不同事实（「喜欢咖啡」与「喜欢茶」）、有包含关系但信息量不同的（「养猫」与「养了一只叫豆豆的猫」如果后者多出名字，仍按不同处理）、互相矛盾的。拿不准就不要分到一组。\n输出 JSON 数组，每项是一组编号的数组，例如 [[\"3\",\"7\"],[\"1\",\"4\",\"9\"]]；没有任何一组就输出 []。只输出 JSON，不要其他文字。";
+
+/// 解析「整理」判定返回的分组。宽进严出：只认能解析出来的字符串编号，
+/// 少于两个成员的组直接丢掉（一个编号成不了合并）。
+pub fn parse_merge_groups(raw: &str) -> Vec<Vec<String>> {
+    let start = match raw.find('[') {
+        Some(i) => i,
+        None => return vec![],
+    };
+    let end = match raw.rfind(']') {
+        Some(i) if i > start => i,
+        _ => return vec![],
+    };
+    let parsed: Vec<serde_json::Value> = match serde_json::from_str(&raw[start..=end]) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for group in parsed {
+        let Some(items) = group.as_array() else {
+            continue;
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for item in items {
+            let id = match item {
+                serde_json::Value::String(s) => s.trim().to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            if !id.is_empty() && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.len() >= 2 {
+            out.push(ids);
+        }
+    }
+    out
+}
 
 /// 记忆时效衰减：距最近更新越久权重越低。半衰期 90 天；下限 0.2，旧而重要的记忆不会彻底消失。
 pub fn memory_decay(age_days: f32) -> f32 {
@@ -294,12 +362,32 @@ pub fn effective_memory_score(m: &Memory, now: i64) -> f32 {
     m.importance * m.confidence * memory_decay(age_days)
 }
 
+/// 找出 `id` 落在第几组判定分组里。同一个编号被模型放进多组时取第一组
+/// （不做「合并这些组」的推断——那等于替模型加判断）。
+fn judged_group_index(groups: &[Vec<String>], id: &str) -> Option<usize> {
+    groups.iter().position(|g| g.iter().any(|x| x == id))
+}
+
 /// 整理一批记忆：
-/// 1) 同一归属（角色/群）内合并近似重复——保留有效分最高的一条，吸收较高的重要度/置信度、最早的创建时间与最近的更新时间；
+/// 1) 同一归属（角色/群）内合并重复——**逐字近似**由本地的 `CONSOLIDATE_SIMILARITY`
+///    判定，**换句话说的同一件事**只能靠外部传进来的 `merge_groups`
+///    （`MERGE_JUDGE_PROMPT` 的输出，命令层负责调模型；传 `&[]` 就只做逐字合并）；
 /// 2) 超过 30 天未更新且有效分过低的记忆归档（不删除，可在面板恢复）。
 ///
-/// 已归档的记忆原样保留，不参与合并。
-pub fn consolidate(mut list: Vec<Memory>, now: i64) -> (Vec<Memory>, ConsolidationReport) {
+/// 保持纯函数：模型调用留在命令层，这里只应用判定结果，便于测试。
+/// 对判定结果**严进**：
+/// - 跨归属的编号永不合并（模型分错组也吃不掉别人的记忆），
+/// - 已归档的原样保留、不参与合并，
+/// - 不存在的编号自然落空（不报错、不影响其他组）。
+///
+/// 合并动作两条路径一致：保留有效分最高的一条，吸收较高的重要度/置信度、最早的创建
+/// 时间与最近的更新时间。被吸收那条的**内容会消失**——所以判定宁严勿松，且写盘走
+/// `save_memories` 的原子写入，`memories.backup.json` 留着上一版可回退。
+pub fn consolidate_with_merge_groups(
+    mut list: Vec<Memory>,
+    now: i64,
+    merge_groups: &[Vec<String>],
+) -> (Vec<Memory>, ConsolidationReport) {
     list.sort_by(|a, b| {
         effective_memory_score(b, now)
             .partial_cmp(&effective_memory_score(a, now))
@@ -313,11 +401,13 @@ pub fn consolidate(mut list: Vec<Memory>, now: i64) -> (Vec<Memory>, Consolidati
             continue;
         }
         let normalized = normalize(&m.content);
+        let judged = judged_group_index(merge_groups, &m.id);
         if let Some(target) = kept.iter_mut().find(|t| {
             !t.archived
                 && t.character_id == m.character_id
                 && t.group_id == m.group_id
-                && similarity(&normalize(&t.content), &normalized) > CONSOLIDATE_SIMILARITY
+                && (similarity(&normalize(&t.content), &normalized) > CONSOLIDATE_SIMILARITY
+                    || (judged.is_some() && judged_group_index(merge_groups, &t.id) == judged))
         }) {
             target.importance = target.importance.max(m.importance);
             target.confidence = target.confidence.max(m.confidence);
@@ -348,6 +438,9 @@ pub fn consolidate(mut list: Vec<Memory>, now: i64) -> (Vec<Memory>, Consolidati
             merged,
             archived,
             kept: active,
+            // 纯函数不知道 merge_groups 是「模型判过、判出 0 组」还是「压根没判」，
+            // 一律填 false；命令层判定成功后才改 true。
+            judged: false,
         },
     )
 }
@@ -1405,6 +1498,122 @@ mod tests {
             archived: false,
             source: String::new(),
         }
+    }
+    /// 只走本地判据的整理（不传任何模型判定分组）。
+    fn consolidate(list: Vec<Memory>, now: i64) -> (Vec<Memory>, ConsolidationReport) {
+        consolidate_with_merge_groups(list, now, &[])
+    }
+    /// 把 2026-08-20 实测的那组数钉住：字符二元 Jaccard 给「换句话说的同一件事」
+    /// 打的分**低于**给「同话题不同事实」打的分，所以不存在能分开两者的阈值。
+    /// 谁想通过下调 `CONSOLIDATE_SIMILARITY` 来「修」合并不生效，会先在这里失败。
+    #[test]
+    fn pin_bigram_similarity_cannot_separate_paraphrase_from_contrast() {
+        let paraphrase = similarity(&normalize("用户是程序员"), &normalize("用户的职业是程序员"));
+        let contrast = similarity(&normalize("用户喜欢喝咖啡"), &normalize("用户喜欢喝茶"));
+        assert!(
+            contrast > paraphrase,
+            "该合并的反而分更低：释义 {paraphrase} vs 语义相反 {contrast}"
+        );
+        assert!(
+            paraphrase < CONSOLIDATE_SIMILARITY,
+            "释义对达不到门槛（{paraphrase}），本地判据合并不了它"
+        );
+        assert!(
+            contrast < CONSOLIDATE_SIMILARITY,
+            "语义相反的一对必须也达不到门槛（{contrast}），否则会错合并"
+        );
+    }
+    /// 插入端去重放释义过去——这是**已知且故意**的：聊天主路径上不发网络请求。
+    /// 拦这一类是「整理」的活（判定分组），不是这里的活。
+    #[test]
+    fn dedupe_lets_paraphrase_through() {
+        let existing = vec![mem("m", "c", "用户是程序员", 0.6, 0.8, 0)];
+        assert!(!dedupe_memories(&existing, "用户的职业是程序员"));
+        assert!(
+            dedupe_memories(&existing, "用户是程序员。"),
+            "只差标点仍要拦住"
+        );
+    }
+    #[test]
+    fn judged_groups_merge_paraphrase_local_judge_cannot() {
+        let now = 200 * 86_400;
+        let a = mem("a", "c", "用户是程序员", 0.9, 0.9, now - 86_400);
+        let mut b = mem("b", "c", "用户的职业是程序员", 0.3, 0.95, now - 5 * 86_400);
+        b.created_at = 1;
+        let (kept, report) = consolidate(vec![a.clone(), b.clone()], now);
+        assert_eq!(report.merged, 0, "没有判定分组时释义对不合并");
+        assert_eq!(kept.len(), 2);
+        assert!(!report.judged, "纯函数一律报 judged=false");
+
+        let groups = vec![vec!["a".to_string(), "b".to_string()]];
+        let (kept, report) = consolidate_with_merge_groups(vec![a, b], now, &groups);
+        assert_eq!(report.merged, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "a", "保留有效分更高的一条");
+        assert_eq!(kept[0].confidence, 0.95, "吸收更高的置信度");
+        assert_eq!(kept[0].created_at, 1, "吸收最早创建时间");
+    }
+    #[test]
+    fn judged_group_never_merges_across_owners() {
+        let now = 200 * 86_400;
+        let a = mem("a", "c", "用户是程序员", 0.9, 0.9, now - 86_400);
+        let b = mem("b", "d", "用户的职业是程序员", 0.5, 0.9, now - 86_400);
+        let groups = vec![vec!["a".to_string(), "b".to_string()]];
+        let (kept, report) = consolidate_with_merge_groups(vec![a, b], now, &groups);
+        assert_eq!(report.merged, 0, "模型分错组也不能跨归属吃掉别人的记忆");
+        assert_eq!(kept.len(), 2);
+    }
+    #[test]
+    fn judged_group_skips_archived_and_unknown_ids() {
+        let now = 200 * 86_400;
+        let a = mem("a", "c", "用户是程序员", 0.9, 0.9, now - 86_400);
+        let mut archived = mem("b", "c", "用户的职业是程序员", 0.5, 0.9, now - 86_400);
+        archived.archived = true;
+        let groups = vec![
+            vec!["a".to_string(), "b".to_string()],
+            vec!["不存在".to_string(), "也不存在".to_string()],
+        ];
+        let (kept, report) = consolidate_with_merge_groups(vec![a, archived], now, &groups);
+        assert_eq!(report.merged, 0, "归档记忆不参与合并，不存在的编号落空");
+        assert_eq!(kept.len(), 2);
+        assert_eq!(report.kept, 1, "kept 只数活跃的");
+    }
+    #[test]
+    fn judged_group_merges_three_at_once() {
+        let now = 200 * 86_400;
+        let a = mem("a", "c", "用户住在北京", 0.9, 0.9, now - 86_400);
+        let b = mem("b", "c", "用户的常住地是北京", 0.5, 0.9, now - 86_400);
+        let d = mem("d", "c", "用户在北京生活", 0.4, 0.9, now - 86_400);
+        let unrelated = mem("e", "c", "用户对花生严重过敏", 0.9, 0.9, now - 86_400);
+        let groups = vec![vec!["a".to_string(), "b".to_string(), "d".to_string()]];
+        let (kept, report) = consolidate_with_merge_groups(vec![a, b, d, unrelated], now, &groups);
+        assert_eq!(report.merged, 2);
+        assert_eq!(kept.len(), 2, "一组三条并成一条，组外那条不动");
+        assert!(kept.iter().any(|m| m.id == "e"));
+    }
+    #[test]
+    fn parse_merge_groups_tolerates_prose_numbers_and_singletons() {
+        assert_eq!(
+            parse_merge_groups("好的，结果是：[[\"3\",\"7\"],[1,4,9]] 以上。"),
+            vec![
+                vec!["3".to_string(), "7".to_string()],
+                vec!["1".to_string(), "4".to_string(), "9".to_string()]
+            ]
+        );
+        assert!(
+            parse_merge_groups("[[\"3\"]]").is_empty(),
+            "只有一个编号成不了合并"
+        );
+        assert!(parse_merge_groups("[]").is_empty());
+        assert!(
+            parse_merge_groups("没有重复").is_empty(),
+            "不是 JSON 就当没判出"
+        );
+        assert_eq!(
+            parse_merge_groups("[[\"3\",\"3\",\"7\"]]"),
+            vec![vec!["3".to_string(), "7".to_string()]],
+            "组内重复编号去掉"
+        );
     }
     #[test]
     fn memory_decay_half_life_and_floor() {

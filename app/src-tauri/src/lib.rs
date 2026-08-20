@@ -1091,6 +1091,34 @@ fn delete_memory(app: AppHandle, id: String) -> Result<Vec<Memory>, String> {
     save_memories(&app, &v)?;
     Ok(v)
 }
+/// 单聊/群聊两种会话下解析出「这次一次性调用用谁的接口和模型」：单聊用该角色自己的，
+/// 群聊用第一个接口可用的成员。记忆提取与记忆整理共用这一份解析，避免两处各写一遍后漂移。
+fn session_completion_model(
+    app: &AppHandle,
+    character_id: Option<&str>,
+    group_id: Option<&str>,
+) -> Result<(Character, AiProvider), String> {
+    if let Some(cid) = character_id {
+        let c = load_character(app, cid)?;
+        let p = configured_provider(app, &c.provider_id)?;
+        return Ok((c, p));
+    }
+    if let Some(gid) = group_id {
+        let g = read_json::<Vec<GroupChat>>(&path(app, "groups.json")?)
+            .into_iter()
+            .find(|g| g.id == gid)
+            .ok_or("找不到群聊")?;
+        for mid in &g.member_ids {
+            if let Ok(c) = load_character(app, mid) {
+                if let Ok(p) = configured_provider(app, &c.provider_id) {
+                    return Ok((c, p));
+                }
+            }
+        }
+        return Err("群里没有接口可用的成员".into());
+    }
+    Err("缺少会话参数".into())
+}
 /// v3.0：用 LLM 从当前会话批量提取候选记忆。单聊用该角色的模型；
 /// 群聊用第一个接口可用的成员模型，记忆写入群共享作用域。费用走用户自己的 Key。
 #[tauri::command]
@@ -1103,43 +1131,25 @@ async fn extract_memories_llm(
     if transcript.trim().chars().count() < 10 {
         return Ok(0);
     }
-    let (c, p) = if let Some(cid) = character_id.as_ref() {
-        let c = load_character(&app, cid)?;
-        let p = configured_provider(&app, &c.provider_id)?;
-        (c, p)
-    } else if let Some(gid) = group_id.as_ref() {
-        let g = read_json::<Vec<GroupChat>>(&path(&app, "groups.json")?)
-            .into_iter()
-            .find(|g| &g.id == gid)
-            .ok_or("找不到群聊")?;
-        let mut found = None;
-        for mid in &g.member_ids {
-            if let Ok(c) = load_character(&app, mid) {
-                if let Ok(p) = configured_provider(&app, &c.provider_id) {
-                    found = Some((c, p));
-                    break;
-                }
-            }
-        }
-        found.ok_or("群里没有接口可用的成员")?
+    let (c, p) = session_completion_model(&app, character_id.as_deref(), group_id.as_deref())?;
+    let mut all = read_memories(&app)?;
+    let owner_char = if group_id.is_none() {
+        character_id.as_deref()
     } else {
-        return Err("缺少会话参数".into());
+        None
     };
     let capped: String = transcript.chars().take(6000).collect();
-    let messages = vec![
-        serde_json::json!({"role":"system","content":EXTRACT_MEMORIES_PROMPT}),
-        serde_json::json!({"role":"user","content":capped}),
-    ];
+    let mut messages = vec![serde_json::json!({"role":"system","content":EXTRACT_MEMORIES_PROMPT})];
+    // 把已知记忆一并给模型看：入库端的去重只挡得住逐字重复（见 `CONSOLIDATE_SIMILARITY`），
+    // 换句话说的同一件事会被当成新记忆写进去。让模型一开始就别提出来，是这里最便宜的一道防线。
+    if let Some(known) = known_memory_digest(&all, owner_char, group_id.as_deref()) {
+        messages.push(serde_json::json!({"role":"system","content":known}));
+    }
+    messages.push(serde_json::json!({"role":"user","content":capped}));
     let raw = complete_once(&p, &c.model, 0.2, messages, 400).await?;
     let candidates = parse_memory_candidates(&raw);
-    let mut all = read_memories(&app)?;
     let mut added = 0usize;
     for (kind, content, confidence) in candidates {
-        let owner_char = if group_id.is_none() {
-            character_id.as_deref()
-        } else {
-            None
-        };
         let active: Vec<Memory> = all
             .iter()
             .filter(|m| !m.archived && same_memory_owner(m, owner_char, group_id.as_deref()))
@@ -1178,8 +1188,110 @@ async fn extract_memories_llm(
     }
     Ok(added)
 }
+/// 「已经记住了什么」的清单，附在提取提示后面。为空（该归属还没有活跃记忆）时返回
+/// `None`，免得多发一条没有信息量的系统消息。条数与字数都设上限：提取本身要带一整段
+/// 会话转录，记忆清单不能把请求撑爆。
+fn known_memory_digest(
+    all: &[Memory],
+    character_id: Option<&str>,
+    group_id: Option<&str>,
+) -> Option<String> {
+    let lines: Vec<String> = all
+        .iter()
+        .filter(|m| !m.archived && same_memory_owner(m, character_id, group_id))
+        .take(KNOWN_MEMORY_MAX_ITEMS)
+        .map(|m| format!("- {}", truncate_chars(&m.content, KNOWN_MEMORY_MAX_CHARS)))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "以下事实**已经记住了**，不要再重复提出（换句话说的同一件事也算重复）：\n{}",
+        lines.join("\n")
+    ))
+}
+const KNOWN_MEMORY_MAX_ITEMS: usize = 60;
+const KNOWN_MEMORY_MAX_CHARS: usize = 80;
+/// 判定分组时一次最多送多少条记忆、每条截到多少字。整理是手动操作、一次性调用，
+/// 但记忆库理论上没有上限，得有个明确的天花板。
+const MERGE_JUDGE_MAX_ITEMS: usize = 200;
+const MERGE_JUDGE_MAX_CHARS: usize = 120;
+fn truncate_chars(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if out.chars().count() < text.chars().count() {
+        out.push('…');
+    }
+    out.replace(['\n', '\t'], " ")
+}
+/// 把在场的活跃记忆编号后交给模型判「哪几条说的是同一件事」，返回
+/// `(记忆 id 分组, 判定是否真的成立)`。任何一步不成立都回 `(vec![], false)`：
+/// 整理照旧做逐字合并与归档，只是不做释义级合并——判不出来时**不合并**才是安全方向。
+///
+/// 送给模型的是序号而不是记忆 id：id 形如 `mem-1755000000-12`，让模型逐字抄回来
+/// 平添出错机会；序号回来后由本函数映射成 id，越界与非数字自然落空。
+async fn judge_merge_groups(
+    app: &AppHandle,
+    character_id: Option<&str>,
+    group_id: Option<&str>,
+    target: &[Memory],
+) -> (Vec<Vec<String>>, bool) {
+    let mut active: Vec<&Memory> = target.iter().filter(|m| !m.archived).collect();
+    // 0 或 1 条活跃记忆时不可能有重复，这个结论不需要模型，也算判过。
+    if active.len() < 2 {
+        return (vec![], true);
+    }
+    // 超过上限时只判最近更新的那一批（重复通常出现在新记忆上）；其余仍照常参与
+    // 逐字合并与归档，只是不参与释义级判定。
+    active.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+    active.truncate(MERGE_JUDGE_MAX_ITEMS);
+    let Ok((c, p)) = session_completion_model(app, character_id, group_id) else {
+        return (vec![], false);
+    };
+    let payload = active
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            format!(
+                "{}\t{}",
+                i + 1,
+                truncate_chars(&m.content, MERGE_JUDGE_MAX_CHARS)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let messages = vec![
+        serde_json::json!({"role":"system","content":MERGE_JUDGE_PROMPT}),
+        serde_json::json!({"role":"user","content":payload}),
+    ];
+    let Ok(raw) = complete_once(&p, &c.model, 0.0, messages, 500).await else {
+        return (vec![], false);
+    };
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    for g in parse_merge_groups(&raw) {
+        let mut ids: Vec<String> = Vec::new();
+        for n in g {
+            let Ok(idx) = n.parse::<usize>() else {
+                continue;
+            };
+            if idx == 0 || idx > active.len() {
+                continue;
+            }
+            let id = active[idx - 1].id.clone();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.len() >= 2 {
+            groups.push(ids);
+        }
+    }
+    (groups, true)
+}
+/// 「整理记忆」：先让模型判释义级重复，再套用本地的合并/归档规则。
+/// 判定不可用（没配接口、网络失败、返回不是 JSON）时静默退回纯本地路径，
+/// `report.judged` 留 `false`，前端据此说清楚「本次只合并了逐字重复」。
 #[tauri::command]
-fn consolidate_memories(
+async fn consolidate_memories(
     app: AppHandle,
     character_id: Option<String>,
     group_id: Option<String>,
@@ -1196,7 +1308,10 @@ fn consolidate_memories(
                 .unwrap_or(true)
     };
     let (target, rest): (Vec<Memory>, Vec<Memory>) = all.into_iter().partition(|m| in_scope(m));
-    let (mut kept, report) = consolidate(target, now());
+    let (merge_groups, judged) =
+        judge_merge_groups(&app, character_id.as_deref(), group_id.as_deref(), &target).await;
+    let (mut kept, mut report) = consolidate_with_merge_groups(target, now(), &merge_groups);
+    report.judged = judged;
     kept.extend(rest);
     save_memories(&app, &kept)?;
     Ok(report)
@@ -2902,6 +3017,63 @@ mod command_tests {
         read_json(&dir.join("conversation_summaries.json"))
     }
 
+    /// 本地 mock 一次性补全服务器：把收到的原始请求存起来，按 `reply` 回一段
+    /// OpenAI 兼容的**非流式** JSON（`complete_once` 走这条路）。存请求是重点——
+    /// 只断言返回值的话，「参数压根没发出去」这类 bug 照样能全绿。
+    async fn spawn_complete_server(
+        reply: &'static str,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sink = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    // 请求体可能跨包到达：读到 header 声明的 Content-Length 齐了才算完。
+                    let mut buf: Vec<u8> = Vec::new();
+                    let mut chunk = [0_u8; 8192];
+                    while let Ok(n) = socket.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                        let len: usize = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
+                        if buf.len() - (end + 4) >= len {
+                            break;
+                        }
+                    }
+                    sink.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf).to_string());
+                    let body =
+                        serde_json::json!({"choices":[{"message":{"content":reply}}]}).to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (addr, seen)
+    }
+
     #[test]
     fn send_message_summary_anchor_lifecycle() {
         let env = test_env::scoped_data_dir("cmd-summary");
@@ -3928,6 +4100,157 @@ mod command_tests {
             .await
             .unwrap();
             assert!(!kept, "一个人重复自己最近的发言应返回跳过信号");
+        });
+    }
+
+    /// 「整理」的释义级合并端到端。判据的性质决定了本地字面相似度合并不了
+    /// 「用户是程序员 / 用户的职业是程序员」这一对（`intelligence` 里那条 pin 测试
+    /// 把实测数字钉住了），所以这条路必须靠模型判定：
+    /// 1) 没有可用接口时静默退回本地路径，`judged=false`，一条都不合并；
+    /// 2) 接上模型后按判定分组合并，并且请求里真的带着编号后的记忆清单。
+    #[test]
+    fn consolidate_merges_paraphrase_only_when_model_judges() {
+        let env = test_env::scoped_data_dir("cmd-consolidate-judge");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
+        write_characters(&h, &[fixture_character("c1", "mock", 6000)]).unwrap();
+        let t = now();
+        let mem = |id: &str, content: &str, importance: f32, updated_at: i64| Memory {
+            id: id.into(),
+            scope: "character_private".into(),
+            character_id: Some("c1".into()),
+            group_id: None,
+            kind: "user_fact".into(),
+            content: content.into(),
+            confidence: 0.8,
+            importance,
+            created_at: updated_at,
+            updated_at,
+            archived: false,
+            source: "llm".into(),
+        };
+        // updated_at 递减，判定清单里的序号因此确定为 1=m1、2=m2、3=m3。
+        write_json(
+            &env.dir.join("memories.json"),
+            &vec![
+                mem("m1", "用户是程序员", 0.9, t),
+                mem("m2", "用户的职业是程序员", 0.4, t - 10),
+                mem("m3", "用户喜欢喝咖啡", 0.7, t - 20),
+            ],
+            "记忆",
+        )
+        .unwrap();
+
+        test_runtime().block_on(async {
+            // 1) 角色指向不存在的接口：判定跑不起来。
+            let report = consolidate_memories(h.clone(), Some("c1".into()), None)
+                .await
+                .unwrap();
+            assert!(!report.judged, "没接上模型时不许声称判过");
+            assert_eq!(report.merged, 0, "字面判据合并不了释义对");
+            assert_eq!(report.kept, 3);
+
+            // 2) 接上 mock：模型把 1、2 判成同一件事。
+            let (addr, seen) = spawn_complete_server("[[\"1\",\"2\"]]").await;
+            write_providers_json(
+                &h,
+                &[AiProvider {
+                    id: "mock".into(),
+                    name: "Mock".into(),
+                    api_url: format!("http://{addr}"),
+                    default_model: "m".into(),
+                    api_key: String::new(),
+                    enabled: true,
+                }],
+            )
+            .unwrap();
+            let report = consolidate_memories(h.clone(), Some("c1".into()), None)
+                .await
+                .unwrap();
+            assert!(report.judged);
+            assert_eq!(report.merged, 1);
+            assert_eq!(report.kept, 2);
+            let left = read_memories(&h).unwrap();
+            assert_eq!(left.len(), 2);
+            assert!(
+                left.iter().any(|m| m.id == "m1") && !left.iter().any(|m| m.id == "m2"),
+                "保留有效分更高的 m1，吸收 m2"
+            );
+            assert!(
+                left.iter().any(|m| m.content == "用户喜欢喝咖啡"),
+                "没被判进组的记忆不受影响"
+            );
+            let sent = seen.lock().unwrap().join("\n");
+            assert!(
+                sent.contains("用户的职业是程序员") && sent.contains("用户喜欢喝咖啡"),
+                "请求里必须真的带着编号后的记忆清单：{sent}"
+            );
+            assert!(sent.contains("陈述同一件事实"), "系统提示必须是判定提示");
+        });
+    }
+
+    /// 模型答不出分组（返回的不是 JSON）时：本地那部分照做，且「判过但判出 0 组」
+    /// 要与「压根没判」区分开——前者 `judged=true`，界面才不会把「合并 0 条」
+    /// 读成「本次没做释义判定」。
+    #[test]
+    fn consolidate_survives_unparsable_judge_reply() {
+        let env = test_env::scoped_data_dir("cmd-consolidate-garbage");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
+        write_characters(&h, &[fixture_character("c1", "mock", 6000)]).unwrap();
+        let t = now();
+        let mem = |id: &str, content: &str| Memory {
+            id: id.into(),
+            scope: "character_private".into(),
+            character_id: Some("c1".into()),
+            group_id: None,
+            kind: "user_fact".into(),
+            content: content.into(),
+            confidence: 0.8,
+            importance: 0.7,
+            created_at: t,
+            updated_at: t,
+            archived: false,
+            source: "llm".into(),
+        };
+        write_json(
+            &env.dir.join("memories.json"),
+            &vec![
+                mem("m1", "用户是程序员"),
+                mem("m2", "用户的职业是程序员"),
+                mem("m3", "用户是程序员。"),
+            ],
+            "记忆",
+        )
+        .unwrap();
+
+        test_runtime().block_on(async {
+            let (addr, _seen) = spawn_complete_server("我不确定，没法判断。").await;
+            write_providers_json(
+                &h,
+                &[AiProvider {
+                    id: "mock".into(),
+                    name: "Mock".into(),
+                    api_url: format!("http://{addr}"),
+                    default_model: "m".into(),
+                    api_key: String::new(),
+                    enabled: true,
+                }],
+            )
+            .unwrap();
+            let report = consolidate_memories(h.clone(), Some("c1".into()), None)
+                .await
+                .unwrap();
+            assert_eq!(report.merged, 1, "只差句号的那对仍由本地判据合并");
+            assert_eq!(report.kept, 2);
+            assert!(report.judged, "问过模型就算判过，即使它判出 0 组");
+            let left = read_memories(&h).unwrap();
+            assert!(
+                left.iter().any(|m| m.id == "m2"),
+                "判不出来时释义对不许合并"
+            );
         });
     }
 }

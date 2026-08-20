@@ -7,7 +7,7 @@ export interface ChatMessage { id?:string; role:"user"|"assistant"; content:stri
 export interface GroupChat { id:string; name:string; avatar:string; member_ids:string[]; auto_rounds:number; speaking_mode:"sequential"|"random"|"user_selected"|"role_selected"|"moderator"; next_speaker_id?:string|null; shared_memory_enabled:boolean; quieter?:boolean; natural_flow?:boolean }
 export interface GroupMessage { id:string; sender_type:"user"|"character"; sender_id?:string; sender_name:string; content:string; attachments?:MessageAttachment[]; ts?:number; reply_to?:ReplyRef|null; starred?:boolean; read?:boolean }
 export interface Memory { id:string; scope:string; character_id?:string|null; group_id?:string|null; kind:string; content:string; confidence:number; importance:number; created_at:number; updated_at:number; archived?:boolean; source?:string }
-export interface ConsolidationReport { merged:number; archived:number; kept:number }
+export interface ConsolidationReport { merged:number; archived:number; kept:number; judged:boolean }
 export interface RagConfig { embedding_provider_id:string; embedding_model:string }
 export interface SessionPreview { kind:"direct"|"group"; id:string; sender_type:string; sender_name:string; text:string; ts?:number|null }
 export interface SessionSearchHit { kind:"direct"|"group"; id:string; snippet:string; count:number }

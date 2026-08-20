@@ -195,6 +195,10 @@ pub struct ConsolidationReport {
     pub merged: usize,
     pub archived: usize,
     pub kept: usize,
+    /// 是否做过释义级判定（模型判出「这几条说的是同一件事」）。
+    /// 纯函数不知道判定跑没跑，一律填 `false`，由命令层在判定成功后改成 `true`；
+    /// 前端据此提示用户「本次只合并了逐字重复」，免得把「合并 0 条」读成「没有重复」。
+    pub judged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
