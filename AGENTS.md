@@ -14,11 +14,12 @@
 ## 代码落点
 
 - 前端入口：`app/src/main.ts`
+- 会话状态：`app/src/session.ts` + `session.test.ts`（epoch 守卫 + 一切指向「当前会话某条消息」的游标；这些游标**不要**再放回 `main.ts` 的模块级全局，它们存的是下标，切会话必须一起清零）
 - 领域纯函数：`app/src/domain.ts` + `domain.test.ts`
 - DOM 工具：`app/src/ui/dom.ts`
 - Tauri 命令：`app/src-tauri/src/lib.rs`
 - 流式网络：`app/src-tauri/src/ai.rs`
-- 群聊/视觉：`app/src-tauri/src/intelligence.rs`
+- 群聊/视觉/系统提示装配：`app/src-tauri/src/intelligence.rs`（单聊与群聊的提示词都在这里拼，`lib.rs` 只负责取数据后调用；语言规则钉尾等收尾步骤只有 `finish_system_prompt` 一处）
 
 ## 体验硬约束（v1.2+）
 
