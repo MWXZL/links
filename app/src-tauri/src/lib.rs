@@ -347,8 +347,7 @@ fn delete_character(app: AppHandle, id: String) -> Result<Vec<Character>, String
     chunks.retain(|c| c.character_id != id);
     if docs.len() != dbefore || chunks.len() != cbefore {
         write_json(&path(&app, "knowledge_documents.json")?, &docs, "资料文档")?;
-        write_json(&path(&app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
-        invalidate_chunk_cache();
+        write_chunks(&app, &chunks)?;
     }
     let sp = summary_path(&app)?;
     let mut summaries: HashMap<String, ConversationSummary> = read_json_checked(&sp)?;
@@ -1446,6 +1445,21 @@ fn invalidate_chunk_cache() {
         }
     }
 }
+/// 资料块的唯一写入口：写盘 + 失效检索热路径缓存（`read_chunks_cached_at`）。
+/// 这两句过去分开写在 5 处；少写一句既不编译错也不会让门禁变红，而它错得多深
+/// 取决于文件系统的时间戳分辨率——缓存按 mtime+大小判定，本机 NTFS 上连续两次
+/// 等长改写（136 → 136 字节）实测 3/3 都拿到了不同的 mtime，缓存自己就失效了。
+/// 也就是说这处重复今天在本机是无害的，合并不是在修一个正在发生的 bug。
+/// 但便携模式的数据目录可能落在 FAT32（时间戳粒度 2 秒）或 exFAT（10 毫秒）的
+/// U 盘上，那里同一粒度内的等长改写会继续用旧向量——这一条是按文件系统规格推的，
+/// 手上没有 FAT 卷可量，没当成已验证的事实。
+/// 合成一个函数图的是「忘了失效」这件事不再可能发生；判据由 verify-v02.mjs
+/// 守着：chunks 的 write_json 只允许出现在这个函数里。
+fn write_chunks(app: &AppHandle, chunks: &[KnowledgeChunk]) -> Result<(), String> {
+    write_json(&path(app, "knowledge_chunks.json")?, chunks, "向量索引")?;
+    invalidate_chunk_cache();
+    Ok(())
+}
 
 fn read_rag_config(app: &AppHandle) -> RagConfig {
     path(app, "rag_config.json")
@@ -1562,8 +1576,7 @@ async fn import_knowledge_text(
         chunk_count: pieces.len(),
     });
     write_json(&path(app, "knowledge_documents.json")?, &docs, "资料文档")?;
-    write_json(&path(app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
-    invalidate_chunk_cache();
+    write_chunks(app, &chunks)?;
     Ok(docs
         .into_iter()
         .filter(|d| d.character_id == character_id)
@@ -1617,8 +1630,7 @@ async fn reindex_knowledge(app: AppHandle) -> Result<usize, String> {
             c.vector_source = String::new();
         }
         let total = chunks.len();
-        write_json(&path(&app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
-        invalidate_chunk_cache();
+        write_chunks(&app, &chunks)?;
         return Ok(total);
     }
     let provider = configured_provider(&app, &cfg.embedding_provider_id)?;
@@ -1640,8 +1652,7 @@ async fn reindex_knowledge(app: AppHandle) -> Result<usize, String> {
             updated += 1;
         }
     }
-    write_json(&path(&app, "knowledge_chunks.json")?, &fresh, "向量索引")?;
-    invalidate_chunk_cache();
+    write_chunks(&app, &fresh)?;
     Ok(updated)
 }
 #[tauri::command]
@@ -1651,8 +1662,7 @@ fn delete_knowledge_document(app: AppHandle, id: String) -> Result<(), String> {
     let mut chunks = read_chunks(&app)?;
     chunks.retain(|c| c.document_id != id);
     write_json(&path(&app, "knowledge_documents.json")?, &docs, "资料文档")?;
-    write_json(&path(&app, "knowledge_chunks.json")?, &chunks, "向量索引")?;
-    invalidate_chunk_cache();
+    write_chunks(&app, &chunks)?;
     Ok(())
 }
 #[tauri::command]
@@ -2872,6 +2882,46 @@ mod tests {
         let d = read_chunks_cached_at(&p);
         assert_eq!(d[0].text, "第二版更长的内容");
         let _ = fs::remove_dir_all(dir);
+    }
+    /// 等长改写是最容易骗过「mtime+大小」这条缓存判据的情形。本机的时间戳精度是
+    /// 环境属性、不该被断言（实测结论记在 `write_chunks` 上方），所以这里断言的是
+    /// `write_chunks` 自己的保证：写完之后下一次读一定是新数据。观测到的大小与
+    /// mtime 变化打印出来，`cargo test write_chunks -- --nocapture` 可见。
+    #[test]
+    fn write_chunks_next_read_is_fresh_at_identical_size() {
+        let env = crate::storage::test_env::scoped_data_dir("write-chunks-fresh");
+        let app = crate::test_app();
+        let h = app.handle().clone();
+        let p = path(&h, "knowledge_chunks.json").unwrap();
+        assert!(p.starts_with(&env.dir), "测试写到了 scoped 数据目录外");
+        let mk = |text: &str| {
+            vec![KnowledgeChunk {
+                id: "c1".into(),
+                document_id: "d".into(),
+                character_id: "a".into(),
+                ordinal: 0,
+                text: text.into(),
+                vector: HashMap::new(),
+                dense: vec![],
+                vector_source: String::new(),
+            }]
+        };
+        write_chunks(&h, &mk("第一版")).unwrap();
+        assert_eq!(read_chunks_cached_at(&p)[0].text, "第一版");
+        let before = fs::metadata(&p).unwrap();
+        write_chunks(&h, &mk("第二版")).unwrap();
+        let after = fs::metadata(&p).unwrap();
+        assert_eq!(before.len(), after.len(), "这条测试的前提是两次写等长");
+        println!(
+            "CHUNK_WRITE len={} mtime_changed={}",
+            after.len(),
+            before.modified().unwrap() != after.modified().unwrap()
+        );
+        assert_eq!(
+            read_chunks_cached_at(&p)[0].text,
+            "第二版",
+            "write_chunks 之后下一次读必须是新数据"
+        );
     }
     #[test]
     fn attachment_rel_path_rejects_traversal() {
