@@ -81,15 +81,12 @@ app\src-tauri\target\release\character-theater.exe
 或安装包：
 
 ```text
-app\src-tauri\target\release\bundle\nsis\Links_3.3.2_x64-setup.exe
-app\src-tauri\target\release\bundle\msi\Links_3.3.2_x64_zh-CN.msi
-app\src-tauri\target\release\bundle\portable\Links_3.3.2_portable.zip
+app\src-tauri\target\release\bundle\nsis\Links_3.4.0_x64-setup.exe
+app\src-tauri\target\release\bundle\msi\Links_3.4.0_x64_zh-CN.msi
+app\src-tauri\target\release\bundle\portable\Links_3.4.0_portable.zip
 ```
 
 （便携版解压到任意目录，双击 exe 即用，数据存同目录 `data/`。）
-
-```text
-```
 
 ## 验证与发布
 
