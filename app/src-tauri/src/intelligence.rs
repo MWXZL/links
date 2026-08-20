@@ -769,6 +769,116 @@ pub fn language_tail(lang: &str) -> &'static str {
     }
 }
 
+const DIRECT_NO_VISION_HINT: &str = "\n\n【图片说明】若消息中出现“当前模型没有视觉能力”的提示，表示用户发了图片但你看不到图，请勿编造图片内容。";
+const GROUP_NO_VISION_HINT: &str = "\n\n【图片说明】群聊中若出现图片文件名或“没有视觉能力”提示，表示你看不到图，请勿编造图片内容。";
+
+/// 单聊/群聊共用的收尾三步：emoji 提示 → 无视觉兜底 → 语言规则钉尾。
+/// 写在一处是因为两条路径过去各写一遍，改一边忘一边就会静默分叉。
+fn finish_system_prompt(
+    system: &str,
+    lang: &str,
+    has_emoji: bool,
+    needs_vision_hint: bool,
+    vision_hint: &str,
+) -> String {
+    let mut system = with_emoji_system_hint(system, has_emoji);
+    if needs_vision_hint && !system.contains("【图片说明】") {
+        system.push_str(vision_hint);
+    }
+    // 语言规则钉在系统提示最末尾：开头那条会被英文人设与长上下文冲淡。
+    // 群聊尤其需要——系统提示里塞了英文人设 + 群成员的「最近回复」，开头的语言指令离得太远。
+    system.push_str(language_tail(lang));
+    system
+}
+
+/// 装配单聊系统提示所需的、已经取好的数据。
+pub struct DirectPromptParts<'a> {
+    pub lang: &'a str,
+    pub system_prompt: &'a str,
+    pub persona: f32,
+    pub mem_text: &'a str,
+    pub rag_text: &'a str,
+    pub summary: &'a str,
+    pub model: &'a str,
+    pub has_emoji: bool,
+    pub has_images: bool,
+}
+
+/// 单聊系统提示的装配顺序。
+///
+/// 抽成纯函数的理由：零件（`language_directive` / `persona_emphasis` /
+/// `language_tail` …）各有单测，但**顺序**过去只活在 `send_message` 里，而装配结果
+/// 只流向 `stream_completion`、从不返回，任何测试都无处下手。顺序上挂着两条回归过
+/// 才写下来的不变量，现在由本模块测试守住：
+/// - 人设与语言指令之间必须有空行，否则人设第一句会和语言指令挤在同一行；
+/// - 语言规则必须钉在最末尾（见 `language_tail`）。
+pub fn build_direct_system_prompt(p: &DirectPromptParts) -> String {
+    let mut system = String::from(language_directive(p.lang));
+    // 分隔符不能省：少了它人设的第一句会和语言指令挤在同一行，模型更容易把整段当人设读过去。
+    system.push_str("\n\n");
+    system.push_str(p.system_prompt);
+    system.push_str(persona_emphasis(p.persona));
+    system.push_str(p.mem_text);
+    system.push_str(p.rag_text);
+    if !p.summary.is_empty() {
+        system.push_str(&format!("\n\n【较早对话摘要】\n{}", p.summary));
+    }
+    finish_system_prompt(
+        &system,
+        p.lang,
+        p.has_emoji,
+        p.has_images && !supports_vision(p.model),
+        DIRECT_NO_VISION_HINT,
+    )
+}
+
+/// 装配群聊系统提示所需的、已经取好的数据。`recent` 是「最近回复」已拼好的多行文本。
+pub struct GroupPromptParts<'a> {
+    pub lang: &'a str,
+    pub system_prompt: &'a str,
+    pub persona: f32,
+    pub group_name: &'a str,
+    pub speaker_name: &'a str,
+    pub members: &'a str,
+    pub natural_flow: bool,
+    pub mem_text: &'a str,
+    pub rag_text: &'a str,
+    pub summary: &'a str,
+    pub recent: &'a str,
+    pub model: &'a str,
+    pub has_emoji: bool,
+    pub has_images: bool,
+}
+
+/// 群聊系统提示的装配顺序。与单聊同理，另加群聊专有的身份/成员/最近回复段。
+pub fn build_group_system_prompt(p: &GroupPromptParts) -> String {
+    let system = format!(
+        "{}\n\n{}{}\n\n你正在群聊「{}」中扮演 {}。群成员：{}。只以自己的身份自然聊天，像群里的真人：被 @ 时优先认真回应；没被 @ 也可以简短插话、附和或吐槽，但不要抢戏、不要替别人说话。若无需回应，可以简短说‘（保持沉默）’。避免复述最近发言，不要连续使用相同句式。{}{}{}{}\n\n最近回复（严禁照抄）：\n{}",
+        language_directive(p.lang),
+        p.system_prompt,
+        persona_emphasis(p.persona),
+        p.group_name,
+        p.speaker_name,
+        p.members,
+        natural_flow_hint(p.natural_flow),
+        p.mem_text,
+        p.rag_text,
+        if p.summary.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n【较早群聊摘要】\n{}", p.summary)
+        },
+        p.recent
+    );
+    finish_system_prompt(
+        &system,
+        p.lang,
+        p.has_emoji,
+        p.has_images && !supports_vision(p.model),
+        GROUP_NO_VISION_HINT,
+    )
+}
+
 #[allow(dead_code)]
 pub fn mentioned_member(text: &str, members: &[(String, String)]) -> Option<String> {
     mentioned_members(text, members).into_iter().next()
@@ -2639,5 +2749,137 @@ mod tests {
         let h = no_vision_image_hint(&atts, true);
         assert!(h.contains("a.png"));
         assert!(h.contains("没有视觉能力"));
+    }
+
+    fn direct_parts<'a>(
+        summary: &'a str,
+        model: &'a str,
+        has_images: bool,
+    ) -> DirectPromptParts<'a> {
+        DirectPromptParts {
+            lang: "en",
+            system_prompt: "You are Ada, a terse engineer.",
+            persona: 0.9,
+            mem_text: "\n\n【记忆】MEM-NEEDLE",
+            rag_text: "\n\n【资料】RAG-NEEDLE",
+            summary,
+            model,
+            has_emoji: false,
+            has_images,
+        }
+    }
+
+    /// 装配顺序的四条不变量。零件各自有单测，顺序过去没有——两条注释里的教训
+    /// （人设前必须空行、语言规则必须钉尾）此前只靠人不改错来维持。
+    #[test]
+    fn direct_prompt_keeps_assembly_order() {
+        let s = build_direct_system_prompt(&direct_parts("EARLIER-NEEDLE", "deepseek-chat", false));
+        assert!(
+            s.starts_with(language_directive("en")),
+            "语言指令必须在最前：{s}"
+        );
+        assert!(
+            s.ends_with(language_tail("en")),
+            "语言规则必须钉在最末尾：{s}"
+        );
+        assert!(
+            s.contains(&format!("{}\n\nYou are Ada", language_directive("en"))),
+            "人设与语言指令之间必须有空行，否则人设第一句会被挤到语言指令那一行：{s}"
+        );
+        let mem = s.find("MEM-NEEDLE").expect("记忆段应在提示里");
+        let rag = s.find("RAG-NEEDLE").expect("资料段应在提示里");
+        let earlier = s.find("EARLIER-NEEDLE").expect("摘要段应在提示里");
+        let persona = s.find("You are Ada").expect("人设应在提示里");
+        assert!(
+            persona < mem && mem < rag && rag < earlier,
+            "顺序应为 人设 → 记忆 → 资料 → 摘要：{s}"
+        );
+    }
+
+    #[test]
+    fn direct_prompt_omits_empty_summary_and_vision_hint() {
+        let s = build_direct_system_prompt(&direct_parts("", "deepseek-chat", false));
+        assert!(!s.contains("【较早对话摘要】"), "空摘要不该留下空标题：{s}");
+        assert!(!s.contains("【图片说明】"), "无图片时不该加视觉兜底：{s}");
+    }
+
+    /// 视觉兜底只在「有图 且 模型没视觉」时出现，且必须排在语言规则之前。
+    #[test]
+    fn direct_prompt_vision_hint_only_when_model_is_blind() {
+        let blind = build_direct_system_prompt(&direct_parts("", "deepseek-chat", true));
+        assert!(
+            blind.contains("【图片说明】"),
+            "瞎模型 + 有图应加兜底：{blind}"
+        );
+        assert!(
+            blind.find("【图片说明】").unwrap() < blind.find(language_tail("en")).unwrap(),
+            "视觉兜底必须在语言规则之前：{blind}"
+        );
+        let seeing = build_direct_system_prompt(&direct_parts("", "gpt-5.6", true));
+        assert!(
+            !seeing.contains("【图片说明】"),
+            "有视觉能力的模型不该被告知看不到图：{seeing}"
+        );
+    }
+
+    fn group_parts<'a>(summary: &'a str, model: &'a str, has_images: bool) -> GroupPromptParts<'a> {
+        GroupPromptParts {
+            lang: "en",
+            system_prompt: "You are Ada, a terse engineer.",
+            persona: 0.9,
+            group_name: "GROUP-NEEDLE",
+            speaker_name: "SPEAKER-NEEDLE",
+            members: "MEMBERS-NEEDLE",
+            natural_flow: true,
+            mem_text: "\n\n【记忆】MEM-NEEDLE",
+            rag_text: "\n\n【资料】RAG-NEEDLE",
+            summary,
+            recent: "RECENT-NEEDLE",
+            model,
+            has_emoji: false,
+            has_images,
+        }
+    }
+
+    #[test]
+    fn group_prompt_keeps_assembly_order() {
+        let s = build_group_system_prompt(&group_parts("EARLIER-NEEDLE", "deepseek-chat", false));
+        assert!(
+            s.starts_with(language_directive("en")),
+            "语言指令必须在最前：{s}"
+        );
+        assert!(
+            s.ends_with(language_tail("en")),
+            "语言规则必须钉在最末尾：{s}"
+        );
+        assert!(
+            s.contains(&format!("{}\n\nYou are Ada", language_directive("en"))),
+            "人设与语言指令之间必须有空行：{s}"
+        );
+        let idx = |needle: &str| {
+            s.find(needle)
+                .unwrap_or_else(|| panic!("{needle} 应在提示里：{s}"))
+        };
+        // 身份段（群名/扮演者/成员）在人设之后，记忆/资料在其后，「最近回复」压在最末段
+        assert!(idx("You are Ada") < idx("GROUP-NEEDLE"));
+        assert!(idx("GROUP-NEEDLE") < idx("SPEAKER-NEEDLE"));
+        assert!(idx("SPEAKER-NEEDLE") < idx("MEMBERS-NEEDLE"));
+        assert!(idx("MEMBERS-NEEDLE") < idx("MEM-NEEDLE"));
+        assert!(idx("MEM-NEEDLE") < idx("RAG-NEEDLE"));
+        assert!(idx("RAG-NEEDLE") < idx("EARLIER-NEEDLE"));
+        assert!(idx("EARLIER-NEEDLE") < idx("RECENT-NEEDLE"));
+        assert!(idx("最近回复（严禁照抄）") < idx("RECENT-NEEDLE"));
+    }
+
+    #[test]
+    fn group_prompt_omits_empty_summary_and_uses_group_vision_hint() {
+        let s = build_group_system_prompt(&group_parts("", "deepseek-chat", false));
+        assert!(!s.contains("【较早群聊摘要】"), "空摘要不该留下空标题：{s}");
+        assert!(!s.contains("【图片说明】"), "无图片时不该加视觉兜底：{s}");
+        let blind = build_group_system_prompt(&group_parts("", "deepseek-chat", true));
+        assert!(
+            blind.contains("群聊中若出现图片文件名"),
+            "群聊应用群聊那版视觉兜底，而非单聊那版：{blind}"
+        );
     }
 }
