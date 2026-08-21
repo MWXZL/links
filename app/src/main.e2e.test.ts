@@ -73,6 +73,9 @@ let stalls: number;
  *  `load_conversation`——数第几次数不准，所以要卡准某一次得用这个。 */
 let armStall: string | null;
 const stallNext = (cmd: string): void => { armStall = cmd; };
+// 落盘失败那条 catch 只有真抛一次才走得到；跟 stallNext 一样是一次性的，用完自动卸掉。
+let armFail: string | null;
+const failNext = (cmd: string): void => { armFail = cmd; };
 /** 假的分支库，形状照着 Rust 侧的 `Branch`：`branches[会话 key]` 是一条会话的分支列表。
  *  id 用递增序号而不是真后端那种 `br-{时间戳}-{随机}`，DOM 快照才能逐字节比对。 */
 let branches: Record<string, { id: string; label: string; created_at: number; history: unknown[] }[]>;
@@ -114,6 +117,7 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
   releaseLoad = null;
   stalls = 0;
   armStall = null;
+  armFail = null;
   branches = {};
   branchSeq = 0;
   const myBoot = ++bootSeq;
@@ -126,6 +130,7 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
     // 不是当前这次 boot 的调用一律空转：既不卡、也不写 `store`、也不记 `streamed`。
     if (!live()) return cmd.startsWith("list_") || cmd.startsWith("search") ? [] : null;
     if (armStall === cmd) { armStall = null; await new Promise<void>((r) => { releaseLoad = r; }); }
+    if (armFail === cmd) { armFail = null; throw new Error("落盘炸了"); }
     switch (cmd) {
       case "list_characters": return opts?.withGreeter
         ? [character("a", "阿甲"), character("b", "波乙"), character("c", "丙丙", "你好呀，我是丙丙。")]
@@ -775,6 +780,69 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await flush(20);
     expect(texts()).toEqual(["B1", "B2", "B3"]); // 阿甲的分支没画进波乙的窗口
     expect(activeRows()).toEqual(["b"]);
+  });
+
+
+  it("改完一条消息但落盘失败：单聊群聊共用同一句「保存失败」提示，不是静默咽下去", async () => {
+    // 押的是 saveEdit 里那句合并后的 try/catch。合并前单聊群聊各有一份逐字相同的 catch，
+    // 合并成一份之后，「两条路都还会提示」这件事必须有人押着——去掉这句 try/catch 之前，
+    // 全套没有任何用例走过落盘失败那条路。
+    await bootApp({ withGroup: true });
+    await click('[data-char="a"]');
+    await flush(10);
+    failNext("save_conversation");
+    await click('[data-edit-msg="direct:1"]');
+    const ta = document.querySelector<HTMLTextAreaElement>(".edit-textarea");
+    if (ta) ta.value = "改了但存不下去";
+    await click("[data-save-edit]");
+    await flush(20);
+    expect(q(".toast.error").textContent).toContain("保存失败");
+
+    await click('[data-group="g1"]');
+    await flush(10);
+    failNext("save_group_conversation");
+    await click('[data-edit-msg="group:1"]');
+    const ta2 = document.querySelector<HTMLTextAreaElement>(".edit-textarea");
+    if (ta2) ta2.value = "群里改了但存不下去";
+    await click("[data-save-edit]");
+    await flush(20);
+    expect(document.querySelectorAll(".toast.error").length).toBe(2);
+  });
+
+  it("群里多选删除：写的是群那份，单聊那份一个字都不动", async () => {
+    // 「改哪份行」和「往哪儿落盘」现在都由同一个 kind 推出来（historyOf / persistOf）。
+    // 把落盘那一侧单独拧到单聊去，删除会在内存里生效、却永远写不进群的文件——切走再回来
+    // 那条消息就自己回来了。此前没有任何用例押着这个配对。
+    await bootApp({ withGroup: true });
+    await click('[data-char="a"]');
+    await flush(10);
+    const directBefore = JSON.stringify(store.a);
+    const savedBefore = saved.length;
+    await click('[data-group="g1"]');
+    await flush(10);
+    await click("#multi-btn");
+    await click('[data-select="1"]');
+    await click("#multi-delete");
+    await flush(20);
+    expect(groupStores.g1.length).toBe(6); // 7 → 6，真的写进了群那份
+    expect(JSON.stringify(store.a)).toBe(directBefore);
+    expect(saved.length).toBe(savedBefore); // 没有多发一次 save_conversation
+  });
+
+  it("群里收藏一条：写的是群那份，单聊那份一个字都不动", async () => {
+    // 同一个配对的另一半：toggleStar 也是「改这份行、写那份文件」，拧开之后星标只在内存里。
+    await bootApp({ withGroup: true });
+    await click('[data-char="a"]');
+    await flush(10);
+    const directBefore = JSON.stringify(store.a);
+    const savedBefore = saved.length;
+    await click('[data-group="g1"]');
+    await flush(10);
+    await click('[data-star="group:0"]');
+    await flush(20);
+    expect(groupStores.g1[0].starred).toBe(true);
+    expect(JSON.stringify(store.a)).toBe(directBefore);
+    expect(saved.length).toBe(savedBefore);
   });
 
   it("在分支上发言：写的是分支，主线一个字都不动", async () => {
