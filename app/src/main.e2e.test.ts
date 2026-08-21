@@ -1,0 +1,197 @@
+// @vitest-environment happy-dom
+// main.ts 的进程内端到端测试台。
+//
+// 为什么是这个形状：`main.ts` 有 0 个 export、97 个 addEventListener 在模块加载时
+// 就执行、172 处 `$("#…")`（缺元素直接抛），所以它一直测不了。但**点击委派是挂在
+// `document` 上的**，于是不需要任何 export——把真实 `index.html` 塞进 happy-dom、
+// 把 `./api` 那层换成有状态的假后端，然后 import 一次，真实按钮就能真实点击，
+// 真实处理器就会真实跑。整套不需要构建二进制。
+//
+// 每个用例都 `vi.resetModules()` 后重新 import，拿到干净的模块级状态；`./api` 用
+// `vi.doMock`（不提升）所以每次 boot 都能换一份 fixture。
+import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import type { Character, ChatMessage } from "./types";
+
+const INDEX_BODY = (() => {
+  const html = readFileSync("index.html", "utf8");
+  const body = html.match(/<body[^>]*>([\s\S]*)<\/body>/)![1];
+  return body.replace(/<script[\s\S]*?<\/script>/g, "");
+})();
+
+const character = (id: string, name: string): Character => ({
+  id, name, avatar: name.slice(0, 1),
+  greeting: "", // 留空，免得合成问候气泡插进来影响 data-index 与 direct[] 的对应
+  provider_id: "p1", model: "m", temperature: 0.7, system_prompt: "",
+  weights: {}, memory_enabled: false, memory_strength: 0, context_budget: 4000,
+});
+const msg = (role: "user" | "assistant", content: string): ChatMessage =>
+  // ts 用**秒**：`normalizeTimestamps` 把 > 1e12 的值当毫秒改写，改写过的历史会被
+  // 立刻回写一次（读时迁移，是有意的）。这里用毫秒的话每次切会话都多一次落盘，
+  // 下面那条「B 一条都没被写过」的判据就钝了。
+  ({ id: content, role, content, ts: 1_700_000_000 });
+
+/** 假后端的落盘状态：`load_conversation` 从这里读，`save_conversation` 往这里写。
+ *  写入同时记进 `saved`，于是「到底删掉了谁的第几条」是可观察的。 */
+let store: Record<string, ChatMessage[]>;
+let saved: { characterId: string; history: ChatMessage[] }[];
+
+const flush = async (n = 6) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+async function bootApp(): Promise<void> {
+  store = {
+    a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
+    b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
+  };
+  saved = [];
+  vi.resetModules();
+  localStorage.clear();
+  document.body.innerHTML = INDEX_BODY;
+
+  const fake = async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
+    switch (cmd) {
+      case "list_characters": return [character("a", "阿甲"), character("b", "波乙")];
+      case "list_providers": return [{ id: "p1", name: "P", api_url: "http://x", default_model: "m", enabled: true, has_api_key: true }];
+      case "has_any_provider": return true;
+      case "load_conversation": return structuredClone(store[String(args?.characterId)] ?? []);
+      case "save_conversation": {
+        const characterId = String(args?.characterId);
+        const history = args?.history as ChatMessage[];
+        store[characterId] = structuredClone(history);
+        saved.push({ characterId, history: structuredClone(history) });
+        return null;
+      }
+      case "delete_character": {
+        const id = String(args?.id);
+        delete store[id];
+        return [character("a", "阿甲"), character("b", "波乙")].filter((c) => c.id !== id);
+      }
+      case "get_rag_config": return { embedding_provider_id: "", embedding_model: "" };
+      case "data_location": return { dir: "X:/test", portable: false };
+      default: return cmd.startsWith("list_") || cmd.startsWith("search") ? [] : null;
+    }
+  };
+
+  vi.doMock("./api", () => ({ invoke: fake, streamCommand: async () => {} }));
+  vi.doMock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: () => {} }));
+  vi.doMock("@tauri-apps/plugin-notification", () => ({
+    isPermissionGranted: async () => false,
+    requestPermission: async () => "denied",
+    sendNotification: () => {},
+  }));
+
+  await import("./main");
+  await flush();
+}
+
+const q = <T extends Element>(sel: string): T => {
+  const el = document.querySelector<T>(sel);
+  if (!el) throw new Error(`测试台找不到 ${sel}`);
+  return el;
+};
+const click = async (sel: string): Promise<void> => { (q(sel) as HTMLElement).click(); await flush(); };
+const texts = (): string[] =>
+  [...document.querySelectorAll("#messages .message-row .bubble-text")].map((e) => e.textContent?.trim() ?? "");
+const multiBarShown = (): boolean => !q("#multi-bar").classList.contains("hidden");
+
+describe("main.ts 端到端：会话切换与消息游标", () => {
+  it("对照组：删除机器在这个测试台里确实通着", async () => {
+    // 这条必须先绿。没有它，下一条「什么都没删」可能只是因为删除根本没接上——
+    // 那样的绿是假绿，而这正是要证明的东西的反面。
+    await bootApp();
+    await click('[data-char="a"]');
+    expect(texts()).toEqual(["A1", "A2", "A3"]);
+
+    await click("#multi-btn");
+    expect(multiBarShown()).toBe(true);
+    await click('[data-select="1"]');
+    expect(q("#multi-count").textContent).toContain("1");
+
+    await click("#multi-delete");
+    expect(texts()).toEqual(["A1", "A3"]);
+    expect(saved[saved.length - 1]).toEqual({ characterId: "a", history: [expect.objectContaining({ content: "A1" }), expect.objectContaining({ content: "A3" })] });
+  });
+
+  it("在 A 里选中第 2 条 → 切到 B → 点删除，B 一条都不能少", async () => {
+    // P1 修的就是这个：多选态存的是**下标**，切会话不清就会对着新会话的同一下标下手。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click("#multi-btn");
+    await click('[data-select="1"]');
+    expect(multiBarShown()).toBe(true);
+
+    await click('[data-char="b"]');
+    expect(texts()).toEqual(["B1", "B2", "B3"]);
+    // 界面判据：多选栏必须已经收起——状态清了而栏还挂着，用户点它就又对着不存在的消息操作
+    expect(multiBarShown()).toBe(false);
+
+    // 数据判据：就算硬点那个按钮，也不许动 B 的历史
+    await click("#multi-delete");
+    expect(texts()).toEqual(["B1", "B2", "B3"]);
+    expect(store.b.map((m) => m.content)).toEqual(["B1", "B2", "B3"]);
+    // 这里允许一次「空写」：`deleteSelected` 在选择集为空时也会无条件落盘一次
+    // （splice 了 0 条、内容不变）。而且这一下是测试硬点出来的——多选栏已经收起，
+    // 真实用户点不到。所以判据卡内容而不是「有没有写过」：针对 B 的每一次落盘都
+    // 必须是完整三条，且全程没有任何一次落盘变短过。
+    for (const w of saved.filter((s) => s.characterId === "b")) {
+      expect(w.history.map((m) => m.content)).toEqual(["B1", "B2", "B3"]);
+    }
+    expect(saved.some((s) => s.history.length < 3)).toBe(false);
+  });
+
+  it("回复引用不跟着会话走", async () => {
+    // 表现过的样子：引用栏还挂着 A 里的某句话，发出去的却是 B 的消息。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-reply="direct:0"]');
+    expect(q("#reply-chip").classList.contains("hidden")).toBe(false);
+    expect(q("#reply-chip-label").textContent).toContain("A1");
+
+    await click('[data-char="b"]');
+    expect(q("#reply-chip").classList.contains("hidden")).toBe(true);
+  });
+
+  it("就地编辑游标不跟着会话走", async () => {
+    // 不清的话，保存时会把旧会话的下标写进新会话的数组。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-edit-msg="direct:0"]');
+    expect(document.querySelector("#messages textarea")).toBeTruthy();
+
+    await click('[data-char="b"]');
+    expect(document.querySelector("#messages textarea")).toBeNull();
+    expect(texts()).toEqual(["B1", "B2", "B3"]);
+  });
+
+  it("删掉正开着的那个角色，多选与回复引用必须一起收掉", async () => {
+    // 另一条清零路径：切会话走 `beginSession`，而**角色被删**走 `clearSession`。
+    // 两处都要清零，上面四条只压住了前一条——把 `clearSession` 里的清零撤掉，
+    // 那四条全绿。这条就是为那半边写的。
+    //
+    // 漏掉它的代价不只是「栏还挂着」：`clearSession` 把 `mode` 置成 null，而
+    // `deleteSelected` 取的是 `session.mode==="direct"?direct:groupHistory`——
+    // null 落到 else。于是一个还挂着的多选栏，下一次点删除会去动**群聊**历史。
+    await bootApp();
+    await click('[data-char="a"]');
+    // 顺序有讲究：多选态下 `bubble.ts` 根本不铸造行内动作（`env.multiSelect?"":…`），
+    // 所以回复得先点，再进多选。
+    await click('[data-reply="direct:0"]');
+    await click("#multi-btn");
+    await click('[data-select="1"]');
+    expect(multiBarShown()).toBe(true);
+    expect(q("#reply-chip").classList.contains("hidden")).toBe(false);
+
+    // 走真实的删除角色路径：侧栏铅笔 → 编辑器里的删除 → 确认框的确认
+    await click('[data-edit-char="a"]');
+    await click("#char-delete");
+    expect(q("#confirm-overlay").classList.contains("hidden")).toBe(false);
+    await click("#confirm-ok");
+
+    expect(document.querySelector('[data-char="a"]')).toBeNull(); // 真的删掉了，不是没跑
+    expect(multiBarShown()).toBe(false);
+    expect(q("#reply-chip").classList.contains("hidden")).toBe(true);
+    expect(texts()).toEqual([]);
+  });
+});
