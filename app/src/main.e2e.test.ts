@@ -777,6 +777,52 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     expect(activeRows()).toEqual(["b"]);
   });
 
+  it("在分支上发言：写的是分支，主线一个字都不动", async () => {
+    // 押的是 `persistHistory` 里那句「在分支上就写分支」。此前没有任何用例押着它：把它反
+    // 过来写（分支上也照样写主线）全套照样绿，而后果是在分支上聊天会**静默盖掉主线**。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-branch="direct:1"]'); // 从第 2 条分出去，带走前两条
+    await flush(10);
+    await click('[data-branch-load="br-1"]');
+    await flush(10);
+
+    const mainlineBefore = JSON.stringify(store.a);
+    const input = q<HTMLTextAreaElement>("#input");
+    input.value = "在分支上说一句";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("#send");
+    await flush(30);
+
+    // 落到分支里的是三条：那条还空着的助手气泡不入库（发送那条路走的是 direct.slice(0,-1)）。
+    expect((branches["d:a"][0].history as ChatMessage[]).map((m) => m.content)).toEqual(["A1", "A2", "在分支上说一句"]);
+    expect(JSON.stringify(store.a)).toBe(mainlineBefore); // 主线原封不动
+    expect(saved).toEqual([]); // save_conversation 一次都没发过
+  });
+
+  it("在群的分支上发言：写的是分支，群主线一个字都不动", async () => {
+    // 群聊那半边要单独押：合并之后「写哪些行、主线那条命令怎么叫」是 `persistGroup` 自己
+    // 交给 `persistHistory` 的两个参数，写错了只有群聊这边看得出来。
+    await bootApp({ withGroup: true });
+    await click('[data-group="g1"]');
+    await click('[data-branch="group:1"]');
+    await flush(10);
+    await click('[data-branch-load="br-1"]');
+    await flush(10);
+
+    const mainlineBefore = JSON.stringify(groupStores.g1);
+    const input = q<HTMLTextAreaElement>("#input");
+    input.value = "在群的分支上说一句";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("#send");
+    await flush(40);
+
+    const rows = (branches["g:g1"][0].history as GroupMessage[]).map((m) => m.content);
+    expect(rows.slice(0, 2)).toEqual(["G1", "G2"]);
+    expect(rows).toContain("在群的分支上说一句");
+    expect(JSON.stringify(groupStores.g1)).toBe(mainlineBefore); // 群主线原封不动
+  });
+
   it("删除分支的确认框开着的时候切走了会话，那就别删", async () => {
     await bootApp();
     await click('[data-char="a"]');

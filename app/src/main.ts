@@ -284,8 +284,12 @@ async function selectGroup(gid:string){return selectSession<GroupMessage>("group
  h=>{groupHistory=h;});}
 function cloneHistory<T extends ChatMessage|GroupMessage>(history:T[]):T[]{return history.map(m=>({...m,attachments:m.attachments?.map(a=>({...a})),reply_to:m.reply_to?{...m.reply_to}:m.reply_to} as T));}
 function enqueuePersist(task:()=>Promise<void>):Promise<void>{return persistQueue.enqueue(task);}
-function persistDirect(){const branch=session.activeBranch?{key:session.activeBranch.key,id:session.activeBranch.id}:null;const cid=character?.id;const history=cloneHistory(withoutUiPlaceholders(direct));return enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}else if(cid){await invoke("save_conversation",{characterId:cid,history});}})}
-function persistGroup(){const branch=session.activeBranch?{key:session.activeBranch.key,id:session.activeBranch.id}:null;const gid=group?.id;const history=cloneHistory(groupHistory);return enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}else if(gid){await invoke("save_group_conversation",{groupId:gid,history});}})}
+/** 落盘只有一条路：在分支上就写分支，不在就写主线。两种会话只差两件事——写哪些行、
+ *  主线那条命令怎么叫。`saveMainline` 为 null 表示当前没有主线可写（角色或群已经没了），
+ *  此时分支那条路照走：它认的是 `session.activeBranch`，不是角色是否还在。 */
+function persistHistory<T extends ChatMessage|GroupMessage>(rows:T[],saveMainline:((history:T[])=>Promise<unknown>)|null){const branch=session.activeBranch?{key:session.activeBranch.key,id:session.activeBranch.id}:null;const history=cloneHistory(rows);return enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}else if(saveMainline){await saveMainline(history);}})}
+function persistDirect(){const cid=character?.id;return persistHistory(withoutUiPlaceholders(direct),cid?history=>invoke("save_conversation",{characterId:cid,history}):null);}
+function persistGroup(){const gid=group?.id;return persistHistory(groupHistory,gid?history=>invoke("save_group_conversation",{groupId:gid,history}):null);}
 function followLanguage(text:string,history:(ChatMessage|GroupMessage)[]):"zh"|"en"{if(text.trim())return detectLanguage(text);const last=[...history].reverse().find(m=>((m as ChatMessage).role==="user"||(m as GroupMessage).sender_type==="user")&&m.content.trim());return detectLanguage(last?.content??"");}
 async function stop(){session.requestStop();const requestId=session.activeRequestId;if(requestId)await invoke("cancel_request",{requestId});composerHint.textContent="正在停止…";composerHint.classList.remove("hidden");}
 

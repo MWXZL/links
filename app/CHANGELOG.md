@@ -2,6 +2,16 @@
 
 ## 未发布
 
+- **`persistDirect` / `persistGroup` 里那段一模一样的落盘逻辑收成一个 `persistHistory`，行为按调用轨迹逐字节没变**（`main.ts` 里 `"update_branch"` **2 处 → 1 处**，写历史的出口 **2 条 → 1 条**；两个函数体 715 → 642 字符，但加上那三行注释（157 字符）之后整份文件反而从 99,923 涨到 **100,064 字符**——这次换的不是体积，是「在分支上该写哪儿」这个判断只剩一个地方会写错）。
+  - **为什么是它**：两个函数体 367 / 348 字符，**共有 324 字符、占较短者 93%**，最长一段逐字相同的块 **122 字符**——正好是 `enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}` 整段，也就是「在分支上就写分支」这个判断本身。两者真正的差别只有两件事：**写哪些行**（单聊要过滤界面占位，群聊不用）、**主线那条命令怎么叫**（`save_conversation` / `save_group_conversation`）。合并后这两件事成了 `persistHistory(rows, saveMainline)` 的两个参数，`saveMainline` 为 `null` 表示当前没有主线可写（角色或群已经没了），分支那条路照走——它认的是 `session.activeBranch`，不是角色是否还在。
+  - **等价性是按调用轨迹逐字节证的**（这次不用 DOM 快照：改的是落盘出口，判据应当是「发给后端的命令序列」）。假后端每收到一次 `invoke` 就记一行 `(命令, JSON.stringify(参数))`，5 条流程共 **69 行、10,399 字节**——单聊主线（发言 / 收藏 / 编辑助手消息 / 单条删除 / 多选删除）、单聊分支（发言 / 收藏 / 清空）、界面占位（主线停一次、分支上再停一次）、群聊主线（发言 / 收藏 / 多选删除）、群聊分支（发言 / 清空）。**改前改后 sha256 完全相同（`564734ff…`），两侧各跑两遍确认自身可重放**；出口构成 `save_conversation=6 save_group_conversation=4 update_branch=7 cancel_request=2`，共 17 次写调用，轨迹里 0 处「已停止 / 发送失败」字样。脚手架自己押着**每种出口都必须至少出现一次**——选择器写错会让轨迹静默变短，那样比对就成了空判据。
+  - **变异测试挖出一个真洞，而且它此前没人拦得住**：把 `persistHistory` 里 `if(branch)` 与 `else if(saveMainline)` 的顺序**反过来**——也就是「在分支上聊天却去写主线」，后果是**静默盖掉主线**——**全套 117 条照样绿**。补了两条用例（+2）：「在分支上发言：写的是分支，主线一个字都不动」和「在群的分支上发言：写的是分支，群主线一个字都不动」，两条一起把它打红。群聊那条是单独押的：合并之后「写哪些行、主线那条命令怎么叫」是 `persistGroup` 自己交出去的两个参数，交错了只有群聊这边看得出来——**把群聊的主线命令写成 `save_conversation` → 红，把单聊要写的行换成群聊那份 → 红**。
+  - **顺带钉住一处此前没写下来的既有行为**：在分支上发言，落进分支的是 3 条而不是 4 条——那个还空着的助手气泡不入库，因为发送那条路自己的出口走的是 `withoutUiPlaceholders(direct.slice(0,-1))`。
+  - **两个 survivor 没有行为杀手，就明说是在结构层压住的，不假装是行为覆盖**：① 落盘前不再 `cloneHistory(rows)`、直接把活数组交出去 → 绿（拷贝这一步比这次重构更早就在，要造杀手得 `stallNext("save_conversation")` 卡住队列、再在释放之前原地改一次 `saveEdit`——配方记下来了，没造）；② 去掉 `saveMainline` 判空 → 绿（要走到得「单聊模式但没有角色」，当前没有路径到得了）。这两处都由门禁第 48 条**按源码字面**押住，是结构性判据、不是行为判据。
+  - **一个 survivor 是可证等价的**：给群聊那份行也套上 `withoutUiPlaceholders` → 绿，而且**等价**——`isUiPlaceholder` / `isSendFailure` 都要求 `m.role === "assistant"`，而 `GroupMessage` 的 role 永远不是它；`SEND_FAILURE_PREFIX` 也只在单聊那条路上写过一次（`main.ts:321`）。所以不加。
+  - **门禁第 48 条，而且这条检查本身也被变异过**：它钉住「`"update_branch"` 在 `main.ts` 里只出现一次、`persistHistory` 只有一处定义两处调用、`persistDirect` / `persistGroup` 体内不许自己 `enqueuePersist(` 或摸 `session.activeBranch`、分支必须排在主线前面、落盘前必须拷一份」。六种回退——顺序反过来、不拷了、去掉判空、把 `persistDirect` 拆回原样、别处又冒出第二个 `update_branch` 写点、单聊落盘不再过滤界面占位——**全部让门禁变红**，原样通过。另外第 40 条（界面占位不入库）原来 grep 的字面 `cloneHistory(withoutUiPlaceholders(direct))` 被这次合并改掉了，跟着换成 `persistHistory(withoutUiPlaceholders(direct),`——**没换之前它是红的，不是悄悄漂绿的**。
+  - **计量**：测试 117 → 119，结构检查 47 → 48，`npm run verify:all` EXIT=0。
+
 - **分支那段守卫的六份手抄收成一个 `branchScope(key)`，行为逐字节没变**（`session.epoch` 在 `main.ts` 里 **13 处 → 3 处**，`branchSessionMatches(` **7 → 2**，`main.ts` 100,451 → 99,923 字节）。
   - **等价性是逐字节证的**：189 行、**1,148,110 字节**的快照，7 条流程——单聊全流程（分出去→加载→在分支上发言→再开面板→返回主线→删除+确认）、群聊全流程、以及五条过期路径（`load_branch` / `list_branches` / 确认框开着时切走 / `create_branch` / 返回主线时切走又切回）——每个检查点 dump `body.innerHTML` 加输入框内容加假后端的全部落盘状态。**改前改后 sha256 完全相同（`36a90203…`），两侧各跑两遍确认自身可重放。**
   - **第一遍跑出来的快照根本不稳，先修了这个才谈得上比对**：只写 `vi.useFakeTimers({ toFake: ["Date"] })` 是不够的——vitest 的假时钟默认停在**安装它的那一刻**的真实时间，于是两遍的长度一模一样（1,148,176）而 hash 不同。把 `now: 1_700_000_000_000` 钉死之后才稳。
