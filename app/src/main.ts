@@ -128,6 +128,41 @@ function renderSidebar(){
   }).join(""):`<div class="char-list-empty">${q?"没有匹配的群聊":"暂无群聊"}</div>`;
 }
 function bubble(m:ChatMessage|GroupMessage,who:string,avatar:string,isUser:boolean,index:number,kind:"direct"|"group",opts?:BubbleOpts){return bubbleHtml(m,who,avatar,isUser,index,kind,opts,{multiSelect:session.multiSelect,selected:session.selected.has(index),imageSrc:p=>attachmentUrlCache.get(p)??""});}
+// 下面两个「铸一段消息行」的函数是 renderHistory（整屏重画）与 appendTail（增量追加）
+// 共用的。此前它们各写一遍：单聊那段 6 行、群聊那段 7 行**逐字重复**，谁改一边忘了
+// 另一边，同一条消息就会「刚发出来时长这样、切走切回后长那样」。两个调用方剩下的差别
+// 是真差别（窗口起点、load-more 按钮、渲染游标怎么算），所以留在各自那边。
+function directRowsHtml(rows:ChatMessage[],start:number,end:number,prevTs:number|undefined,synthetic:boolean):string{
+  let html="";
+  for(let i=start;i<end;i++){
+    const m=rows[i];
+    if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
+    html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:isSendFailure(m),ts:m.ts,showAuthor:m.role!=="user",synthetic});
+    prevTs=m.ts;
+  }
+  return html;
+}
+// `lastRendered` 是给增量方用的：末尾那几条若全是占位（被下面那条 continue 跳掉），
+// 渲染游标只能推到**真画出来的**那条，否则下一轮追加会从占位后面开始，占位一旦被
+// 真内容替换就再也画不出来。整屏重画方不需要它，它直接推到数组末尾。
+function groupRowsHtml(rows:GroupMessage[],start:number,end:number,prevTs:number|undefined,prevSender:string):{html:string;lastRendered:number}{
+  let html=""; let lastRendered=start-1;
+  for(let i=start;i<end;i++){
+    const m=rows[i];
+    // 跳过占位消息；但最后一条允许空内容——那是正在流式输出的新发言者的气泡，
+    // 不渲染它会让增量文本写进上一个角色的气泡。
+    if(m.sender_type==="character"&&(m.content==="（保持沉默）"||m.content==="（未发言）"||(!m.content&&i<end-1)))continue;
+    if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
+    const isUser=m.sender_type==="user";
+    const senderKey=isUser?"user":(m.sender_id||m.sender_name);
+    // 被跳过的占位不更新 prevSender：它在界面上不存在，不该参与「同一个人连着说就
+    // 不重复写名字」的折叠。`!isUser&&…` 里的 !isUser 已经兜住了用户行，所以这里
+    // 不需要再套一层 isUser?false:…（原先两处都套了，是可证的冗余）。
+    html+=bubble(m,m.sender_name,isUser?me.avatar:charById(m.sender_id)?.avatar??m.sender_name,isUser,i,"group",{ts:m.ts,showAuthor:!isUser&&senderKey!==prevSender});
+    lastRendered=i; prevTs=m.ts; prevSender=senderKey;
+  }
+  return {html,lastRendered};
+}
 function renderHistory(){
   if(!session.mode){empty();return}
   if(session.mode==="direct"&&character){
@@ -141,14 +176,7 @@ function renderHistory(){
     const len=rows.length;
     const start=len>session.directWindow?len-session.directWindow:0;
     let html=start>0?`<button type="button" class="load-more" data-load-more="direct">已显示最近 ${len-start} 条 · 上滑或点击加载更早（还有 ${start} 条）</button>`:"";
-    let prevTs=start>0?rows[start-1].ts:undefined;
-    for(let i=start;i<len;i++){
-      const m=rows[i];
-      if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
-      const showAuthor=m.role!=="user";
-      html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:isSendFailure(m),ts:m.ts,showAuthor,synthetic:syntheticGreeting});
-      prevTs=m.ts;
-    }
+    html+=directRowsHtml(rows,start,len,start>0?rows[start-1].ts:undefined,syntheticGreeting);
     messages.innerHTML=html;
     session.setRenderedEnd("direct",len);
     rememberDirectPreview(character.id,direct);
@@ -168,18 +196,7 @@ function renderHistory(){
       const gstart=glen>session.groupWindow?glen-session.groupWindow:0;
       if(gstart>0) html=`<button type="button" class="load-more" data-load-more="group">已显示最近 ${glen-gstart} 条 · 上滑或点击加载更早（还有 ${gstart} 条）</button>`;
       let prevTs=gstart>0?groupHistory[gstart-1].ts:undefined; let prevSender=gstart>0?(groupHistory[gstart-1].sender_type==="user"?"user":(groupHistory[gstart-1].sender_id||groupHistory[gstart-1].sender_name)):"";
-      for(let i=gstart;i<glen;i++){
-        const m=groupHistory[i];
-        // 跳过占位消息；但最后一条允许空内容——那是正在流式输出的新发言者的气泡，
-        // 不渲染它会让增量文本写进上一个角色的气泡。
-        if(m.sender_type==="character"&&(m.content==="（保持沉默）"||m.content==="（未发言）"||(!m.content&&i<glen-1)))continue;
-        if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
-        const isUser=m.sender_type==="user";
-        const senderKey=isUser?"user":(m.sender_id||m.sender_name);
-        const showAuthor=!isUser && senderKey!==prevSender;
-        html+=bubble(m,m.sender_name,isUser?me.avatar:charById(m.sender_id)?.avatar??m.sender_name,isUser,i,"group",{ts:m.ts,showAuthor:isUser?false:showAuthor});
-        prevTs=m.ts; prevSender=senderKey;
-      }
+      html+=groupRowsHtml(groupHistory,gstart,glen,prevTs,prevSender).html;
       session.setRenderedEnd("group",glen);
       messages.innerHTML=html;
     }
@@ -214,14 +231,9 @@ function appendTail(kind:"direct"|"group"){
     if(start<=0&&rows.length){renderHistory();return;}
     if(start>rows.length){renderHistory();return;}
     if(start>=rows.length){return;}
-    let html=""; let prevTs=start>0?rows[start-1].ts:undefined;
-    for(let i=start;i<rows.length;i++){
-      const m=rows[i];
-      if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
-      const showAuthor=m.role!=="user";
-      html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:isSendFailure(m),ts:m.ts,showAuthor});
-      prevTs=m.ts;
-    }
+    // synthetic 恒为 false：合成开场白只可能是 rows 里唯一一条，而那种局面上面
+    // 三条守卫已经把它交给 renderHistory 了（start<=0 且 rows 非空），走不到这里。
+    const html=directRowsHtml(rows,start,rows.length,start>0?rows[start-1].ts:undefined,false);
     messages.insertAdjacentHTML("beforeend",html);
     session.setRenderedEnd("direct",rows.length);
     rememberDirectPreview(character.id,direct);
@@ -233,17 +245,7 @@ function appendTail(kind:"direct"|"group"){
     let prevTs:number|undefined; let prevSender="";
     const li=start-1;
     if(li>=0){prevTs=rows[li].ts;const p=rows[li];prevSender=p.sender_type==="user"?"user":(p.sender_id||p.sender_name);}
-    let html=""; let lastRendered=start-1;
-    for(let i=start;i<rows.length;i++){
-      const m=rows[i];
-      if(m.sender_type==="character"&&(m.content==="（保持沉默）"||m.content==="（未发言）"||(!m.content&&i<rows.length-1)))continue;
-      if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
-      const isUser=m.sender_type==="user";
-      const senderKey=isUser?"user":(m.sender_id||m.sender_name);
-      const showAuthor=!isUser && senderKey!==prevSender;
-      html+=bubble(m,m.sender_name,isUser?me.avatar:charById(m.sender_id)?.avatar??m.sender_name,isUser,i,"group",{ts:m.ts,showAuthor:isUser?false:showAuthor});
-      lastRendered=i; prevTs=m.ts; prevSender=senderKey;
-    }
+    const {html,lastRendered}=groupRowsHtml(rows,start,rows.length,prevTs,prevSender);
     if(html){messages.insertAdjacentHTML("beforeend",html);}
     session.setRenderedEnd("group",lastRendered+1);
     rememberGroupPreview(group.id,groupHistory);

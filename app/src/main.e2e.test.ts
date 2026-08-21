@@ -19,9 +19,11 @@ const INDEX_BODY = (() => {
   return body.replace(/<script[\s\S]*?<\/script>/g, "");
 })();
 
-const character = (id: string, name: string): Character => ({
+const character = (id: string, name: string, greeting = ""): Character => ({
   id, name, avatar: name.slice(0, 1),
-  greeting: "", // 留空，免得合成问候气泡插进来影响 data-index 与 direct[] 的对应
+  // a/b 的问候语留空，免得合成问候气泡插进来影响 data-index 与 direct[] 的对应；
+  // 只有 `withGreeter` 那条用例会额外塞一个带问候语、历史为空的角色。
+  greeting,
   provider_id: "p1", model: "m", temperature: 0.7, system_prompt: "",
   weights: {}, memory_enabled: false, memory_strength: 0, context_budget: 4000,
 });
@@ -53,11 +55,13 @@ const flush = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-async function bootApp(opts?: { failSend?: boolean; withGroup?: boolean }): Promise<void> {
+async function bootApp(opts?: { failSend?: boolean; withGroup?: boolean; withGreeter?: boolean }): Promise<void> {
   store = {
     a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
     b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
   };
+  // 历史为空 + 有问候语 = 唯一能走到「合成问候气泡」那条分支的局面。
+  if (opts?.withGreeter) store.c = [];
   // 这段群历史是**照着两个循环里那条跳过规则**挑的：占位（保持沉默 / 未发言）各一条、
   // 同一个发言人连着两条（`showAuthor` 折叠）、用户发言穿插。
   groupStore = [
@@ -72,7 +76,9 @@ async function bootApp(opts?: { failSend?: boolean; withGroup?: boolean }): Prom
 
   const fake = async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
     switch (cmd) {
-      case "list_characters": return [character("a", "阿甲"), character("b", "波乙")];
+      case "list_characters": return opts?.withGreeter
+        ? [character("a", "阿甲"), character("b", "波乙"), character("c", "丙丙", "你好呀，我是丙丙。")]
+        : [character("a", "阿甲"), character("b", "波乙")];
       case "list_groups": return opts?.withGroup ? [structuredClone(GROUP)] : [];
       case "load_group_conversation": return structuredClone(groupStore);
       case "save_group_conversation": {
@@ -307,5 +313,28 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
       (r) => !!r.querySelector(".message-author"),
     );
     expect(hasAuthorBar).toEqual([false, true, false, true, false]);
+  });
+
+  it("合成的问候气泡只给回复/复制：它在 direct[] 里根本不存在，带下标的动作一个都不能有", async () => {
+    // 这条补的是一个**实测出来的漏网变异**：把 `synthetic` 这个透传参数删掉，全套测试
+    // 当时照绿。而它不是装饰——问候气泡是渲染时凭空合成的，`direct[]` 是空数组，所以
+    // `data-del="direct:0"` / `data-star="direct:0"` 指向的下标不存在。
+    await bootApp({ withGreeter: true });
+    await click('[data-char="c"]');
+    expect(texts()).toEqual(["你好呀，我是丙丙。"]);
+    expect(store.c).toEqual([]); // 真的是合成的，没有落盘
+
+    // 只有这两颗「一次性」按钮（不带 kind:index）
+    expect(document.querySelectorAll("#messages [data-reply-transient]").length).toBe(1);
+    expect(document.querySelectorAll("#messages [data-copy-transient]").length).toBe(1);
+    // 任何带下标的动作都不许出现
+    for (const attr of ["data-del", "data-star", "data-branch", "data-edit-msg", "data-regen", "data-reply"])
+      expect(document.querySelectorAll(`#messages [${attr}]`).length, attr).toBe(0);
+
+    // 多选是 `synthetic` 的第二个消费点（bubble.ts 里 `env.multiSelect&&!opts?.synthetic`）：
+    // 勾选框也不能出现，否则用户能选中一条不存在的消息再点删除。
+    await click("#multi-btn");
+    expect(multiBarShown()).toBe(true);
+    expect(document.querySelectorAll("#messages [data-select]").length).toBe(0);
   });
 });
