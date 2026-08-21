@@ -11,7 +11,7 @@
 // `vi.doMock`（不提升）所以每次 boot 都能换一份 fixture。
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import type { Character, ChatMessage } from "./types";
+import type { Character, ChatMessage, GroupChat, GroupMessage } from "./types";
 
 const INDEX_BODY = (() => {
   const html = readFileSync("index.html", "utf8");
@@ -31,9 +31,20 @@ const msg = (role: "user" | "assistant", content: string): ChatMessage =>
   // 下面那条「B 一条都没被写过」的判据就钝了。
   ({ id: content, role, content, ts: 1_700_000_000 });
 
+const GROUP: GroupChat = {
+  id: "g1", name: "群仨", avatar: "群", member_ids: ["a", "b"], auto_rounds: 1,
+  speaking_mode: "sequential", next_speaker_id: null, shared_memory_enabled: false,
+};
+/** 群消息。`sender_id` 为空表示用户发言。 */
+const gmsg = (senderId: string | null, content: string, ts = 1_700_000_000): GroupMessage =>
+  senderId === null
+    ? { id: "u:" + content, sender_type: "user", sender_name: "我", content, ts }
+    : { id: senderId + ":" + content, sender_type: "character", sender_id: senderId, sender_name: senderId === "a" ? "阿甲" : "波乙", content, ts };
+
 /** 假后端的落盘状态：`load_conversation` 从这里读，`save_conversation` 往这里写。
  *  写入同时记进 `saved`，于是「到底删掉了谁的第几条」是可观察的。 */
 let store: Record<string, ChatMessage[]>;
+let groupStore: GroupMessage[];
 let saved: { characterId: string; history: ChatMessage[] }[];
 /** 假的桌面通知收件箱：`failed` 这个标志唯一的消费方就是「失败时不发通知」。 */
 let notified: string[];
@@ -42,11 +53,17 @@ const flush = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-async function bootApp(opts?: { failSend?: boolean }): Promise<void> {
+async function bootApp(opts?: { failSend?: boolean; withGroup?: boolean }): Promise<void> {
   store = {
     a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
     b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
   };
+  // 这段群历史是**照着两个循环里那条跳过规则**挑的：占位（保持沉默 / 未发言）各一条、
+  // 同一个发言人连着两条（`showAuthor` 折叠）、用户发言穿插。
+  groupStore = [
+    gmsg(null, "G1"), gmsg("a", "G2"), gmsg("a", "G3"),
+    gmsg("b", "（保持沉默）"), gmsg("b", "G5"), gmsg(null, "G6"), gmsg("a", "（未发言）"),
+  ];
   saved = [];
   notified = [];
   vi.resetModules();
@@ -56,6 +73,12 @@ async function bootApp(opts?: { failSend?: boolean }): Promise<void> {
   const fake = async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
     switch (cmd) {
       case "list_characters": return [character("a", "阿甲"), character("b", "波乙")];
+      case "list_groups": return opts?.withGroup ? [structuredClone(GROUP)] : [];
+      case "load_group_conversation": return structuredClone(groupStore);
+      case "save_group_conversation": {
+        groupStore = structuredClone(args?.history as GroupMessage[]);
+        return null;
+      }
       case "list_providers": return [{ id: "p1", name: "P", api_url: "http://x", default_model: "m", enabled: true, has_api_key: true }];
       case "has_any_provider": return true;
       case "load_conversation": return structuredClone(store[String(args?.characterId)] ?? []);
@@ -260,5 +283,29 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await click("#send");
     await flush(20);
     expect(notified.length).toBeGreaterThan(0);
+  });
+
+  it("群聊渲染：占位消息跳过，且跳过的那条不参与「同一个人连着说」的折叠", async () => {
+    // 群聊那条渲染循环此前**一条端到端用例都没有**，而它和单聊那条有 7 行逐字重复。
+    // 这里先把它的可观察行为钉住：哪些消息不出现、谁头上带名字。
+    await bootApp({ withGroup: true });
+    await click('[data-group="g1"]');
+
+    // 「（保持沉默）」与「（未发言）」都不出现——它们是后端的占位，不是发言
+    expect(texts()).toEqual(["G1", "G2", "G3", "G5", "G6"]);
+
+    // 作者名只在「换人了」时出现。关键在 G5：它前面那条（保持沉默）是被 `continue`
+    // 跳过的，而 `continue` 发生在更新 prevSender **之前**，所以 G5 眼里的上一个
+    // 发言人还是 G3 的作者（阿甲）——于是 G5 必须带上「波乙」。
+    const authors = [...document.querySelectorAll("#messages .message-row")].map(
+      (r) => r.querySelector(".message-author .role-tag")?.textContent?.trim() ?? "",
+    );
+    expect(authors).toEqual(["", "阿甲", "", "波乙", ""]);
+    // 名字条本身的有无要单独断一次：用户发言那两条走的是 `showAuthor:isUser?false:…`
+    // 这个覆盖，而用户行的名字**不带** `.role-tag`，光看上面那串它俩是分不出来的。
+    const hasAuthorBar = [...document.querySelectorAll("#messages .message-row")].map(
+      (r) => !!r.querySelector(".message-author"),
+    );
+    expect(hasAuthorBar).toEqual([false, true, false, true, false]);
   });
 });
