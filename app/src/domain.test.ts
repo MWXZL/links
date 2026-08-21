@@ -8,7 +8,7 @@ import { avatarLabel,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, clampFontScale, targetDimensions, replySnapshot, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById, normalizeTimestamps, dropGreetingOnly, providerSettingsChanged } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, clampFontScale, targetDimensions, replySnapshot, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById, normalizeTimestamps, dropGreetingOnly, providerSettingsChanged, isSendFailure, SEND_FAILURE_PREFIX } from "./domain";
 
 describe("provider settings dirty tracking", () => {
   const saved = [{ id: "deepseek", name: "DeepSeek", api_url: "https://api.deepseek.com", default_model: "deepseek-v4-flash", enabled: true, has_api_key: true }];
@@ -289,6 +289,18 @@ describe("session preview helpers", () => {
     expect(greetingFor({ id: "peter", greeting: "English hello" }, "en")).toBe("English hello");    expect(greetingFor({ id: "peter", greeting: "English hello" }, "follow")).toContain("嘿嘿");
     expect(greetingFor({ id: "custom", greeting: "Salut!" }, "follow")).toBe("Salut!");
     expect(greetingFor({ id: "peter", greeting: "" }, "zh")).toContain("嘿嘿");
+  });
+
+  it("认失败发送只看前缀，且生产方与判定方共用同一个常量", () => {
+    // 这条盯的是「同一个字符串在三处必须逐字一致」：`main.ts` 用 SEND_FAILURE_PREFIX
+    // 拼文案，两处渲染点用 isSendFailure 判定。前缀改了这里会红。
+    expect(isSendFailure({ role: "assistant", content: SEND_FAILURE_PREFIX + "Error: x" })).toBe(true);
+    // 用户自己打出同样的字不算失败——红气泡与「重试」是助手侧的东西
+    expect(isSendFailure({ role: "user", content: SEND_FAILURE_PREFIX + "Error: x" })).toBe(false);
+    // 只认前缀，不认包含：模型正常回复里提到这四个字不该变成红气泡
+    expect(isSendFailure({ role: "assistant", content: "刚才那次" + SEND_FAILURE_PREFIX + "了" })).toBe(false);
+    expect(isSendFailure({ role: "assistant", content: "" })).toBe(false);
+    expect(isSendFailure({ role: "assistant" })).toBe(false);
   });
 
   it("normalizes legacy millisecond timestamps to seconds", () => {

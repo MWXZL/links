@@ -387,6 +387,24 @@ export function normalizeTimestamps<T extends { ts?: number }>(history: T[]): T[
 }
 
 /**
+ * 单聊发送失败时写进气泡正文的前缀。
+ *
+ * **这句文案是发送失败这件事的唯一载体**，不是装饰。`ChatMessage` 上曾经还有个
+ * `error?:boolean`，但它没参与渲染：Rust 侧的 `ChatMessage` 没有这个字段，
+ * serde 默认忽略未知字段，所以它在 `save_conversation` 的命令边界上就被丢掉了。
+ * 界面上的红气泡与「重试」按钮从来都是靠这个前缀认出来的——量过：把失败消息落盘
+ * 再重新读出来（字段只剩 role/content/id/ts/…，没有 error），重试按钮照样在。
+ *
+ * 所以改这个字符串等于改行为：生产方与两处渲染方必须逐字一致，故只留一份。
+ */
+export const SEND_FAILURE_PREFIX = "发送失败：";
+
+/** 这条助手消息是不是一次失败的发送（决定红气泡与「重试」按钮）。 */
+export function isSendFailure(m: { role?: string; content?: string }): boolean {
+  return m.role === "assistant" && String(m.content ?? "").startsWith(SEND_FAILURE_PREFIX);
+}
+
+/**
  * 一个只含开场白、还没有任何用户发言的会话不算真对话：
  * 返回空数组，让界面按当前语言重新渲染开场白（内置角色跟随中/英）。
  */

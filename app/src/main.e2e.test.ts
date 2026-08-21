@@ -35,17 +35,20 @@ const msg = (role: "user" | "assistant", content: string): ChatMessage =>
  *  写入同时记进 `saved`，于是「到底删掉了谁的第几条」是可观察的。 */
 let store: Record<string, ChatMessage[]>;
 let saved: { characterId: string; history: ChatMessage[] }[];
+/** 假的桌面通知收件箱：`failed` 这个标志唯一的消费方就是「失败时不发通知」。 */
+let notified: string[];
 
 const flush = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-async function bootApp(): Promise<void> {
+async function bootApp(opts?: { failSend?: boolean }): Promise<void> {
   store = {
     a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
     b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
   };
   saved = [];
+  notified = [];
   vi.resetModules();
   localStorage.clear();
   document.body.innerHTML = INDEX_BODY;
@@ -74,13 +77,23 @@ async function bootApp(): Promise<void> {
     }
   };
 
-  vi.doMock("./api", () => ({ invoke: fake, streamCommand: async () => {} }));
+  vi.doMock("./api", () => ({
+    invoke: fake,
+    streamCommand: async (cmd: string) => {
+      // 失败分支要真从 streamCommand 抛出来：`sendDirect` 的 catch 是唯一写错误文案的地方，
+      // 用别的办法伪造那段文字就等于绕开被测代码。
+      if (opts?.failSend && cmd === "send_message") throw new Error("connection refused");
+      return undefined;
+    },
+  }));
   vi.doMock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: () => {} }));
   vi.doMock("@tauri-apps/plugin-notification", () => ({
-    isPermissionGranted: async () => false,
-    requestPermission: async () => "denied",
-    sendNotification: () => {},
+    isPermissionGranted: async () => true,
+    requestPermission: async () => "granted",
+    sendNotification: (n: { title?: string; body?: string }) => notified.push(String(n?.body ?? "")),
   }));
+  // 通知只在窗口失焦时发；happy-dom 默认是聚焦的，不按住这一下那条分支根本不会跑。
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
 
   await import("./main");
   await flush();
@@ -204,5 +217,48 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await click('[data-del="direct:1"]');
     expect(texts()).toEqual(["A1", "A3"]);
     expect(store.a.map((m) => m.content)).toEqual(["A1", "A3"]);
+  });
+
+  it("发送失败的红气泡与「重试」只由正文前缀认出来，切走切回照样在", async () => {
+    // 这条压住的是 `SEND_FAILURE_PREFIX` / `isSendFailure` 那次合并所依赖的事实：
+    // 错误态**没有任何落盘字段承载**。`ChatMessage` 上原先有个 `error?:boolean`，
+    // 但 Rust 侧的 `ChatMessage` 没有这个字段、serde 默认忽略未知字段，所以它在
+    // `save_conversation` 的命令边界上就没了；渲染点从来是靠 `content` 前缀判定的。
+    // 于是「切走再切回」（= 从落盘数据重新读一遍）之后重试按钮必须还在。
+    await bootApp({ failSend: true });
+    await click('[data-char="a"]');
+    const input = q<HTMLTextAreaElement>("#input");
+    input.value = "喂";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("#send");
+    await flush(20);
+
+    expect(texts()[texts().length - 1]).toContain("发送失败：");
+    expect(document.querySelector("#messages .bubble.error")).toBeTruthy();
+    expect(document.querySelector("[data-retry]")).toBeTruthy();
+    // 落盘的那条消息身上没有 error 字段——错误态确实不在数据里
+    const failedRow = store.a[store.a.length - 1] as unknown as Record<string, unknown>;
+    expect("error" in failedRow).toBe(false);
+
+    // 失败**不发**桌面通知：这是那个布尔标志唯一的消费方（原先是 `(reply as any).error`，
+    // 现在是函数内的 `failed`），换掉它就得有人盯着。
+    expect(notified).toEqual([]);
+
+    await click('[data-char="b"]');
+    await click('[data-char="a"]');
+    expect(document.querySelector("#messages .bubble.error")).toBeTruthy();
+    expect(document.querySelector("[data-retry]")).toBeTruthy();
+  });
+
+  it("成功的回复在失焦时**会**发通知——上一条的对照组", async () => {
+    // 没有这条，「失败不发通知」可能只是因为通知在这个测试台里根本发不出去。
+    await bootApp();
+    await click('[data-char="a"]');
+    const input = q<HTMLTextAreaElement>("#input");
+    input.value = "喂";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("#send");
+    await flush(20);
+    expect(notified.length).toBeGreaterThan(0);
   });
 });

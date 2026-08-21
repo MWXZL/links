@@ -3,7 +3,7 @@ import { invoke, streamCommand } from "./api";
 import type { AiProvider, BranchHead, Character, ChatMessage, ChatMode, ConsolidationReport, ContextPreview, DataLocation, GroupChat, GroupMessage, KnowledgeDocument, Memory, MessageAttachment, ProviderTestResult, RagConfig, RelationGraph, RetrievalHit, SessionPreview, SessionSearchHit } from "./types";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
-import { avatarLabel, characterStatusDots, clampFontScale, commonModelsFor, contextNote, filterMembersByQuery, chooseRoleSelectedSpeaker, SerialTaskQueue, FONT_SCALE_KEY, type FontScale, formatSessionTime, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, previewText, providerSettingsChanged, shouldShowTimeSep, sourceType, supportsVision, targetDimensions, replySnapshot, CHAT_LANGUAGE_KEY, clampLanguage, detectLanguage, greetingFor, normalizeTimestamps, dropGreetingOnly, type ChatLanguage, languageLabel, CHARACTER_TEMPLATES, templateById } from "./domain";
+import { avatarLabel, characterStatusDots, isSendFailure, SEND_FAILURE_PREFIX, clampFontScale, commonModelsFor, contextNote, filterMembersByQuery, chooseRoleSelectedSpeaker, SerialTaskQueue, FONT_SCALE_KEY, type FontScale, formatSessionTime, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, previewText, providerSettingsChanged, shouldShowTimeSep, sourceType, supportsVision, targetDimensions, replySnapshot, CHAT_LANGUAGE_KEY, clampLanguage, detectLanguage, greetingFor, normalizeTimestamps, dropGreetingOnly, type ChatLanguage, languageLabel, CHARACTER_TEMPLATES, templateById } from "./domain";
 import { $, esc, id, time, now, resizeTextarea } from "./ui/dom";
 import { bubbleDomId, captureScrollAnchor, findBubble, markAwaitingBubble, restoreScrollAnchor, updateBubbleText } from "./ui/chat-dom";
 import { SIDEBAR_DRAWER_QUERY, setSidebarDrawerOpen } from "./ui/shell";
@@ -146,7 +146,7 @@ function renderHistory(){
       const m=rows[i];
       if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
       const showAuthor=m.role!=="user";
-      html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:m.role==="assistant"&&m.content.startsWith("发送失败："),ts:m.ts,showAuthor,synthetic:syntheticGreeting});
+      html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:isSendFailure(m),ts:m.ts,showAuthor,synthetic:syntheticGreeting});
       prevTs=m.ts;
     }
     messages.innerHTML=html;
@@ -219,7 +219,7 @@ function appendTail(kind:"direct"|"group"){
       const m=rows[i];
       if(shouldShowTimeSep(prevTs,m.ts)) html+=`<div class="time-sep">${esc(formatSessionTime(m.ts)||time(m.ts))}</div>`;
       const showAuthor=m.role!=="user";
-      html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:m.role==="assistant"&&m.content.startsWith("发送失败："),ts:m.ts,showAuthor});
+      html+=bubble(m,m.role==="user"?me.name:character!.name,m.role==="user"?me.avatar:character!.avatar,m.role==="user",i,"direct",{error:isSendFailure(m),ts:m.ts,showAuthor});
       prevTs=m.ts;
     }
     messages.insertAdjacentHTML("beforeend",html);
@@ -283,6 +283,7 @@ async function streamDirectReply(userIndex:number){
   const replyIndex=direct.length-1;
   const target={kind:"direct" as const,messageId:reply.id!,index:replyIndex,domId:bubbleDomId("direct",replyIndex,reply.id)};
   const requestId=id("direct");
+  let failed=false;
   session.beginRequest(requestId,target);
   setTyping(c.name);
   session.scrollPinned=true;
@@ -296,14 +297,14 @@ async function streamDirectReply(userIndex:number){
     if(preview&&(preview.memory_hits||preview.knowledge_hits))reply.meta={memory_hits:preview.memory_hits,knowledge_hits:preview.knowledge_hits};
     if(!reply.content)reply.content="（已停止）";
   }catch(e){
-    if(!reply.content){reply.content="发送失败："+String(e);(reply as ChatMessage & {error?:boolean}).error=true as never;}
+    if(!reply.content){reply.content=SEND_FAILURE_PREFIX+String(e);failed=true;}
     toast(String(e),"error");
   }finally{
     const um=direct[userIndex];
     if(um&&um.role==="user")um.read=true;
     try{await persistDirect();}catch(e){toast("保存失败："+String(e),"error");}
     if(!session.scrollPinned)bumpUnread();
-    if(!document.hasFocus()&&reply.content&&!(reply as any).error)void notifyNewMessage(c.name,reply.content);
+    if(!document.hasFocus()&&reply.content&&!failed)void notifyNewMessage(c.name,reply.content);
     session.completeRequest(requestId);
     session.finishGeneration();
     setTyping(null);
