@@ -3,7 +3,7 @@ import { invoke, streamCommand } from "./api";
 import type { AiProvider, BranchHead, Character, ChatMessage, ChatMode, ConsolidationReport, ContextPreview, DataLocation, GroupChat, GroupMessage, KnowledgeDocument, Memory, MessageAttachment, ProviderTestResult, RagConfig, RelationGraph, RetrievalHit, SessionPreview, SessionSearchHit } from "./types";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
-import { avatarLabel, characterStatusDots, isSendFailure, SEND_FAILURE_PREFIX, clampFontScale, commonModelsFor, contextNote, filterMembersByQuery, chooseRoleSelectedSpeaker, SerialTaskQueue, FONT_SCALE_KEY, type FontScale, formatSessionTime, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, previewText, providerSettingsChanged, shouldShowTimeSep, sourceType, supportsVision, targetDimensions, replySnapshot, CHAT_LANGUAGE_KEY, clampLanguage, detectLanguage, greetingFor, normalizeTimestamps, dropGreetingOnly, type ChatLanguage, languageLabel, CHARACTER_TEMPLATES, templateById } from "./domain";
+import { avatarLabel, characterStatusDots, isSendFailure, SEND_FAILURE_PREFIX, STOPPED_PLACEHOLDER, withoutUiPlaceholders, clampFontScale, commonModelsFor, contextNote, filterMembersByQuery, chooseRoleSelectedSpeaker, SerialTaskQueue, FONT_SCALE_KEY, type FontScale, formatSessionTime, isPinnedToBottom, LAST_SESSION_KEY, mentionQueryAt, normalizeMemberOrder, parseLastSession, previewText, providerSettingsChanged, shouldShowTimeSep, sourceType, supportsVision, targetDimensions, replySnapshot, CHAT_LANGUAGE_KEY, clampLanguage, detectLanguage, greetingFor, normalizeTimestamps, dropGreetingOnly, type ChatLanguage, languageLabel, CHARACTER_TEMPLATES, templateById } from "./domain";
 import { $, esc, id, time, now, resizeTextarea } from "./ui/dom";
 import { bubbleDomId, captureScrollAnchor, findBubble, markAwaitingBubble, restoreScrollAnchor, updateBubbleText } from "./ui/chat-dom";
 import { SIDEBAR_DRAWER_QUERY, setSidebarDrawerOpen } from "./ui/shell";
@@ -269,7 +269,7 @@ async function selectGroup(gid:string){if(session.busy)return;saveDraft();clearP
  groupHistory=h;clearUnread();renderSidebar();renderSelectedHistory();loadDraft();}
 function cloneHistory<T extends ChatMessage|GroupMessage>(history:T[]):T[]{return history.map(m=>({...m,attachments:m.attachments?.map(a=>({...a})),reply_to:m.reply_to?{...m.reply_to}:m.reply_to} as T));}
 function enqueuePersist(task:()=>Promise<void>):Promise<void>{return persistQueue.enqueue(task);}
-function persistDirect(){const branch=session.activeBranch?{key:session.activeBranch.key,id:session.activeBranch.id}:null;const cid=character?.id;const history=cloneHistory(direct);return enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}else if(cid){await invoke("save_conversation",{characterId:cid,history});}})}
+function persistDirect(){const branch=session.activeBranch?{key:session.activeBranch.key,id:session.activeBranch.id}:null;const cid=character?.id;const history=cloneHistory(withoutUiPlaceholders(direct));return enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}else if(cid){await invoke("save_conversation",{characterId:cid,history});}})}
 function persistGroup(){const branch=session.activeBranch?{key:session.activeBranch.key,id:session.activeBranch.id}:null;const gid=group?.id;const history=cloneHistory(groupHistory);return enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}else if(gid){await invoke("save_group_conversation",{groupId:gid,history});}})}
 function followLanguage(text:string,history:(ChatMessage|GroupMessage)[]):"zh"|"en"{if(text.trim())return detectLanguage(text);const last=[...history].reverse().find(m=>((m as ChatMessage).role==="user"||(m as GroupMessage).sender_type==="user")&&m.content.trim());return detectLanguage(last?.content??"");}
 async function stop(){session.requestStop();const requestId=session.activeRequestId;if(requestId)await invoke("cancel_request",{requestId});composerHint.textContent="正在停止…";composerHint.classList.remove("hidden");}
@@ -293,11 +293,11 @@ async function streamDirectReply(userIndex:number){
   setBusy(true);
   try{
     const lang=chatLanguage==="follow"?followLanguage(user.content,direct.slice(0,userIndex+1)):chatLanguage;
-    const preview=await streamCommand<ContextPreview>("send_message",{characterId:c.id,history:direct.slice(0,-1),requestId,language:lang,branchId:session.activeBranch?.id??null},d=>{reply.content+=d;scheduleStreamPatch("direct")});
+    const preview=await streamCommand<ContextPreview>("send_message",{characterId:c.id,history:withoutUiPlaceholders(direct.slice(0,-1)),requestId,language:lang,branchId:session.activeBranch?.id??null},d=>{reply.content+=d;scheduleStreamPatch("direct")});
     const note=contextNote(preview);
     if(note)directContextNotes.set(c.id,note);else directContextNotes.delete(c.id);
     if(preview&&(preview.memory_hits||preview.knowledge_hits))reply.meta={memory_hits:preview.memory_hits,knowledge_hits:preview.knowledge_hits};
-    if(!reply.content)reply.content="（已停止）";
+    if(!reply.content)reply.content=STOPPED_PLACEHOLDER;
   }catch(e){
     if(!reply.content){reply.content=SEND_FAILURE_PREFIX+String(e);failed=true;}
     toast(String(e),"error");

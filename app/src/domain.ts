@@ -405,6 +405,33 @@ export function isSendFailure(m: { role?: string; content?: string }): boolean {
 }
 
 /**
+ * 用户按下停止、且一个字都还没流回来时写进气泡的占位文案。
+ * 与 `SEND_FAILURE_PREFIX` 同一性质：界面上的东西，不是模型说出来的话。
+ */
+export const STOPPED_PLACEHOLDER = "（已停止）";
+
+/**
+ * 这条助手消息只是界面占位吗（发送失败 / 已停止）。
+ *
+ * 两者都由**前端在异常路径上凭空写出来**，模型一个字都没说。它们该留在内存里让
+ * 用户看见红气泡和「重试」，但**不该落盘、也不该在下一轮当成助手正文喂回模型**——
+ * 量过：失败一次再发一次，第二次 `send_message` 收到的 history 是
+ * `["user:喂","assistant:发送失败：Error: connection refused","user:再试"]`，
+ * 那句 `Error: connection refused` 是内部错误信息，模型会当成角色说过的话。
+ *
+ * 群聊那条路径本来就是这么做的（`runGroup` 的 catch 里先把 pending 回复
+ * `splice` 掉再 `persistGroup`），所以这是把单聊对齐到群聊，不是新发明一套规则。
+ */
+export function isUiPlaceholder(m: { role?: string; content?: string }): boolean {
+  return isSendFailure(m) || (m.role === "assistant" && m.content === STOPPED_PLACEHOLDER);
+}
+
+/** 落盘与上行前过掉界面占位。内存里的那份不动，红气泡与「重试」照旧。 */
+export function withoutUiPlaceholders<T extends { role?: string; content?: string }>(history: T[]): T[] {
+  return history.filter((m) => !isUiPlaceholder(m));
+}
+
+/**
  * 一个只含开场白、还没有任何用户发言的会话不算真对话：
  * 返回空数组，让界面按当前语言重新渲染开场白（内置角色跟随中/英）。
  */

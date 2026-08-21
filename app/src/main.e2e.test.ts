@@ -50,12 +50,17 @@ let groupStore: GroupMessage[];
 let saved: { characterId: string; history: ChatMessage[] }[];
 /** 假的桌面通知收件箱：`failed` 这个标志唯一的消费方就是「失败时不发通知」。 */
 let notified: string[];
+/** 每次 `streamCommand` 的入参快照：用来断言「喂回模型的 history 里有什么」。 */
+let streamed: { cmd: string; history: string[] }[];
+/** `hangSend` 用：卡住的那次流由假后端的 `cancel_request` 放开，模拟「后端收到取消、
+ *  命令返回，但一个 delta 都没发过」。 */
+let releaseHang: (() => void) | null;
 
 const flush = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-async function bootApp(opts?: { failSend?: boolean; withGroup?: boolean; withGreeter?: boolean }): Promise<void> {
+async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; withGroup?: boolean; withGreeter?: boolean }): Promise<void> {
   store = {
     a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
     b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
@@ -70,6 +75,8 @@ async function bootApp(opts?: { failSend?: boolean; withGroup?: boolean; withGre
   ];
   saved = [];
   notified = [];
+  streamed = [];
+  releaseHang = null;
   vi.resetModules();
   localStorage.clear();
   document.body.innerHTML = INDEX_BODY;
@@ -102,16 +109,28 @@ async function bootApp(opts?: { failSend?: boolean; withGroup?: boolean; withGre
       }
       case "get_rag_config": return { embedding_provider_id: "", embedding_model: "" };
       case "data_location": return { dir: "X:/test", portable: false };
+      case "cancel_request": {
+        // 真实后端在这里中断流并让命令返回；假后端照做，一个 delta 都不发。
+        releaseHang?.();
+        releaseHang = null;
+        return null;
+      }
       default: return cmd.startsWith("list_") || cmd.startsWith("search") ? [] : null;
     }
   };
 
   vi.doMock("./api", () => ({
     invoke: fake,
-    streamCommand: async (cmd: string) => {
+    streamCommand: async (cmd: string, args?: Record<string, unknown>) => {
+      // 记下每次上行的 history：占位有没有被喂回模型，只有从这里能看出来。
+      const history = (args?.history as { role?: string; content?: string }[]) ?? [];
+      streamed.push({ cmd, history: history.map((m) => `${m.role}:${m.content}`) });
       // 失败分支要真从 streamCommand 抛出来：`sendDirect` 的 catch 是唯一写错误文案的地方，
       // 用别的办法伪造那段文字就等于绕开被测代码。
       if (opts?.failSend && cmd === "send_message") throw new Error("connection refused");
+      // 「一个字都没流回来就被停掉」这个局面同理：只能靠真的卡在这个 await 上，
+      // 等 `cancel_request` 放开——`reply.content` 为空是走到那句占位的唯一条件。
+      if (opts?.hangSend && cmd === "send_message") await new Promise<void>((r) => { releaseHang = r; });
       return undefined;
     },
   }));
@@ -248,12 +267,19 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     expect(store.a.map((m) => m.content)).toEqual(["A1", "A3"]);
   });
 
-  it("发送失败的红气泡与「重试」只由正文前缀认出来，切走切回照样在", async () => {
-    // 这条压住的是 `SEND_FAILURE_PREFIX` / `isSendFailure` 那次合并所依赖的事实：
-    // 错误态**没有任何落盘字段承载**。`ChatMessage` 上原先有个 `error?:boolean`，
+  it("发送失败的红气泡与「重试」当场就在，但那句占位不入库，切走切回就没了", async () => {
+    // 这条压住两件事，前一半没变、后一半是有意改的：
+    //
+    // 没变的：错误态**没有任何落盘字段承载**。`ChatMessage` 上原先有个 `error?:boolean`，
     // 但 Rust 侧的 `ChatMessage` 没有这个字段、serde 默认忽略未知字段，所以它在
-    // `save_conversation` 的命令边界上就没了；渲染点从来是靠 `content` 前缀判定的。
-    // 于是「切走再切回」（= 从落盘数据重新读一遍）之后重试按钮必须还在。
+    // `save_conversation` 的命令边界上就没了；红气泡与「重试」从来是靠 `content`
+    // 前缀（`isSendFailure`）判定的。
+    //
+    // 改了的：这条判据原先断言「切走切回照样在」——那意味着「发送失败：Error: …」
+    // 被当成一条普通的助手正文存进了历史，下一轮再连同内部错误信息一起喂回模型。
+    // 现在 `persistDirect` 与 `send_message` 两个出口都过 `withoutUiPlaceholders`，
+    // 于是**内存里那份照旧**（用户当场看得见红气泡、点得到重试），落盘的那份不带它。
+    // 代价是失败记录不再持久，切走切回就没了——这是选定的取舍，不是回归。
     await bootApp({ failSend: true });
     await click('[data-char="a"]');
     const input = q<HTMLTextAreaElement>("#input");
@@ -262,21 +288,83 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await click("#send");
     await flush(20);
 
+    // 内存里的那份：用户当场看到的东西一个都不能少
     expect(texts()[texts().length - 1]).toContain("发送失败：");
     expect(document.querySelector("#messages .bubble.error")).toBeTruthy();
     expect(document.querySelector("[data-retry]")).toBeTruthy();
-    // 落盘的那条消息身上没有 error 字段——错误态确实不在数据里
-    const failedRow = store.a[store.a.length - 1] as unknown as Record<string, unknown>;
-    expect("error" in failedRow).toBe(false);
+
+    // 落盘的那份：用户那句「喂」在，占位不在
+    expect(store.a.map((m) => m.content)).toEqual(["A1", "A2", "A3", "喂"]);
 
     // 失败**不发**桌面通知：这是那个布尔标志唯一的消费方（原先是 `(reply as any).error`，
     // 现在是函数内的 `failed`），换掉它就得有人盯着。
     expect(notified).toEqual([]);
 
+    // 切走再切回 = 从落盘数据重新读一遍，占位就该不在了
     await click('[data-char="b"]');
     await click('[data-char="a"]');
-    expect(document.querySelector("#messages .bubble.error")).toBeTruthy();
-    expect(document.querySelector("[data-retry]")).toBeTruthy();
+    expect(texts()).toEqual(["A1", "A2", "A3", "喂"]);
+    expect(document.querySelector("#messages .bubble.error")).toBeNull();
+    expect(document.querySelector("[data-retry]")).toBeNull();
+  });
+
+  it("失败一次再发一次，第二次上行的 history 里没有那句「发送失败：…」", async () => {
+    // 这条是**量出来的**那个症状本身，也是做这次改动的理由。改之前第二次
+    // `send_message` 收到的 history 是
+    //   ["user:A1","assistant:A2","user:A3","user:喂",
+    //    "assistant:发送失败：Error: connection refused","user:再试"]
+    // 那句 `Error: connection refused` 是内部错误信息，模型会当成角色说过的话，
+    // 于是它可能在下一句回复里「解释」自己刚才为什么连不上。
+    //
+    // 光在落盘出口过滤治不了它：上行的 history 取自**内存里的** `direct.slice(0,-1)`，
+    // 不重开软件根本走不到落盘那份。所以两个出口都得过——这条用例卡的正是上行那个。
+    await bootApp({ failSend: true });
+    await click('[data-char="a"]');
+    const input = q<HTMLTextAreaElement>("#input");
+
+    input.value = "喂";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("#send");
+    await flush(20);
+    expect(document.querySelector("#messages .bubble.error")).toBeTruthy(); // 第一次真失败了
+
+    input.value = "再试";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("#send");
+    await flush(20);
+
+    const sends = streamed.filter((s) => s.cmd === "send_message");
+    expect(sends.length).toBe(2); // 两次都真上行了，不是第二次没发出去
+    expect(sends[0].history).toEqual(["user:A1", "assistant:A2", "user:A3", "user:喂"]);
+    // 第二次：占位不在，用户那两句都在，顺序不变
+    expect(sends[1].history).toEqual(["user:A1", "assistant:A2", "user:A3", "user:喂", "user:再试"]);
+    expect(sends[1].history.some((h) => h.includes("发送失败："))).toBe(false);
+    expect(sends[1].history.some((h) => h.includes("connection refused"))).toBe(false);
+  });
+
+  it("一个字都没流回来就按停止：气泡当场显示「（已停止）」，但同样不入库", async () => {
+    // `（已停止）` 与「发送失败：」是同一性质的东西——**前端在异常路径上凭空写的文字**，
+    // 模型一个字都没说。所以它走同一条规则：内存里留着让用户看见，落盘那份不带它。
+    // 单独为它写一条，是因为上面两条走的是 catch 分支，这条走的是 try 的正常出口
+    // （`if(!reply.content)reply.content=STOPPED_PLACEHOLDER`），两段代码互不覆盖。
+    await bootApp({ hangSend: true });
+    await click('[data-char="a"]');
+    const input = q<HTMLTextAreaElement>("#input");
+    input.value = "喂";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+
+    await click("#send");
+    // 忙碌态下发送键就是停止键，这一下走的是真实的 `stop()`（含 `cancel_request`）
+    expect(q<HTMLButtonElement>("#send").classList.contains("stop")).toBe(true);
+    await click("#send");
+    await flush(20);
+
+    expect(texts()).toEqual(["A1", "A2", "A3", "喂", "（已停止）"]);
+    expect(store.a.map((m) => m.content)).toEqual(["A1", "A2", "A3", "喂"]);
+
+    await click('[data-char="b"]');
+    await click('[data-char="a"]');
+    expect(texts()).toEqual(["A1", "A2", "A3", "喂"]);
   });
 
   it("成功的回复在失焦时**会**发通知——上一条的对照组", async () => {

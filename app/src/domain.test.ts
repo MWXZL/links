@@ -8,7 +8,7 @@ import { avatarLabel,
   parseLastSession,
   sourceType,
   supportsVision,
-  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, clampFontScale, targetDimensions, replySnapshot, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById, normalizeTimestamps, dropGreetingOnly, providerSettingsChanged, isSendFailure, SEND_FAILURE_PREFIX } from "./domain";
+  renderMarkdownLite, previewText, formatSessionTime, shouldShowTimeSep, contextNote, characterStatusDots, contextSourceSummary, buildQuotePrefix, commonModelsFor, clampFontScale, targetDimensions, replySnapshot, clampLanguage, detectLanguage, languageLabel, greetingFor, CHARACTER_TEMPLATES, templateById, normalizeTimestamps, dropGreetingOnly, providerSettingsChanged, isSendFailure, SEND_FAILURE_PREFIX, STOPPED_PLACEHOLDER, isUiPlaceholder, withoutUiPlaceholders } from "./domain";
 
 describe("provider settings dirty tracking", () => {
   const saved = [{ id: "deepseek", name: "DeepSeek", api_url: "https://api.deepseek.com", default_model: "deepseek-v4-flash", enabled: true, has_api_key: true }];
@@ -301,6 +301,51 @@ describe("session preview helpers", () => {
     expect(isSendFailure({ role: "assistant", content: "刚才那次" + SEND_FAILURE_PREFIX + "了" })).toBe(false);
     expect(isSendFailure({ role: "assistant", content: "" })).toBe(false);
     expect(isSendFailure({ role: "assistant" })).toBe(false);
+  });
+
+  it("界面占位只认这两种，且只认助手侧的整句相等", () => {
+    // `isUiPlaceholder` 是「不落盘、不上行」这条规则的唯一判定点，所以它的边界要卡死：
+    // 宁可漏掉一条占位（用户多看到一句怪话），也不能误判一句真回复（那是**丢用户数据**）。
+    expect(isUiPlaceholder({ role: "assistant", content: SEND_FAILURE_PREFIX + "Error: x" })).toBe(true);
+    expect(isUiPlaceholder({ role: "assistant", content: STOPPED_PLACEHOLDER })).toBe(true);
+    // 用户自己把这两句打出来，那就是用户说的话，必须留着
+    expect(isUiPlaceholder({ role: "user", content: STOPPED_PLACEHOLDER })).toBe(false);
+    expect(isUiPlaceholder({ role: "user", content: SEND_FAILURE_PREFIX + "Error: x" })).toBe(false);
+    // 「已停止」只认整句相等：模型正常回复里出现这四个字不能被当成占位删掉
+    expect(isUiPlaceholder({ role: "assistant", content: "他" + STOPPED_PLACEHOLDER + "了" })).toBe(false);
+    expect(isUiPlaceholder({ role: "assistant", content: STOPPED_PLACEHOLDER + "。" })).toBe(false);
+    // 空回复不是占位：流式还没写完的那条气泡就是空的，它不该被过滤掉
+    expect(isUiPlaceholder({ role: "assistant", content: "" })).toBe(false);
+    expect(isUiPlaceholder({ role: "assistant" })).toBe(false);
+  });
+
+  it("过滤占位只删占位：其余每条原样保留，顺序不动，原数组不变", () => {
+    const history = [
+      { role: "user", content: "喂" },
+      { role: "assistant", content: SEND_FAILURE_PREFIX + "Error: connection refused" },
+      { role: "user", content: "再试" },
+      { role: "assistant", content: STOPPED_PLACEHOLDER },
+      { role: "assistant", content: "这次我说完了" },
+    ];
+    const out = withoutUiPlaceholders(history);
+    expect(out.map((m) => m.content)).toEqual(["喂", "再试", "这次我说完了"]);
+    // 返回的是同一批对象，不是拷贝：`persistDirect` 随后还要 `cloneHistory` 一次，
+    // 这里再拷一遍等于白拷；而且引用相同保证没有字段在过滤时被悄悄丢掉。
+    expect(out[0]).toBe(history[0]);
+    expect(out[1]).toBe(history[2]);
+    expect(out[2]).toBe(history[4]);
+    // 内存里那份必须原封不动——红气泡与「重试」就靠它
+    expect(history.length).toBe(5);
+    expect(withoutUiPlaceholders([])).toEqual([]);
+  });
+
+  it("停止占位与失败前缀是两个不同的字符串，谁都不是谁的前缀", () => {
+    // 两个常量各有一处生产方（`main.ts`）与一处判定方（`isUiPlaceholder`），
+    // 改任一个字符串都等于改行为。顺手钉住它们互不包含，免得将来把
+    // `isSendFailure` 的前缀判定套到「已停止」上去。
+    expect(STOPPED_PLACEHOLDER).toBe("（已停止）");
+    expect(SEND_FAILURE_PREFIX).toBe("发送失败：");
+    expect(isSendFailure({ role: "assistant", content: STOPPED_PLACEHOLDER })).toBe(false);
   });
 
   it("normalizes legacy millisecond timestamps to seconds", () => {
