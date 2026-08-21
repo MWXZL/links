@@ -2,6 +2,17 @@
 
 ## 未发布
 
+- **门禁从来没跑过后端测试套件：129 个 Rust 测试，它只跑了 1 个**（`verify:all` 里那一步是 `cargo test ... performance_baseline_1k_and_10k`，cargo 自己每次都在输出里写着 **`128 filtered out`**）。全量 `cargo test` 只挂在 `release:build` 上。这一条把它接进门禁：**129 个后端测试全部纳入，`0 filtered out`**。
+  - **代价是量过的，而且几乎为零**：`verify:all` 早就把 129 个测试**全部编译**出来了（带测试名过滤的 cargo 也要先建整个测试二进制），只是跑完一个就把另外 128 个扔掉——**编译费用已经付过**，接进来只多花**测试执行的 2.06 秒**。连跑三遍 2.05 / 2.06 / 2.08 秒、129/129 全绿，不是偶然绿一次。
+  - **影响是按 A/B 实测的，不是推的**。把 `delete_character` 里 `branches.json` 的级联清理摘掉（删角色后分支数据成孤儿，是真 bug）：**现门禁的 Rust 步绿、`cargo fmt` 绿、`clippy` 绿、122 个前端测试全绿——整套一声不响**；全量 `cargo test` **红**，挂在 `command_tests::delete_character_cascades_all_owned_data`。**抓住它的那个测试早就写好了，只是没人跑。**
+  - **第二个变异是冗余的，直说**：把 `delete_group` 的群共享记忆清理摘掉 → **`clippy` 本来就红**（`retain` 一去，`mems` 的 `mut` 和 `mbefore` 比较都成了废的）。它不算这一条新增的覆盖，只有上面那个 `branches.json` 变异是。
+  - **顺带要更正我自己此前的措辞**：这个提交之前我每一步都报「门禁 EXIT=0」，那句话对**前端 122 条 + 结构检查**是准的，但它对**另外 128 个后端测试一直是沉默的**——包括 `ai.rs` 20 个、`intelligence.rs` 62 个、`migrations.rs` 12 个、`lib.rs` 命令层 25 个。
+  - **为什么会摸到这里：本来在查另一件事**。按同改矩阵排到 `lib.rs`（4,361 行、54 个命令、命令体占 31%），盯上 `delete_character`——108 行、横跨 **9 个存储**的手写级联删除，`delete_group` 是它的小一号副本。查历史时发现「加了新存储、忘了级联」在这个仓库**真发生过两次**：`c7a8faa`（提交说明里自己写着「删除级联清理」）之前，`delete_character` 只清 **2** 个存储（角色表 + `conversations.json`），记忆、资料文档、资料块、摘要、分支**全成孤儿**；那次补了 5 个，`af26225` 又回来补了幸存群的 speaker 摘要那一路。**这个失效模式要靠一次「全项目审查」才捞得出来。** 现在这三个级联测试（`delete_character_cascades_all_owned_data`、`delete_character_removes_two_person_group_and_stale_speaker_summaries`、`delete_group_cascades_history_branches_summaries_and_memories`）都在，但在这一条落地之前，**它们一次也没在门禁里跑过**——所以先修仪器，级联本身留给下一条。
+  - **门禁第 51 条钉住它，免得再悄悄掉回去**：押的是「`verify:all` 链上**恰好有一次**不带测试名过滤的 `cargo test`」——把链按 `&&` 拆开、把每个 `npm run X` 解析回它的命令，再比对。**没有魔法常数**：不写「必须 129 个测试」这种会随下一个测试一起腐烂的数字；而 perf 基线那一步（带测试名 + `-- --nocapture`）被当成这个判别器的**反向对照**——它必须仍然被认成「缩窄过的」，否则说明判别器已经分不清两者了。
+  - **8 个变异，6 红 2 绿（两个阴性对照）**：摘掉 `test:rust` 那一步 / `test:rust` 改成只跑一个测试名 / 链上出现第二次全量 / 脚本改名但 `verify:all` 还喊旧名 / perf 基线丢掉测试名（于是变成第二次全量）/ `test:rust` 改成 `--lib`（缩窄了但不是测试名）→ **全红**；只调换两个无关步骤的顺序、只改版本号 → **绿，而且应该绿**，好让「这条检查是不是只要动 `package.json` 就红」有实测答案。
+  - **顺手去掉一处重复**：`release:build` 原本是 `verify:all && cargo test ... && tauri build`，`verify:all` 既然已经跑全量，那一句就成了纯重复，删掉；发布路径仍然跑完整套件，只是不跑两遍。
+  - **计量**：后端测试 **1 → 129** 进门禁（+2.06 秒，零额外编译），结构检查 50 → 51，前端测试 122 不变，产品代码一行没动（`package.json` 3 增 2 删 + `verify-v02.mjs` 1 增），`npm run verify:all` EXIT=0。
+
 - **Tauri 命令名这条外部契约，第一次变成机械可查的**（门禁第 50 条；在这之前 `verify-v02.mjs` 提到 `tauri::command` **0 次**，两侧任何一次改名门禁都一声不响）。实测四个方向全部闭合、零漂移：后端声明 **54** 个、`generate_handler!` 登记 **54** 个、被喊到 **54** 个，差集四个方向都是空。
   - **为什么是它：这次的目标是按「文件成对同改」挑的**。`main.ts` 里的逐字重复已经挖完（最长的重复对只剩 74 字符），于是换一把尺子——121 个提交里有 90 个动到源文件（两个一次动二十几个文件的搬家提交按噪声剔掉），成对同改最紧的三对是 `main.ts ↔ styles.css` **22/24 = 92%**、`lib.rs ↔ main.ts` **21/32 = 66%**、`lib.rs ↔ models.rs` **14/15 = 93%**。`domain.ts ↔ domain.test.ts` 是 20/20 = 100%，但那是源码与它自己的测试——**健康，不是缺陷**，排除。挑 `lib.rs ↔ main.ts` 的理由是它是唯一**跨语言**的那对：这条边上的契约今天完全靠字符串字面量维持，而字符串对不上是编译器和测试都可能看不见的。
   - **一上手就先纠正了我自己下错的一个结论**。最初只按 `invoke("x")` 一种写法扫，得出「有 4 个命令前端从来不喊」（`data_version` / `model_supports_vision` / `send_message` / `send_group_message`），差点当成死命令删掉。实际上 `send_message` / `send_group_message` 走的是 `api.ts` 的 `streamCommand`，另两个在验收脚本里（`data_version` 在 `live-release-acceptance.mjs`，`model_supports_vision` 在 `verify-vision-image.cjs` 的 `inv` 包装里）——**一个死命令都没有**。所以这条检查必须同时认三种调用写法，少认一种就会把活命令报成死的。
