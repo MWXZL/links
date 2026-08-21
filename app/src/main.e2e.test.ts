@@ -198,6 +198,10 @@ const q = <T extends Element>(sel: string): T => {
 const click = async (sel: string): Promise<void> => { (q(sel) as HTMLElement).click(); await flush(); };
 const texts = (): string[] =>
   [...document.querySelectorAll("#messages .message-row .bubble-text")].map((e) => e.textContent?.trim() ?? "");
+/** 侧栏当前高亮的行。`active` 在外层 `.char-item` 上，`data-char`/`data-group` 在里层按钮上。 */
+const activeRows = (): string[] =>
+  [...document.querySelectorAll(".char-item.active .char-pick")]
+    .map((e) => e.getAttribute("data-char") ?? "g:" + e.getAttribute("data-group"));
 const multiBarShown = (): boolean => !q("#multi-bar").classList.contains("hidden");
 
 describe("main.ts 端到端：会话切换与消息游标", () => {
@@ -542,6 +546,72 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await flush(20);
     expect(texts()).toEqual(["G1", "G3", "G5", "G6"]);
     expect(groupStores.g1.some((m) => m.content === "G2")).toBe(false);
+  });
+
+  it("发送中不许切会话：busy 拦截合并后只剩一份，单聊与群聊都撞在它上面", async () => {
+    // 拦的是 `selectSession` 的第一句 `if(session.busy)return;`。合并前它是两份逐字拷贝，
+    // 合并后是全程序唯一一份——而它此前一条用例都没有：整句删掉，105 个测试照样全绿。
+    // 后果不是「界面慢一拍」：请求还挂在阿甲身上，切走之后那次流回来会按**当时**的
+    // 会话收尾，等于把阿甲的回复写进波乙的窗口。
+    await bootApp({ hangSend: true, withGroup: true });
+    await click('[data-char="a"]');
+    const input = q<HTMLTextAreaElement>("#input");
+    input.value = "喂";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("#send");
+    expect(q<HTMLButtonElement>("#send").classList.contains("stop")).toBe(true);
+
+    await click('[data-char="b"]');
+    expect(texts().slice(0, 4)).toEqual(["A1", "A2", "A3", "喂"]);
+    expect(activeRows()).toEqual(["a"]);
+    await click('[data-group="g1"]'); // 跨种类也一样拦
+    expect(texts().slice(0, 4)).toEqual(["A1", "A2", "A3", "喂"]);
+    expect(activeRows()).toEqual(["a"]);
+
+    await click("#send"); // 停止，把挂着的那次流收干净
+    await flush(20);
+    expect(activeRows()).toEqual(["a"]);
+  });
+
+  it("草稿跟着会话走：收尾里的 loadDraft 同样只剩一份", async () => {
+    // 押的是收尾四步的最后一步。删掉它，切会话时输入框会**留着上一个会话的半截话**，
+    // 下一次发送就把它发给了错的人。
+    await bootApp();
+    await click('[data-char="a"]');
+    const input = q<HTMLTextAreaElement>("#input");
+    const type = (s: string) => {
+      input.value = s;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    type("写给阿甲的一半");
+    await click('[data-char="b"]');
+    expect(input.value).toBe(""); // 波乙没有草稿，上一句不许漏过来
+    type("写给波乙的一半");
+    await click('[data-char="a"]');
+    expect(input.value).toBe("写给阿甲的一半");
+    await click('[data-char="b"]');
+    expect(input.value).toBe("写给波乙的一半");
+  });
+
+  it("侧栏高亮跟着会话走：当前会话那一行，且只有那一行", async () => {
+    // `active` 是 `renderSidebar` 按 `session.mode` + 当前 id 重算出来的。本来想用这条压住
+    // 收尾里的 `renderSidebar()`，量出来压不住——而且不是测试的问题：切一次会话侧栏其实被
+    // **重画了两次**（收尾一次，`renderSelectedHistory` → `renderHistory` 尾巴上又一次），
+    // 两处各自删掉都是绿的，因为另一处顶上了。所以这条押的是高亮表达式本身：把 " active"
+    // 改成 ""，单聊那半边和群聊那半边分别当场挂，群聊那半边只有这条能抓住。
+    // 收尾那次仍然不能顺手删：`session.mode` 为空时 `renderHistory` 在尾巴之前就
+    // `empty();return` 了，那条路上收尾那次是唯一的重画。
+    await bootApp({ withGroup: true });
+    await click('[data-char="a"]');
+    expect(activeRows()).toEqual(["a"]);
+    await click('[data-char="b"]');
+    expect(activeRows()).toEqual(["b"]);
+    await click('[data-group="g1"]');
+    expect(activeRows()).toEqual(["g:g1"]);
+    await click('[data-group="g2"]');
+    expect(activeRows()).toEqual(["g:g2"]);
+    await click('[data-char="a"]');
+    expect(activeRows()).toEqual(["a"]);
   });
 
   it("群聊渲染：占位消息跳过，且跳过的那条不参与「同一个人连着说」的折叠", async () => {
