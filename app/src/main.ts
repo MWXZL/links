@@ -9,7 +9,7 @@ import { bubbleDomId, captureScrollAnchor, findBubble, markAwaitingBubble, resto
 import { SIDEBAR_DRAWER_QUERY, setSidebarDrawerOpen } from "./ui/shell";
 import { icon, paintStaticIcons } from "./ui/icons";
 import { bubbleHtml, formatBubbleHtml, type BubbleOpts } from "./ui/bubble";
-import { SessionContext } from "./session";
+import { SessionContext, type SessionKind } from "./session";
 
 let providers:AiProvider[]=[];let characters:Character[]=[];let groups:GroupChat[]=[];let character:Character|null=null;let group:GroupChat|null=null;let direct:ChatMessage[]=[];let groupHistory:GroupMessage[]=[];let editingCharacterId:string|null=null;let editingGroupId:string|null=null;let confirmResolve:((v:boolean)=>void)|null=null;let filter="";let editingMemberOrder:string[]=[];let pendingAttachments:MessageAttachment[]=[];const attachmentUrlCache=new Map<string,string>();let typingName:string|null=null;let streamPatchTimer:number|null=null;let providerReady=true;let mentionActive=false;let mentionIndex=0;let mentionCandidates:{id:string;name:string;avatar:string}[]=[];let mentionStart=-1;const directPreviews=new Map<string,{text:string;ts?:number}>();const groupPreviews=new Map<string,{text:string;ts?:number}>();const directContextNotes=new Map<string,string>();const searchHits=new Map<string,{snippet:string;count:number}>();let searchTimer:number|null=null;let searchSeq=0;const drafts=new Map<string,string>();let me:{name:string;avatar:string}={name:"我",avatar:"我"};const ME_KEY="me-profile";const PINNED_KEY="pinned-keys";let pinned:Set<string>=new Set();let loadingEarlier=false;const unread=new Map<string,number>();let chatLanguage:ChatLanguage="zh";const session=new SessionContext();const persistQueue=new SerialTaskQueue();
 
@@ -258,15 +258,30 @@ function appendTail(kind:"direct"|"group"){
 // 同理，回复引用条与多选栏是 session 里那几个消息游标的界面投影：beginSession/clearSession
 // 已把游标清零，这里必须跟着重画，否则栏还挂在上面而点它已经不对应任何东西。
 function renderSelectedHistory(){const box=messages as HTMLElement;const behavior=box.style.scrollBehavior;box.style.scrollBehavior="auto";session.scrollPinned=true;renderSessionChrome();renderHistory();box.scrollTop=box.scrollHeight;box.style.scrollBehavior=behavior;}
-async function selectCharacter(cid:string){if(session.busy)return;saveDraft();clearPending();closeMentionMenu();character=characters.find(c=>c.id===cid)??null;group=null;const selectionEpoch=character?session.beginSession("direct",cid):(session.clearSession(),session.epoch);const valid=!!character;let h:ChatMessage[]=[];
- if(valid){try{h=dropGreetingOnly(normalizeTimestamps(await invoke<ChatMessage[]>("load_conversation",{characterId:cid})),legacyGreetingCandidates(character!));}catch(e){toast("加载会话失败："+String(e),"error");}}
+// 单聊与群聊的「切到某个会话」曾经是两份逐字重复的实现：`selectCharacter` 与 `selectGroup`
+// 在 main.ts 的全部历史里各改过 9 次，9 次都落在同一个提交里（P=1.00），逐字重复 111 token、
+// 占较短那份的 58%。真差别只有五处，全提成参数：进哪个会话、会话种类、怎么读、读回来之后
+// 「选中的还是不是它」、历史往哪个数组放。
+// `enter` 与 `stillOurs` 必须是两个回调，不能让守卫再调一次 `enter()`：那句赋值会把
+// character/group 重新指回请求里的那个 id，正好把守卫要认的那一处漂移抹平——过期结果就会
+// 被当成当前结果画出去。这是 56c49a3 修的那个 P0，有专门的变异测试压着。
+async function selectSession<T>(kind:SessionKind,id:string,enter:()=>boolean,stillOurs:()=>boolean,load:()=>Promise<T[]>,apply:(h:T[])=>void):Promise<void>{
+ if(session.busy)return;saveDraft();clearPending();closeMentionMenu();
+ const valid=enter();const selectionEpoch=valid?session.beginSession(kind,id):(session.clearSession(),session.epoch);let h:T[]=[];
+ if(valid){try{h=await load();}catch(e){toast("加载会话失败："+String(e),"error");}}
  // 快速连续切换时丢弃过期结果，避免把 A 的历史渲染进 B 的窗口。
- if(valid&&(!session.isCurrent(selectionEpoch,"direct",cid)||character?.id!==cid))return;
- direct=h;clearUnread();renderSidebar();renderSelectedHistory();loadDraft();}
-async function selectGroup(gid:string){if(session.busy)return;saveDraft();clearPending();closeMentionMenu();group=groups.find(g=>g.id===gid)??null;character=null;const selectionEpoch=group?session.beginSession("group",gid):(session.clearSession(),session.epoch);const valid=!!group;let h:GroupMessage[]=[];
- if(valid){try{h=normalizeTimestamps(await invoke<GroupMessage[]>("load_group_conversation",{groupId:gid}));}catch(e){toast("加载会话失败："+String(e),"error");}}
- if(valid&&(!session.isCurrent(selectionEpoch,"group",gid)||group?.id!==gid))return;
- groupHistory=h;clearUnread();renderSidebar();renderSelectedHistory();loadDraft();}
+ if(valid&&(!session.isCurrent(selectionEpoch,kind,id)||!stillOurs()))return;
+ apply(h);clearUnread();renderSidebar();renderSelectedHistory();loadDraft();}
+async function selectCharacter(cid:string){return selectSession<ChatMessage>("direct",cid,
+ ()=>{character=characters.find(c=>c.id===cid)??null;group=null;return !!character;},
+ ()=>character?.id===cid,
+ async()=>dropGreetingOnly(normalizeTimestamps(await invoke<ChatMessage[]>("load_conversation",{characterId:cid})),legacyGreetingCandidates(character!)),
+ h=>{direct=h;});}
+async function selectGroup(gid:string){return selectSession<GroupMessage>("group",gid,
+ ()=>{group=groups.find(g=>g.id===gid)??null;character=null;return !!group;},
+ ()=>group?.id===gid,
+ async()=>normalizeTimestamps(await invoke<GroupMessage[]>("load_group_conversation",{groupId:gid})),
+ h=>{groupHistory=h;});}
 function cloneHistory<T extends ChatMessage|GroupMessage>(history:T[]):T[]{return history.map(m=>({...m,attachments:m.attachments?.map(a=>({...a})),reply_to:m.reply_to?{...m.reply_to}:m.reply_to} as T));}
 function enqueuePersist(task:()=>Promise<void>):Promise<void>{return persistQueue.enqueue(task);}
 function persistDirect(){const branch=session.activeBranch?{key:session.activeBranch.key,id:session.activeBranch.id}:null;const cid=character?.id;const history=cloneHistory(withoutUiPlaceholders(direct));return enqueuePersist(async()=>{if(branch){await invoke("update_branch",{key:branch.key,id:branch.id,history});}else if(cid){await invoke("save_conversation",{characterId:cid,history});}})}
