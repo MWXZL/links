@@ -68,6 +68,17 @@ let releaseLoad: (() => void) | null;
 /** 只卡**第一次**命中的那次加载，后面的照常立刻返回——「切走又切回同一个会话」
  *  这种局面需要第二次加载是快的。 */
 let stalls: number;
+/** 由用例在点下去之前当场武装：卡住紧接着的那一次某某命令。`slowLoad` 那套是「开机时
+ *  就说好卡第几次」，可页面自己也会发加载请求——实测点一次侧栏就发了两次
+ *  `load_conversation`——数第几次数不准，所以要卡准某一次得用这个。 */
+let armStall: string | null;
+const stallNext = (cmd: string): void => { armStall = cmd; };
+/** 假的分支库，形状照着 Rust 侧的 `Branch`：`branches[会话 key]` 是一条会话的分支列表。
+ *  id 用递增序号而不是真后端那种 `br-{时间戳}-{随机}`，DOM 快照才能逐字节比对。 */
+let branches: Record<string, { id: string; label: string; created_at: number; history: unknown[] }[]>;
+let branchSeq: number;
+const branchHeads = (key: string) =>
+  (branches[key] ?? []).map((b) => ({ id: b.id, label: b.label, created_at: b.created_at, message_count: b.history.length }));
 /** 第几次 boot。`vi.resetModules()` 换掉的是模块实例，**挂在 `document` 上的点击委派
  *  不会跟着消失**：旧实例的处理器还会跟着每一次点击一起跑。它们抓着的元素引用已经被
  *  `document.body.innerHTML=` 摘出文档，所以画面上看不出来——但它们照样会调用假后端。
@@ -102,6 +113,9 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
   releaseHang = null;
   releaseLoad = null;
   stalls = 0;
+  armStall = null;
+  branches = {};
+  branchSeq = 0;
   const myBoot = ++bootSeq;
   const live = () => myBoot === bootSeq;
   vi.resetModules();
@@ -111,6 +125,7 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
   const fake = async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
     // 不是当前这次 boot 的调用一律空转：既不卡、也不写 `store`、也不记 `streamed`。
     if (!live()) return cmd.startsWith("list_") || cmd.startsWith("search") ? [] : null;
+    if (armStall === cmd) { armStall = null; await new Promise<void>((r) => { releaseLoad = r; }); }
     switch (cmd) {
       case "list_characters": return opts?.withGreeter
         ? [character("a", "阿甲"), character("b", "波乙"), character("c", "丙丙", "你好呀，我是丙丙。")]
@@ -125,6 +140,36 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
       case "save_group_conversation": {
         groupStores[String(args?.groupId)] = structuredClone(args?.history as GroupMessage[]);
         return null;
+      }
+      // 分支的五个命令照着 lib.rs 的行为写，包括那两句「找不到就报错」——`loadBranch` 与
+      // `deleteBranch` 的 catch 分支只有靠真的抛出来才走得到。
+      case "list_branches": return branchHeads(String(args?.key));
+      case "load_branch": {
+        const b = (branches[String(args?.key)] ?? []).find((x) => x.id === String(args?.id));
+        if (!b) throw new Error("找不到该分支");
+        return structuredClone(b.history);
+      }
+      case "create_branch": {
+        const key = String(args?.key);
+        if (!branches[key]) branches[key] = [];
+        const label = String(args?.label ?? "");
+        branches[key].push({ id: "br-" + ++branchSeq, label: label.trim() ? label : "新分支", created_at: 1_700_000_000, history: structuredClone(args?.history as unknown[]) });
+        return branchHeads(key);
+      }
+      case "delete_branch": {
+        const key = String(args?.key);
+        const list = branches[key];
+        if (!list) throw new Error("找不到会话分支");
+        branches[key] = list.filter((b) => b.id !== String(args?.id));
+        if (branches[key].length === list.length) throw new Error("找不到该分支");
+        return branchHeads(key);
+      }
+      case "update_branch": {
+        const key = String(args?.key);
+        const b = (branches[key] ?? []).find((x) => x.id === String(args?.id));
+        if (!b) throw new Error("找不到该分支");
+        b.history = structuredClone(args?.history as unknown[]);
+        return branchHeads(key);
       }
       case "list_providers": return [{ id: "p1", name: "P", api_url: "http://x", default_model: "m", enabled: true, has_api_key: true }];
       case "has_any_provider": return true;
@@ -203,6 +248,14 @@ const activeRows = (): string[] =>
   [...document.querySelectorAll(".char-item.active .char-pick")]
     .map((e) => e.getAttribute("data-char") ?? "g:" + e.getAttribute("data-group"));
 const multiBarShown = (): boolean => !q("#multi-bar").classList.contains("hidden");
+/** 分支面板里每一行的 `[标签, 条数]`。 */
+const branchRows = (): string[][] =>
+  [...document.querySelectorAll("#branch-list .fav-item")].map((e) => [
+    e.querySelector("b")?.textContent ?? "",
+    e.querySelector("p")?.textContent ?? "",
+  ]);
+/** 当前还挂在页面上的提示条。它们 3.2 秒后才自己走，用例跑不了那么久。 */
+const toasts = (): string[] => [...document.querySelectorAll(".toast")].map((e) => e.textContent ?? "");
 
 describe("main.ts 端到端：会话切换与消息游标", () => {
   // 用例失败时可能走不到 `releaseLoad!()` 那一行，于是那次加载一直挂着；等下一个用例
@@ -659,5 +712,175 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await click("#multi-btn");
     expect(multiBarShown()).toBe(true);
     expect(document.querySelectorAll("#messages [data-select]").length).toBe(0);
+  });
+
+  // ===== 会话分支 =====
+  // 这六个函数（openBranches/renderBranches/loadBranch/forkFrom/deleteBranch/
+  // backToMainlineAndLoad）此前一条行为用例都没有，而它们各自手写了一遍同样的
+  // 「结果回来时还是不是原来那个会话」判断。先把行为钉住，再动那段重复。
+
+  it("分支全流程：从某条消息分出去、加载它、返回主线、再删掉", async () => {
+    await bootApp();
+    await click('[data-char="a"]');
+    expect(texts()).toEqual(["A1", "A2", "A3"]);
+
+    await click('[data-branch="direct:1"]'); // 从第 2 条分出去，只带前两条
+    await flush(10);
+    expect(branches["d:a"].map((b) => (b.history as { content: string }[]).map((m) => m.content))).toEqual([["A1", "A2"]]);
+    // forkFrom 成功后自己把面板打开了，所以这里不用再点「会话分支」
+    expect(q("#branch-overlay").classList.contains("hidden")).toBe(false);
+    expect(q("#branch-mainline").textContent).toBe("当前在主线");
+    expect(branchRows()).toEqual([["分支 3 条", "2 条消息"]]); // 标签数的是分叉时的总条数，不是带走的条数
+
+    await click('[data-branch-load="br-1"]');
+    await flush(10);
+    expect(texts()).toEqual(["A1", "A2"]);
+    expect(q("#branch-overlay").classList.contains("hidden")).toBe(true);
+
+    await click("#branch-btn"); // 再打开一次：这次它知道自己在分支上
+    await flush(10);
+    expect(q("#branch-mainline span").textContent).toBe("当前在分支「分支 3 条」");
+    expect(branchRows()).toEqual([["分支 3 条", "2 条消息"]]);
+    expect(document.querySelectorAll("[data-branch-load]").length).toBe(0); // 当前这条不给「加载」
+    expect(q("#branch-list button").textContent).toBe("当前");
+
+    await click("[data-branch-mainline]");
+    await flush(10);
+    expect(texts()).toEqual(["A1", "A2", "A3"]);
+    expect(q("#branch-overlay").classList.contains("hidden")).toBe(true);
+
+    await click("#branch-btn");
+    await flush(10);
+    await click('[data-branch-del="br-1"]');
+    expect(q("#confirm-overlay").classList.contains("hidden")).toBe(false);
+    await click("#confirm-ok");
+    await flush(10);
+    expect(branches["d:a"]).toEqual([]);
+    expect(branchRows()).toEqual([]);
+    expect(q("#branch-list").textContent).toContain("还没有分支");
+  });
+
+  it("分支加载慢了一拍：人已经切到别的会话，那份历史就不许再落下来", async () => {
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-branch="direct:1"]');
+    await flush(10);
+
+    stallNext("load_branch");
+    await click('[data-branch-load="br-1"]');
+    await click('[data-char="b"]');
+    expect(texts()).toEqual(["B1", "B2", "B3"]);
+
+    releaseLoad!();
+    await flush(20);
+    expect(texts()).toEqual(["B1", "B2", "B3"]); // 阿甲的分支没画进波乙的窗口
+    expect(activeRows()).toEqual(["b"]);
+  });
+
+  it("删除分支的确认框开着的时候切走了会话，那就别删", async () => {
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-branch="direct:1"]');
+    await flush(10);
+
+    await click('[data-branch-del="br-1"]');
+    expect(q("#confirm-overlay").classList.contains("hidden")).toBe(false);
+    await click('[data-char="b"]'); // 对话框开着也照样能切——切了就不是原来那个会话了
+    await click("#confirm-ok");
+    await flush(20);
+    expect(branches["d:a"].length).toBe(1); // 那条分支还在
+  });
+
+  it("返回主线慢了一拍：切走又切回、还重新加载了同一条分支，旧的那份主线也不许落地", async () => {
+    // 这条特意绕开「切走会把 activeBranch 清空」这个顺带的保护：切回来之后又把同一条
+    // 分支加载了一遍，`session.activeBranch?.id===branchId` 重新成立，此时只剩 epoch
+    // 拦得住那份迟到的主线。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-branch="direct:1"]');
+    await flush(10);
+    await click('[data-branch-load="br-1"]');
+    await flush(10);
+    expect(texts()).toEqual(["A1", "A2"]);
+
+    await click("#branch-btn");
+    await flush(10);
+    stallNext("load_conversation");
+    await click("[data-branch-mainline]");
+    await flush(4);
+
+    await click('[data-char="b"]');
+    await click('[data-char="a"]'); // 切回来，epoch 已经变了两次
+    await click("#branch-btn");
+    await flush(10);
+    await click('[data-branch-load="br-1"]'); // 同一条分支又成了当前分支
+    await flush(10);
+    expect(texts()).toEqual(["A1", "A2"]);
+
+    releaseLoad!();
+    await flush(20);
+    expect(texts()).toEqual(["A1", "A2"]); // 还在分支上，没被那份迟到的主线顶掉
+  });
+
+  it("分支加载慢了一拍，人却把这个角色删了：loadSeq 那道防线在这条路上是不设防的", async () => {
+    // 删角色走的是 `clearSession()`，它只加 epoch、不碰 branchLoadSeq——所以这条路上
+    // `loadSeq===session.branchLoadSeq` 根本不设防，拦住它的是后面那段
+    // `epoch===session.epoch&&branchSessionMatches(...)`。上面「切到别的会话」那条走
+    // `beginSession()`，两者都加，于是那条用例里哪一半单独去掉都还是绿的。
+    // 变异实测：把那一整段换成 true → 这条红；只去掉 epoch 一项或只去掉 loadSeq 一项 →
+    // 都还是绿的（剩下那半自己就够了）。
+    // 会话已经空了，`renderHistory()` 在开头就 `empty();return` 了，所以画面看不出差别；
+    // 看得出差别的是那句提示：角色都删了还冒出「已加载分支」，才是用户看得见的错。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-branch="direct:1"]');
+    await flush(10);
+
+    stallNext("load_branch");
+    await click('[data-branch-load="br-1"]');
+    await click('[data-edit-char="a"]'); // 侧栏铅笔 → 编辑器里的删除 → 确认
+    await click("#char-delete");
+    await click("#confirm-ok");
+    await flush(10);
+    expect(texts()).toEqual([]);
+
+    releaseLoad!();
+    await flush(20);
+    expect(toasts().filter((t) => t.startsWith("已加载分支"))).toEqual([]);
+    expect(texts()).toEqual([]);
+  });
+
+  it("分支建到一半人就切走了：分支照样建出来，面板不许弹在新会话上", async () => {
+    // forkFrom 的守卫只管两件事：那句提示、和把面板打开。所以要让它露出来，得让
+    // `create_branch` 慢一拍。
+    await bootApp();
+    await click('[data-char="a"]');
+    stallNext("create_branch");
+    await click('[data-branch="direct:1"]');
+    await click('[data-char="b"]');
+
+    releaseLoad!();
+    await flush(20);
+    expect(branches["d:a"].length).toBe(1); // 分支已经写进去了，这个不回滚
+    expect(q("#branch-overlay").classList.contains("hidden")).toBe(true); // 但没弹在波乙这边
+    expect(toasts().filter((t) => t.includes("创建分支"))).toEqual([]);
+  });
+
+  it("分支列表慢了一拍：切走之后列表不画，面板自己收掉", async () => {
+    // 这条路上 `nextBranchRender()` 没有第二次被调用，所以 renderSeq 那项是不设防的，
+    // 拦住列表的是 epoch 与会话身份那一段；收掉面板的是 openBranches 末尾那句反过来
+    // 写的同一个判断。
+    await bootApp();
+    await click('[data-char="a"]');
+    stallNext("list_branches");
+    await click("#branch-btn");
+    await flush(4);
+    expect(q("#branch-overlay").classList.contains("hidden")).toBe(false); // 先开着
+
+    await click('[data-char="b"]');
+    releaseLoad!();
+    await flush(20);
+    expect(q("#branch-list").innerHTML).toBe(""); // 阿甲的列表没画到波乙的面板里
+    expect(q("#branch-overlay").classList.contains("hidden")).toBe(true); // 面板被收掉了
   });
 });
