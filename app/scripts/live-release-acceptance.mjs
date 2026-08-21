@@ -590,7 +590,7 @@ async function assertLegacyData() {
   const greetingState = await evaluate(`(() => ({
     rows: document.querySelectorAll('#messages .message-row').length,
     text: document.querySelector('#messages .bubble-text')?.textContent || '',
-    invalidActions: document.querySelectorAll('#messages [data-edit-msg], #messages [data-branch], #messages [data-star], #messages [data-del-direct]').length,
+    invalidActions: document.querySelectorAll('#messages [data-edit-msg], #messages [data-branch], #messages [data-star], #messages [data-del]').length,
   }))()`);
   assert.equal(greetingState.rows, 1);
   assert.match(greetingState.text, /\u54ce\u54df|\u6d1b\u4f0a/);
@@ -1521,7 +1521,7 @@ async function runFull() {
     const transientActions = await evaluate(`(() => ({
       copy: document.querySelectorAll('[data-copy-transient]').length,
       reply: document.querySelectorAll('[data-reply-transient]').length,
-      invalid: document.querySelectorAll('#messages [data-edit-msg], #messages [data-branch], #messages [data-star], #messages [data-del-direct]').length,
+      invalid: document.querySelectorAll('#messages [data-edit-msg], #messages [data-branch], #messages [data-star], #messages [data-del]').length,
     }))()`);
     assert.deepEqual(transientActions, { copy: 1, reply: 1, invalid: 0 });
     await clickDom("[data-reply-transient]");

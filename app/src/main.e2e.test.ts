@@ -194,4 +194,15 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     expect(q("#reply-chip").classList.contains("hidden")).toBe(true);
     expect(texts()).toEqual([]);
   });
+
+  it('单条删除走 data-del="kind:index"，跟它 5 个同族一样命中即退出', async () => {
+    // 这颗按钮原先是 `data-del-direct` / `data-del-group` 两个属性名，而且名字是
+    // `'data-del-'+kind` 拼出来的、静态扫不到。现在并成一个、与 reply/edit-msg/
+    // star/branch 同形，委派器里两条分支也合成了一条——所以这里真点一次确认它通着。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-del="direct:1"]');
+    expect(texts()).toEqual(["A1", "A3"]);
+    expect(store.a.map((m) => m.content)).toEqual(["A1", "A3"]);
+  });
 });

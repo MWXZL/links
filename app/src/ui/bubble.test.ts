@@ -33,8 +33,8 @@ describe("bubbleHtml 的行内动作", () => {
   });
 
   it("删除按钮按会话种类分开命名，两种不会串", () => {
-    expect(bubbleHtml(msg(), "小明", "明", false, 2, "direct", {}, env)).toContain('data-del-direct="2"');
-    expect(bubbleHtml(msg(), "小明", "明", false, 2, "group", {}, env)).toContain('data-del-group="2"');
+    expect(bubbleHtml(msg(), "小明", "明", false, 2, "direct", {}, env)).toContain('data-del="direct:2"');
+    expect(bubbleHtml(msg(), "小明", "明", false, 2, "group", {}, env)).toContain('data-del="group:2"');
   });
 
   it("收藏态改的是标题与类名，不是另一个属性", () => {
@@ -72,7 +72,7 @@ describe("bubbleHtml 的多选投影", () => {
     const html = bubbleHtml(msg(), "小明", "明", false, 0, "direct", { synthetic: true }, env);
     expect(html).toContain("data-reply-transient");
     expect(html).toContain("data-copy-transient");
-    for (const gone of ["data-edit-msg", "data-star", "data-branch", "data-del-direct", 'data-reply="']) {
+    for (const gone of ["data-edit-msg", "data-star", "data-branch", "data-del", 'data-reply="']) {
       expect(html).not.toContain(gone);
     }
   });
@@ -135,7 +135,7 @@ describe("bubbleHtml 与事件委派的契约", () => {
     const registered = new Set([
       "index", "bubble-id", "att-path", "select",
       "reply", "copy", "edit-msg", "star", "branch", "regen", "retry",
-      "del-direct", "del-group", "reply-transient", "copy-transient",
+      "del", "reply-transient", "copy-transient",
     ]);
     const minted = new Set<string>();
     for (const kind of ["direct", "group"] as const) {
