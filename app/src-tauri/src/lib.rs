@@ -1343,6 +1343,13 @@ fn maybe_capture_memory(
     }
     save_memories(app, &all)
 }
+/// 每条消息都会重新读一遍 memories.json 再排序，没有 chunks 那样的缓存。
+/// 量过之后**故意不加**：release 下 100 / 1000 / 5000 条记忆的单次耗时中位数是
+/// 0.28 / 1.99 / 9.26 ms（文件 36 KB / 367 KB / 1.8 MB），大致线性，约每千条 2 ms；
+/// 群聊一轮按发言人各调一次，10 次也就 2.8 / 19.9 / 92.6 ms。
+/// 判据是动手量之前先定下的「单次 < 20 ms 就不做」，1000 条这一档差了一个数量级。
+/// 要重开这件事请先拿新的量测数字：缓存必须配失效，而失效漏一处就是模型读到旧记忆，
+/// 那比慢 2 ms 糟得多（同类教训见 `write_chunks` 上方那段）。
 fn memory_context(
     app: &AppHandle,
     character: &Character,
