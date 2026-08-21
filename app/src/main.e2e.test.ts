@@ -9,7 +9,7 @@
 //
 // 每个用例都 `vi.resetModules()` 后重新 import，拿到干净的模块级状态；`./api` 用
 // `vi.doMock`（不提升）所以每次 boot 都能换一份 fixture。
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import type { Character, ChatMessage, GroupChat, GroupMessage } from "./types";
 
@@ -37,6 +37,13 @@ const GROUP: GroupChat = {
   id: "g1", name: "群仨", avatar: "群", member_ids: ["a", "b"], auto_rounds: 1,
   speaking_mode: "sequential", next_speaker_id: null, shared_memory_enabled: false,
 };
+// 第二个群不是摆设：只有「同一种会话之间」切换，过期加载的收尾渲染才会真的把旧数组
+// 画出来（跨种类切换时收尾那句 `renderSelectedHistory` 按**当前**模式取数组，于是
+// 群聊那份守卫删掉也看不出差别）。它存在就是为了让群聊那半边的守卫可被观测。
+const GROUP2: GroupChat = {
+  id: "g2", name: "群俩", avatar: "俩", member_ids: ["a", "b"], auto_rounds: 1,
+  speaking_mode: "sequential", next_speaker_id: null, shared_memory_enabled: false,
+};
 /** 群消息。`sender_id` 为空表示用户发言。 */
 const gmsg = (senderId: string | null, content: string, ts = 1_700_000_000): GroupMessage =>
   senderId === null
@@ -46,7 +53,7 @@ const gmsg = (senderId: string | null, content: string, ts = 1_700_000_000): Gro
 /** 假后端的落盘状态：`load_conversation` 从这里读，`save_conversation` 往这里写。
  *  写入同时记进 `saved`，于是「到底删掉了谁的第几条」是可观察的。 */
 let store: Record<string, ChatMessage[]>;
-let groupStore: GroupMessage[];
+let groupStores: Record<string, GroupMessage[]>;
 let saved: { characterId: string; history: ChatMessage[] }[];
 /** 假的桌面通知收件箱：`failed` 这个标志唯一的消费方就是「失败时不发通知」。 */
 let notified: string[];
@@ -55,12 +62,25 @@ let streamed: { cmd: string; history: string[] }[];
 /** `hangSend` 用：卡住的那次流由假后端的 `cancel_request` 放开，模拟「后端收到取消、
  *  命令返回，但一个 delta 都没发过」。 */
 let releaseHang: (() => void) | null;
+/** `slowLoad` 用：卡住的那次 `load_conversation` 由测试自己放开，用来制造
+ *  「结果回来时用户已经切走了」这个局面。 */
+let releaseLoad: (() => void) | null;
+/** 只卡**第一次**命中的那次加载，后面的照常立刻返回——「切走又切回同一个会话」
+ *  这种局面需要第二次加载是快的。 */
+let stalls: number;
+/** 第几次 boot。`vi.resetModules()` 换掉的是模块实例，**挂在 `document` 上的点击委派
+ *  不会跟着消失**：旧实例的处理器还会跟着每一次点击一起跑。它们抓着的元素引用已经被
+ *  `document.body.innerHTML=` 摘出文档，所以画面上看不出来——但它们照样会调用假后端。
+ *  实测的后果：上一条用例（同样用 `slowLoad:"b"`）留下的实例抢先命中了卡点、把
+ *  `releaseLoad` 换成了它自己的，于是当前实例这次加载根本没卡住，「过期结果必须丢掉」
+ *  那条在守卫被整句删掉的情况下照样变绿。所以假后端只认最新那次 boot。 */
+let bootSeq = 0;
 
 const flush = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; withGroup?: boolean; withGreeter?: boolean }): Promise<void> {
+async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad?: string; slowGroupLoad?: string; withGroup?: boolean; withGreeter?: boolean }): Promise<void> {
   store = {
     a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
     b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
@@ -69,32 +89,54 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; withGrou
   if (opts?.withGreeter) store.c = [];
   // 这段群历史是**照着两个循环里那条跳过规则**挑的：占位（保持沉默 / 未发言）各一条、
   // 同一个发言人连着两条（`showAuthor` 折叠）、用户发言穿插。
-  groupStore = [
-    gmsg(null, "G1"), gmsg("a", "G2"), gmsg("a", "G3"),
-    gmsg("b", "（保持沉默）"), gmsg("b", "G5"), gmsg(null, "G6"), gmsg("a", "（未发言）"),
-  ];
+  groupStores = {
+    g1: [
+      gmsg(null, "G1"), gmsg("a", "G2"), gmsg("a", "G3"),
+      gmsg("b", "（保持沉默）"), gmsg("b", "G5"), gmsg(null, "G6"), gmsg("a", "（未发言）"),
+    ],
+    g2: [gmsg(null, "H1"), gmsg("a", "H2")],
+  };
   saved = [];
   notified = [];
   streamed = [];
   releaseHang = null;
+  releaseLoad = null;
+  stalls = 0;
+  const myBoot = ++bootSeq;
+  const live = () => myBoot === bootSeq;
   vi.resetModules();
   localStorage.clear();
   document.body.innerHTML = INDEX_BODY;
 
   const fake = async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
+    // 不是当前这次 boot 的调用一律空转：既不卡、也不写 `store`、也不记 `streamed`。
+    if (!live()) return cmd.startsWith("list_") || cmd.startsWith("search") ? [] : null;
     switch (cmd) {
       case "list_characters": return opts?.withGreeter
         ? [character("a", "阿甲"), character("b", "波乙"), character("c", "丙丙", "你好呀，我是丙丙。")]
         : [character("a", "阿甲"), character("b", "波乙")];
-      case "list_groups": return opts?.withGroup ? [structuredClone(GROUP)] : [];
-      case "load_group_conversation": return structuredClone(groupStore);
+      case "list_groups": return opts?.withGroup ? [structuredClone(GROUP), structuredClone(GROUP2)] : [];
+      case "load_group_conversation": {
+        const gid = String(args?.groupId);
+        const rows = structuredClone(groupStores[gid] ?? []);
+        if (opts?.slowGroupLoad === gid && stalls++ === 0) await new Promise<void>((r) => { releaseLoad = r; });
+        return rows;
+      }
       case "save_group_conversation": {
-        groupStore = structuredClone(args?.history as GroupMessage[]);
+        groupStores[String(args?.groupId)] = structuredClone(args?.history as GroupMessage[]);
         return null;
       }
       case "list_providers": return [{ id: "p1", name: "P", api_url: "http://x", default_model: "m", enabled: true, has_api_key: true }];
       case "has_any_provider": return true;
-      case "load_conversation": return structuredClone(store[String(args?.characterId)] ?? []);
+      case "load_conversation": {
+        const cid = String(args?.characterId);
+        // 先读、再卡：模拟「后端已经把当时的历史读出来了，回程慢了一拍」。读在等待
+        // 之后的话，卡住期间发生的删改会顺带体现在返回值里，「过期结果里带着已经被
+        // 删掉的消息」这个局面就造不出来了。
+        const rows = structuredClone(store[cid] ?? []);
+        if (opts?.slowLoad === cid && stalls++ === 0) await new Promise<void>((r) => { releaseLoad = r; });
+        return rows;
+      }
       case "save_conversation": {
         const characterId = String(args?.characterId);
         const history = args?.history as ChatMessage[];
@@ -122,6 +164,7 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; withGrou
   vi.doMock("./api", () => ({
     invoke: fake,
     streamCommand: async (cmd: string, args?: Record<string, unknown>) => {
+      if (!live()) return undefined;
       // 记下每次上行的 history：占位有没有被喂回模型，只有从这里能看出来。
       const history = (args?.history as { role?: string; content?: string }[]) ?? [];
       streamed.push({ cmd, history: history.map((m) => `${m.role}:${m.content}`) });
@@ -158,6 +201,18 @@ const texts = (): string[] =>
 const multiBarShown = (): boolean => !q("#multi-bar").classList.contains("hidden");
 
 describe("main.ts 端到端：会话切换与消息游标", () => {
+  // 用例失败时可能走不到 `releaseLoad!()` 那一行，于是那次加载一直挂着；等下一个用例
+  // 已经 `resetModules` + 换过 `document.body` 之后它才继续跑，就会把上一份模块的渲染
+  // 结果写进别人的 DOM。表现是「改 A 处的代码，挂掉的却是根本不碰 A 的用例」——
+  // 实测遇到过，会让变异测试的结论整个不可信。所以这里无条件兜底放开并排干。
+  afterEach(async () => {
+    releaseHang?.();
+    releaseHang = null;
+    releaseLoad?.();
+    releaseLoad = null;
+    await flush(10);
+  });
+
   it("对照组：删除机器在这个测试台里确实通着", async () => {
     // 这条必须先绿。没有它，下一条「什么都没删」可能只是因为删除根本没接上——
     // 那样的绿是假绿，而这正是要证明的东西的反面。
@@ -377,6 +432,116 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await click("#send");
     await flush(20);
     expect(notified.length).toBeGreaterThan(0);
+  });
+
+  it("对照组：慢一拍的加载只要没过期，照样会落到界面上", async () => {
+    // 没有这条，下面两条「A 的历史没被画进来」可能只是因为那次慢加载**永远不落地**——
+    // 那样的绿证明不了守卫在起作用，只证明测试台把那条路堵死了。
+    await bootApp({ slowLoad: "b" });
+    expect(texts()).toEqual(["A1", "A2", "A3"]); // 启动自动进了 a（加载不卡）
+
+    (q('[data-char="b"]') as HTMLElement).click();
+    await flush(3);
+    expect(texts()).toEqual(["A1", "A2", "A3"]); // 还卡在 load_conversation 上，界面没动
+
+    releaseLoad!();
+    await flush(20);
+    expect(texts()).toEqual(["B1", "B2", "B3"]);
+    expect(q("#header-name").textContent).toContain("波乙");
+  });
+
+  it("切走之后才回来的历史必须丢掉：不许把 B 的消息画进 A 的窗口", async () => {
+    // 这是 P0「分支跨会话写坏数据」那次修的守卫，此前**一条用例都没压住**：
+    // `selectCharacter` 在 await 之后要再问一次「这次选择还是当前会话吗」，否则慢一拍
+    // 的加载结果会盖掉用户已经切过去的那个会话。而它的危险不止是显示错——`direct`
+    // 被换成 B 的数组之后，`character` 却是 A，下一次落盘就把 B 的历史写进 A 的文件。
+    await bootApp({ slowLoad: "b" });
+
+    (q('[data-char="b"]') as HTMLElement).click(); // b 的加载卡住
+    await flush(3);
+    await click('[data-char="a"]'); // 切回 a：a 的加载不卡，立刻落地
+    expect(texts()).toEqual(["A1", "A2", "A3"]);
+
+    releaseLoad!(); // 现在 b 的结果回来了，但它已经过期
+    await flush(20);
+    expect(texts()).toEqual(["A1", "A2", "A3"]);
+    expect(q("#header-name").textContent).toContain("阿甲");
+    // 数据判据：过期结果不许顺着 `direct` 流到落盘出口去
+    await click('[data-del="direct:1"]');
+    expect(store.a.map((m) => m.content)).toEqual(["A1", "A3"]);
+    expect(store.b.map((m) => m.content)).toEqual(["B1", "B2", "B3"]);
+  });
+
+  it("切走又切回同一个角色：过期的那次加载不许把已经删掉的消息带回来", async () => {
+    // 上一条只压住了守卫「至少有一半在起作用」。守卫两半是有分工的：
+    //   `character?.id!==cid`      —— 认「切去了别的会话」
+    //   `!session.isCurrent(...)`  —— 还认「同一个会话被重新进了一次」（epoch 变了）
+    // 走开又走回来时，前一半看到的两个 id 是相等的，只有 epoch 那半能认出过期。
+    // 实测：把 epoch 那半删掉、只留 id 那半，上面那条照绿——这条是专为它写的。
+    //
+    // 后果是真丢数据，不只是画面闪一下：过期结果里带着删除前的历史，它一落进
+    // `direct`，下一次落盘就把删掉的消息又写回文件。
+    await bootApp({ slowLoad: "b" });
+
+    (q('[data-char="b"]') as HTMLElement).click(); // 第一次进 b：后端已读到 B1/B2/B3，回程卡住
+    await flush(3);
+    await click('[data-char="a"]');
+    await click('[data-char="b"]'); // 第二次进 b：这次不卡（只卡第一次）
+    expect(texts()).toEqual(["B1", "B2", "B3"]);
+
+    await click('[data-del="direct:1"]'); // 删掉 B2 并落盘
+    expect(texts()).toEqual(["B1", "B3"]);
+    expect(store.b.map((m) => m.content)).toEqual(["B1", "B3"]);
+
+    releaseLoad!(); // 过期结果回来了，里面 B2 还在
+    await flush(20);
+    expect(texts()).toEqual(["B1", "B3"]);
+    expect(store.b.map((m) => m.content)).toEqual(["B1", "B3"]);
+  });
+
+  it("群聊那一侧的守卫是另一份拷贝，单独压一次", async () => {
+    // `selectGroup` 里那句守卫和 `selectCharacter` 里那句逐字一样，但它是**另一份**：
+    // 只删单聊那句、群聊那句留着，上面那条照绿；反过来也一样。这条卡的是群聊那份。
+    //
+    // 这里必须是**群→群**：跨种类切走时，过期那次调用收尾的 `renderSelectedHistory`
+    // 按当前模式取数组，于是即便 `groupHistory` 已经被旧结果盖掉，画面上也看不出来
+    // ——实测过，那样写的话把群聊守卫整句删掉测试仍然全绿，是条假判据。
+    await bootApp({ withGroup: true, slowGroupLoad: "g1" });
+    expect(texts()).toEqual(["A1", "A2", "A3"]); // 启动自动进了角色 a
+
+    (q('[data-group="g1"]') as HTMLElement).click(); // g1 的群历史卡住
+    await flush(3);
+    await click('[data-group="g2"]'); // 切到 g2：它不卡，立刻落地
+    expect(texts()).toEqual(["H1", "H2"]);
+
+    releaseLoad!(); // g1 的结果回来了，但已经过期
+    await flush(20);
+    expect(texts()).toEqual(["H1", "H2"]);
+    expect(q("#header-name").textContent).toContain("群俩");
+  });
+
+  it("切走又切回同一个群：过期的那次加载同样不许把已经删掉的消息带回来", async () => {
+    // 群聊那份守卫的两半和单聊一样有分工，而上一条只压住了「至少有一半在起作用」
+    // ——实测把 epoch 那半删掉、只留 `group?.id!==gid`，上一条照绿。这条补的是它。
+    //
+    // 两份拷贝各自都要压到，是因为下一步就要把 `selectCharacter`/`selectGroup` 并成
+    // 一个共用实现：合并之后这两条会同时压在**同一句**守卫上，谁少一条都看不出漏。
+    await bootApp({ withGroup: true, slowGroupLoad: "g1" });
+
+    (q('[data-group="g1"]') as HTMLElement).click(); // 第一次进 g1：后端已读到 7 条，回程卡住
+    await flush(3);
+    await click('[data-group="g2"]');
+    await click('[data-group="g1"]'); // 第二次进 g1：这次不卡
+    expect(texts()).toEqual(["G1", "G2", "G3", "G5", "G6"]);
+
+    await click('[data-del="group:1"]'); // 删掉 G2（数组下标 1）并落盘
+    expect(texts()).toEqual(["G1", "G3", "G5", "G6"]);
+    expect(groupStores.g1.some((m) => m.content === "G2")).toBe(false);
+
+    releaseLoad!(); // 过期结果回来了，里面 G2 还在
+    await flush(20);
+    expect(texts()).toEqual(["G1", "G3", "G5", "G6"]);
+    expect(groupStores.g1.some((m) => m.content === "G2")).toBe(false);
   });
 
   it("群聊渲染：占位消息跳过，且跳过的那条不参与「同一个人连着说」的折叠", async () => {
