@@ -3664,6 +3664,277 @@ mod command_tests {
         );
     }
 
+    /// 「级联清理有没有漏掉某个存储」此前只由逐个点名的断言押着：上面那条测试种 8 个存储、
+    /// 点名断言 8 次，覆盖面等于作者当时想起来的那份清单。而这个失效模式在本仓库真发生过
+    /// 两次——`c7a8faa`（提交说明里自己写着「删除级联清理」）之前 `delete_character` 只清
+    /// 2 个存储，记忆、资料、资料块、摘要、分支全成孤儿；那次补了 5 个，`af26225` 又回来
+    /// 补幸存群的 speaker 摘要那一路。所以这条测试换一种押法：删完之后**递归扫过数据目录里
+    /// 的每一个文件**，被删角色的 id 与被解散群的 id 一处都不许再出现。断言这一侧因此不再
+    /// 受清单约束——种进来的存储只要没清干净就会红，不需要有人记得为它补一句断言。
+    /// **这个仪器的边界写在这里，免得被当成万能的**：种夹具那一侧仍然受清单约束，
+    /// 新存储要是连种都没种，扫描自然也无从发现。
+    ///
+    /// 唯一放行的是幸存群的聊天历史：删角色后幸存群保留历史是产品决定（见 `delete_character`
+    /// 里那段注释），所以那一个文件只对角色 id 放行，且立刻用结构断言把它压住——解散群的
+    /// key 必须整条消失、被放行的那条消息必须真的还在，免得这个例外变成一张万能通行证。
+    #[test]
+    fn delete_character_leaves_no_trace_in_any_store() {
+        let env = test_env::scoped_data_dir("cmd-del-char-sweep");
+        let app = runtime::test_app();
+        let h = app.handle().clone();
+        fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
+        write_characters(
+            &h,
+            &[
+                fixture_character("doomed", "deepseek", 6000),
+                fixture_character("keeper", "deepseek", 6000),
+                fixture_character("bystander", "deepseek", 6000),
+            ],
+        )
+        .unwrap();
+        // next_speaker_id 与本文件其它四处夹具一致取 None。种成 Some("doomed") 会让下面的
+        // 扫描变红：级联只 retain 了 member_ids，没清这个指针。那是**留下的陈旧引用而不是
+        // 故障**——`intelligence.rs:916` 取用前先按 member_ids 过滤，指不到人就当没设——
+        // 所以这条测试不借机改行为，只把这个观察记进 CHANGELOG。
+        let group = |id: &str, members: &[&str]| GroupChat {
+            id: id.into(),
+            name: id.into(),
+            avatar: String::new(),
+            member_ids: members.iter().map(|m| m.to_string()).collect(),
+            auto_rounds: 1,
+            speaking_mode: "sequential".into(),
+            next_speaker_id: None,
+            shared_memory_enabled: true,
+            quieter: false,
+            natural_flow: false,
+        };
+        write_json(
+            &env.dir.join("groups.json"),
+            &vec![
+                group("lonely", &["doomed", "keeper"]),
+                group("crowd", &["doomed", "keeper", "bystander"]),
+            ],
+            "群聊",
+        )
+        .unwrap();
+        let mut convs: HashMap<String, Vec<ChatMessage>> = HashMap::new();
+        convs.insert("doomed".into(), vec![chat_msg("user", "只对他说过的话")]);
+        convs.insert("keeper".into(), vec![chat_msg("user", "留下来的人")]);
+        write_json(&env.dir.join("conversations.json"), &convs, "对话").unwrap();
+        let said = |gid: &str| GroupMessage {
+            id: format!("msg-{gid}"),
+            sender_type: "character".into(),
+            sender_id: Some("doomed".into()),
+            sender_name: "角色doomed".into(),
+            content: "我在这个群里说过话".into(),
+            ..Default::default()
+        };
+        let mut histories: HashMap<String, Vec<GroupMessage>> = HashMap::new();
+        histories.insert("lonely".into(), vec![said("lonely")]);
+        histories.insert("crowd".into(), vec![said("crowd")]);
+        write_json(
+            &env.dir.join("group_conversations.json"),
+            &histories,
+            "群聊对话",
+        )
+        .unwrap();
+        let summary = ConversationSummary {
+            summary: "摘要".into(),
+            summarized_messages: 1,
+            updated_at: 1,
+            polished_messages: 0,
+        };
+        let mut group_summaries: HashMap<String, ConversationSummary> = HashMap::new();
+        for key in [
+            "lonely:doomed",
+            "branch:g:lonely:br1:doomed",
+            "crowd:doomed",
+            "branch:g:crowd:br1:doomed",
+            "crowd:keeper",
+            "branch:g:crowd:br1:keeper",
+        ] {
+            group_summaries.insert(key.into(), summary.clone());
+        }
+        write_json(
+            &env.dir.join("group_summaries.json"),
+            &group_summaries,
+            "群聊摘要",
+        )
+        .unwrap();
+        let mut summaries: HashMap<String, ConversationSummary> = HashMap::new();
+        for key in [
+            "doomed",
+            "branch:d:doomed:br1",
+            "keeper",
+            "branch:d:keeper:br1",
+        ] {
+            summaries.insert(key.into(), summary.clone());
+        }
+        write_json(
+            &env.dir.join("conversation_summaries.json"),
+            &summaries,
+            "对话摘要",
+        )
+        .unwrap();
+        let branch = Branch {
+            id: "br1".into(),
+            label: "分叉".into(),
+            created_at: 1,
+            history: serde_json::json!([]),
+        };
+        let mut branches: HashMap<String, Vec<Branch>> = HashMap::new();
+        for key in ["d:doomed", "d:keeper", "g:lonely", "g:crowd"] {
+            branches.insert(key.into(), vec![branch.clone()]);
+        }
+        write_json(&env.dir.join("branches.json"), &branches, "会话分支").unwrap();
+        let memory = |id: &str, cid: Option<&str>, gid: Option<&str>| Memory {
+            id: id.into(),
+            scope: if gid.is_some() {
+                "group_shared".into()
+            } else {
+                "character_private".into()
+            },
+            character_id: cid.map(str::to_string),
+            group_id: gid.map(str::to_string),
+            kind: "user_fact".into(),
+            content: "一条记忆".into(),
+            confidence: 0.8,
+            importance: 0.6,
+            created_at: 1,
+            updated_at: 1,
+            archived: false,
+            source: "manual".into(),
+        };
+        write_json(
+            &env.dir.join("memories.json"),
+            &vec![
+                memory("mem-1", Some("doomed"), None),
+                memory("mem-2", Some("keeper"), None),
+                memory("mem-3", None, Some("lonely")),
+                memory("mem-4", None, Some("crowd")),
+            ],
+            "记忆",
+        )
+        .unwrap();
+        let doc = |id: &str, cid: &str, name: &str| KnowledgeDocument {
+            id: id.into(),
+            character_id: cid.into(),
+            name: name.into(),
+            source_type: "txt".into(),
+            created_at: 1,
+            chunk_count: 1,
+        };
+        write_json(
+            &env.dir.join("knowledge_documents.json"),
+            &vec![
+                doc("doc-1", "doomed", "资料一.txt"),
+                doc("doc-2", "keeper", "资料二.txt"),
+            ],
+            "资料文档",
+        )
+        .unwrap();
+        let chunk = |id: &str, doc_id: &str, cid: &str| KnowledgeChunk {
+            id: id.into(),
+            document_id: doc_id.into(),
+            character_id: cid.into(),
+            ordinal: 0,
+            text: "文本".into(),
+            vector: HashMap::new(),
+            dense: vec![],
+            vector_source: String::new(),
+        };
+        write_json(
+            &env.dir.join("knowledge_chunks.json"),
+            &vec![
+                chunk("chunk-1", "doc-1", "doomed"),
+                chunk("chunk-2", "doc-2", "keeper"),
+            ],
+            "向量索引",
+        )
+        .unwrap();
+
+        let remaining = delete_character(h.clone(), "doomed".into()).unwrap();
+        assert_eq!(
+            remaining.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["keeper", "bystander"]
+        );
+
+        fn scan(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+            for entry in fs::read_dir(dir).expect("读取测试数据目录失败") {
+                let p = entry.expect("读取测试目录项失败").path();
+                if p.is_dir() {
+                    scan(&p, out);
+                } else {
+                    let raw = fs::read(&p).expect("读取测试数据文件失败");
+                    out.push((p, String::from_utf8_lossy(&raw).into_owned()));
+                }
+            }
+        }
+        let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+        scan(&env.dir, &mut files);
+        // 仪器自检：夹具写下的每个文件都必须真被扫到，否则这条测试会静默地什么都没查
+        for expected in [
+            "characters.json",
+            "groups.json",
+            "conversations.json",
+            "group_conversations.json",
+            "group_summaries.json",
+            "conversation_summaries.json",
+            "branches.json",
+            "memories.json",
+            "knowledge_documents.json",
+            "knowledge_chunks.json",
+        ] {
+            assert!(
+                files.iter().any(|(p, _)| p.ends_with(expected)),
+                "仪器自检失败：没扫到 {expected}，扫描器或临时目录已经变了"
+            );
+        }
+
+        const HISTORY_KEEPS_AUTHOR: &str = "group_conversations.json";
+        for (p, body) in &files {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            // *.backup.json 是 atomic_write 的崩溃保护：写盘前先把**改动前**的内容拷一份
+            // （storage.rs:100-106），主文件解析失败时 read_json 靠它恢复。所以它按定义保留
+            // 删除前的数据，不算漏清。但也不给它白名单式的通行证——跳过一个备份时必须确认
+            // 它对应的主文件真的被扫过了，免得某个存储只以备份形态藏在这里躲开扫描。
+            if let Some(stem) = name.strip_suffix(".backup.json") {
+                let main = format!("{stem}.json");
+                assert!(
+                    files.iter().any(|(q, _)| q.ends_with(&main)),
+                    "{name} 只有备份没有主文件，跳过它就等于放过一个存储"
+                );
+                continue;
+            }
+            assert!(
+                !body.contains("lonely"),
+                "{} 里还留着被解散群的 id",
+                p.display()
+            );
+            if name != HISTORY_KEEPS_AUTHOR {
+                assert!(
+                    !body.contains("doomed"),
+                    "{} 里还留着被删角色的 id",
+                    p.display()
+                );
+            }
+        }
+        let histories: HashMap<String, Vec<GroupMessage>> =
+            read_json(&env.dir.join(HISTORY_KEEPS_AUTHOR));
+        let mut keys: Vec<&str> = histories.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["crowd"], "解散群的历史必须整条消失，只剩幸存群");
+        assert!(
+            histories["crowd"]
+                .iter()
+                .any(|m| m.sender_id.as_deref() == Some("doomed")),
+            "放行这一个文件的前提是那条消息真的还在，否则这个例外就成了万能通行证"
+        );
+    }
+
     #[test]
     fn delete_character_removes_two_person_group_and_stale_speaker_summaries() {
         let env = test_env::scoped_data_dir("cmd-del-char-group");
