@@ -791,6 +791,24 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     expect(branches["d:a"].length).toBe(1); // 那条分支还在
   });
 
+  it("确认框开着的时候切走又切回来了，确认之后照样不许删", async () => {
+    // 上一条其实拦不住「快照挪到 `confirmBox` 之后」这种改法——切走之后 `branchKey()` 就跟着
+    // 变了，而 `key` 始终是进函数时取的，光凭这一项就已经对不上。要把「快照必须在 `confirmBox`
+    // 之前取」真的钉住，得让会话身份**绕一圈回到原样**：key、mode、角色 id 全都跟当初一样，
+    // 只有 epoch 还记得中间走过一趟——而 epoch 恰恰是「之后再取」会取错的那一项。
+    await bootApp();
+    await click('[data-char="a"]');
+    await click('[data-branch="direct:1"]');
+    await flush(10);
+
+    await click('[data-branch-del="br-1"]');
+    await click('[data-char="b"]');
+    await click('[data-char="a"]');
+    await click("#confirm-ok");
+    await flush(20);
+    expect(branches["d:a"].length).toBe(1); // 那条分支还在
+  });
+
   it("返回主线慢了一拍：切走又切回、还重新加载了同一条分支，旧的那份主线也不许落地", async () => {
     // 这条特意绕开「切走会把 activeBranch 清空」这个顺带的保护：切回来之后又把同一条
     // 分支加载了一遍，`session.activeBranch?.id===branchId` 重新成立，此时只剩 epoch

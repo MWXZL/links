@@ -2,6 +2,16 @@
 
 ## 未发布
 
+- **分支那段守卫的六份手抄收成一个 `branchScope(key)`，行为逐字节没变**（`session.epoch` 在 `main.ts` 里 **13 处 → 3 处**，`branchSessionMatches(` **7 → 2**，`main.ts` 100,451 → 99,923 字节）。
+  - **等价性是逐字节证的**：189 行、**1,148,110 字节**的快照，7 条流程——单聊全流程（分出去→加载→在分支上发言→再开面板→返回主线→删除+确认）、群聊全流程、以及五条过期路径（`load_branch` / `list_branches` / 确认框开着时切走 / `create_branch` / 返回主线时切走又切回）——每个检查点 dump `body.innerHTML` 加输入框内容加假后端的全部落盘状态。**改前改后 sha256 完全相同（`36a90203…`），两侧各跑两遍确认自身可重放。**
+  - **第一遍跑出来的快照根本不稳，先修了这个才谈得上比对**：只写 `vi.useFakeTimers({ toFake: ["Date"] })` 是不够的——vitest 的假时钟默认停在**安装它的那一刻**的真实时间，于是两遍的长度一模一样（1,148,176）而 hash 不同。把 `now: 1_700_000_000_000` 钉死之后才稳。
+  - **三处不是机械替换，各自给了等价性论证**：① `deleteBranch` 的快照从 `await confirmBox(...)` **之后挪到了之前**——等价，因为凡是改 mode/角色 id/群 id 的路径（`beginSession`、`clearSession`）都同时把 epoch +1，两种取法在任何一种情况下给出的判断都相同；而 `kind` 只在 `if(!inScope())return;` 之后才被读到。② `forkFrom` 原来捕的 `kind` 是**形参**而不是 `session.mode`——`if(!key||session.mode!==kind)return;` 这条提前返回保证取快照时两者必然相等。③ `renderBranches` / `loadBranch` 里 `branchScope(key)` 放在 `nextBranchRender()` / `nextBranchLoad()` **之前**，维持原来的取值顺序（这两个序号自增并不碰 epoch/mode/id，顺序其实无关，但保持原样就不必论证）。
+  - **上一条里有一句话是错的，这次的变异测试把它推翻了**：上一条写「快照要是挪到 `confirmBox` 之后，那条用例会当场红」——**实测是绿的**。原因：切走之后 `branchKey()` 就跟着变了，而 `key` 始终是进函数时取的，`branchSessionMatches` 光凭这一项就已经对不上，两种取法给出同一个结论。真正能区分两者的是**切走又切回来**：key、mode、角色 id 全都回到原样，只有 epoch 还记得中间走过一趟。补了这条用例（+1），它是唯一杀掉「快照挪到 `confirmBox` 之后」的用例。
+  - **变异矩阵重跑 13 个，9 红 4 绿，六条路各有杀手**：六个 `inScope()` 分别换成恒真 → 全红；`loadBranch` 成功后不关面板、分支标签用 `index` 而不是条数 → 红。新加的两个变异专打这次的改法：**去掉 `branchScope` 里的 `epoch===session.epoch` 一项 → 红**（此前这个洞是**分散**的：六份手抄里单去掉 epoch 有四处是绿的，现在只有一处，而且被压住了）；把快照挪到 `confirmBox` 之后 → 红（靠上面新补的那条）。
+  - **三个 survivor 照旧记着，不硬造用例**：`loadBranch` 的 `loadSeq===session.branchLoadSeq`、`renderBranches` 的 `renderSeq===session.branchRenderSeq`（都要「同一会话上两次异步叠在一起、且中间数据发生变化」才看得出差别），以及 `branchScope` 里 `branchSessionMatches(...)` 那半——论证上它对 epoch 是冗余的（凡是改身份的路径都 +1 epoch），但这个论证依赖「没有别处直接给 mode/characterId/groupId 赋值」这个**没人押着的不变量**，所以不删。
+  - **门禁第 47 条，而且这条检查本身也被变异过**：它钉住「`branchScope` 只有一处定义、六个调用点、`branchSessionMatches` 只剩两处、六个函数体内不许再出现 `session.epoch`，并且 `deleteBranch` 里 `branchScope(` 的位置必须早于 `confirmBox(`」。四种结构性回退——快照挪到 `confirmBox` 之后、某个函数把守卫抄回自己身上、`branchScope` 去掉 epoch 一项、去掉会话身份一项——**都让它变红**，原样通过。
+  - **计量**：测试 116 → 117，结构检查 46 → 47，`npm run verify:all` EXIT=0。
+
 - **会话分支那六个函数第一次有了行为用例（+7 条），并且每一条都用变异证明过它真能抓住东西**（只动 `main.e2e.test.ts`，`main.ts` 一个字节没改，`git diff --exit-code` 验过）。
   - **为什么是它**：`openBranches` / `renderBranches` / `loadBranch` / `forkFrom` / `deleteBranch` / `backToMainlineAndLoad` 这一族，按同改矩阵是 `main.ts` 里最紧的一组——`deleteBranch`、`backToMainlineAndLoad`、`loadBranch`、`forkFrom` **各改过 4 次，六对两两 P(同改)=1.00**，逐字重复最高一对 **211 token / 占较短者 69%**；而那句「结果回来时还是不是原来那个会话」被**手写了六遍**（`const current=()=>epoch===session.epoch&&branchSessionMatches(key,kind,characterId,groupId);`，其中两处逐字相同）。这六个函数此前**一条行为用例都没有**。下一步要把那六遍收成一处，所以先补网。
   - **假后端照着 `lib.rs` 写了分支那五个命令**（`list_branches` / `load_branch` / `create_branch` / `delete_branch` / `update_branch`），包括「找不到该分支」「找不到会话分支」这两句错误文案——`loadBranch` 与 `deleteBranch` 的 catch 分支只有靠真的抛出来才走得到。分支 id 在假后端里是递增序号（`br-1`…）而不是真后端那种 `br-{时间戳}-{随机}`：下一步要拿 DOM 快照逐字节比对，id 里带时间戳就没法比。
@@ -10,7 +20,7 @@
     - **全流程**（从第 2 条消息分出去 → 面板列出「分支 3 条 / 2 条消息」→ 加载它 → 再开面板显示「当前在分支」且这条不给「加载」按钮 → 返回主线 → 删除 + 确认）：删掉 `loadBranch` 里那句关面板 → 红；把标签里的 `arr.length` 换成 `index` → 红。顺带钉住一处容易被当成 bug 改掉的既有行为：**标签数的是分叉时的总条数（3），带走的是前 2 条**。
     - **分支加载慢一拍就切走**：`load_branch` 卡住时切到别的角色，那份历史不许画进新会话。
     - **分支加载慢一拍、人却把这个角色删了**：这条走 `clearSession()`，它只加 epoch、不碰 `branchLoadSeq`——所以 `loadSeq===session.branchLoadSeq` 在这条路上不设防，把 `epoch&&branchSessionMatches(...)` 整段换成 `true` → 红，**只有这一条抓得到**。会话已经空了、`renderHistory()` 开头就 `empty();return`，画面看不出差别，看得出差别的是那句提示：角色都删了还冒出「已加载分支」。
-    - **删分支的确认框开着时切走了会话**：`deleteBranch` 的守卫是在 `await confirmBox(...)` **之前**取的快照，所以点「确定」时它认得出会话已经不是原来那个 → 不删。把那段守卫换成 `true` → 红。**下一步动刀时这条最要紧：快照要是挪到 `confirmBox` 之后，这条会当场红。**
+    - **删分支的确认框开着时切走了会话**：`deleteBranch` 的守卫是在 `await confirmBox(...)` **之前**取的快照，所以点「确定」时它认得出会话已经不是原来那个 → 不删。把那段守卫换成 `true` → 红。（这里原先还写了一句「快照要是挪到 `confirmBox` 之后，这条会当场红」——**下一条的变异测试证明那句是错的，实测绿**：光是切走，拦住它的是更早取的那个 `key`。要钉住快照的位置，得让会话身份绕一圈回到原样，见下一条。）
     - **返回主线慢一拍**：切走又切回、还重新加载了**同一条**分支，让 `session.activeBranch?.id===branchId` 重新成立，于是只剩 epoch 拦得住那份迟到的主线。这是唯一一条**单独去掉 `epoch===session.epoch&&` 就红**的用例。
     - **分支建到一半人就切走了**：`create_branch` 卡住时切走，分支照样建出来（不回滚），但面板不许弹在新会话上、提示也不许冒出来。`forkFrom` 的守卫只管这两件事，不这么造就看不见它。
     - **分支列表慢一拍**：`list_branches` 卡住时切走，列表不许画进新会话的面板（`renderBranches` 的守卫），面板还要自己收掉（`openBranches` 末尾那句反过来写的同一个判断）。两个变异各自被这一条抓住。
