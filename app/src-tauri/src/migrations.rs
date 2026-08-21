@@ -8,9 +8,11 @@
 //! `ensure_example_character` 里的示例 marker）。这里把“需要一次性、按版本推进”的迁移
 //! 收拢；仍然幂等的就地逻辑（示例角色 seed、secrets 注水）保留在原处，二者不冲突。
 
-use crate::models::{AiProvider, Character};
+use crate::models::{
+    AiProvider, Character, DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_MODEL, DEEPSEEK_LEGACY_CHAT_URL,
+};
+use crate::runtime::AppHandle;
 use crate::storage::{data_path, read_json, read_json_checked, write_json};
-use crate::{AppHandle, DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_MODEL, DEEPSEEK_LEGACY_CHAT_URL};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -319,7 +321,7 @@ mod tests {
     #[test]
     fn v2_to_v3_migrates_once_and_allows_manual_model_rollback() {
         let env = crate::storage::test_env::scoped_data_dir("mig-deepseek-v3");
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let h = app.handle();
         fs::write(env.dir.join("data_version.json"), "{\"version\":2}").unwrap();
         write_json(
@@ -364,7 +366,7 @@ mod tests {
     #[test]
     fn v2_to_v3_advances_without_touching_custom_proxy() {
         let env = crate::storage::test_env::scoped_data_dir("mig-deepseek-proxy");
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let h = app.handle();
         fs::write(env.dir.join("data_version.json"), "{\"version\":2}").unwrap();
         write_json(
@@ -420,7 +422,7 @@ mod tests {
     #[test]
     fn legacy_data_runs_full_chain_and_lands_on_latest() {
         let env = crate::storage::test_env::scoped_data_dir("mig-legacy");
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let h = app.handle();
         // 旧版数据目录：有核心数据文件（非全新安装）、残留 tmp、明文 key 文件，无版本文件。
         fs::write(env.dir.join("ai_providers.json"), "[]").unwrap();
@@ -458,7 +460,7 @@ mod tests {
     #[test]
     fn fresh_install_skips_history_steps_entirely() {
         let env = crate::storage::test_env::scoped_data_dir("mig-fresh");
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let h = app.handle();
         // 全新目录（无任何核心数据文件）：即使有 tmp 文件也不该跑历史步骤，直接落最新版本。
         fs::write(env.dir.join("stale.tmp"), "x").unwrap();
@@ -475,7 +477,7 @@ mod tests {
     #[test]
     fn recorded_version_resumes_from_midway_not_from_zero() {
         let env = crate::storage::test_env::scoped_data_dir("mig-midway");
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let h = app.handle();
         // 数据已在 v1：v0 的 tmp 清理不应重跑，只补 v1->v2 的 key 迁移。
         fs::write(env.dir.join("ai_providers.json"), "[]").unwrap();
@@ -538,7 +540,7 @@ mod tests {
     #[test]
     fn v3_to_v4_relaxes_seeded_personas_without_touching_custom_ones() {
         let env = crate::storage::test_env::scoped_data_dir("mig-language-v4");
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let h = app.handle();
         fs::write(env.dir.join("data_version.json"), "{\"version\":3}").unwrap();
         let mut seeded = character("peter", "deepseek", "deepseek-v4-flash");

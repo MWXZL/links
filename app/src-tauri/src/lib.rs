@@ -6,40 +6,22 @@ mod ai;
 mod intelligence;
 mod migrations;
 mod models;
+mod runtime;
 mod secrets;
 mod storage;
 
 use ai::{complete_once, fetch_embeddings, stream_completion, test_connection, AppState};
 use intelligence::*;
 use models::*;
+use runtime::AppHandle;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use storage::*;
 use tauri::State;
 
-/// 生产构建即 Wry 句柄（与历史行为完全一致）；测试编译换成 MockRuntime，
-/// 让单测能构造真实 AppHandle 驱动命令层。发布二进制不含任何 mock 代码。
-#[cfg(not(test))]
-pub type AppHandle = tauri::AppHandle<tauri::Wry>;
-#[cfg(test)]
-pub type AppHandle = tauri::AppHandle<tauri::test::MockRuntime>;
-
-/// 测试专用：构造带 AppState 的 MockRuntime 应用，配合 `storage::test_env`
-/// 的数据目录改道即可在临时目录里驱动真实命令函数。
-#[cfg(test)]
-pub(crate) fn test_app() -> tauri::App<tauri::test::MockRuntime> {
-    tauri::test::mock_builder()
-        .manage(AppState::default())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("构建 mock 应用失败")
-}
-
 const EXAMPLE_CHARACTERS_JSON: &str = include_str!("../../characters/examples.json");
 const EXAMPLE_SEED_MARKER: &str = "example_characters_v4.seeded";
 const RETIRED_EXAMPLE_IDS: &[&str] = &["example-zhao-tiezui", "example-xiaoman"];
-pub(crate) const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
-pub(crate) const DEEPSEEK_LEGACY_CHAT_URL: &str = "https://api.deepseek.com/chat/completions";
-pub(crate) const DEEPSEEK_DEFAULT_MODEL: &str = "deepseek-v4-flash";
 fn path(app: &AppHandle, name: &str) -> Result<std::path::PathBuf, String> {
     data_path(app, name)
 }
@@ -2890,7 +2872,7 @@ mod tests {
     #[test]
     fn write_chunks_next_read_is_fresh_at_identical_size() {
         let env = crate::storage::test_env::scoped_data_dir("write-chunks-fresh");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         let p = path(&h, "knowledge_chunks.json").unwrap();
         assert!(p.starts_with(&env.dir), "测试写到了 scoped 数据目录外");
@@ -3143,7 +3125,7 @@ mod command_tests {
     #[test]
     fn send_message_summary_anchor_lifecycle() {
         let env = test_env::scoped_data_dir("cmd-summary");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         test_runtime().block_on(async {
             let addr = spawn_chat_server().await;
@@ -3236,7 +3218,7 @@ mod command_tests {
     #[test]
     fn branch_summary_isolated_from_main_and_deleted_without_prefix_collisions() {
         let env = test_env::scoped_data_dir("cmd-branch-summary");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         test_runtime().block_on(async {
             let addr = spawn_chat_server().await;
@@ -3352,7 +3334,7 @@ mod command_tests {
     #[test]
     fn clear_group_conversation_drops_only_that_groups_summaries() {
         let env = test_env::scoped_data_dir("cmd-group-clear");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         let mut summaries: HashMap<String, ConversationSummary> = HashMap::new();
         for key in ["g1:a", "g1:b", "branch:g:g1:br:a", "g2:a"] {
@@ -3416,7 +3398,7 @@ mod command_tests {
     #[test]
     fn delete_group_cascades_history_branches_summaries_and_memories() {
         let env = test_env::scoped_data_dir("cmd-group-delete");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         let group = |id: &str| GroupChat {
             id: id.into(),
@@ -3521,7 +3503,7 @@ mod command_tests {
     #[test]
     fn delete_character_cascades_all_owned_data() {
         let env = test_env::scoped_data_dir("cmd-del-char");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
         write_characters(
@@ -3678,7 +3660,7 @@ mod command_tests {
     #[test]
     fn delete_character_removes_two_person_group_and_stale_speaker_summaries() {
         let env = test_env::scoped_data_dir("cmd-del-char-group");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
         write_characters(
@@ -3835,7 +3817,7 @@ mod command_tests {
     #[test]
     fn character_card_roundtrips_only_private_memories_with_new_ids() {
         let env = test_env::scoped_data_dir("cmd-card-memory");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
         write_characters(
@@ -3913,7 +3895,7 @@ mod command_tests {
     #[test]
     fn character_card_import_accepts_legacy_bare_character() {
         let env = test_env::scoped_data_dir("cmd-card-legacy");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
         write_characters(&h, &[]).unwrap();
@@ -3933,7 +3915,7 @@ mod command_tests {
     #[test]
     fn ensure_providers_moves_plaintext_keys_into_secrets() {
         let env = test_env::scoped_data_dir("cmd-plainkey");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         // 老版本数据：ai_providers.json 里带明文 key。
         fs::write(
@@ -3968,7 +3950,7 @@ mod command_tests {
     #[test]
     fn provider_save_preserves_blank_key_and_clears_only_when_requested() {
         let _env = test_env::scoped_data_dir("cmd-provider-key-state");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         write_providers_json(
             &h,
@@ -4014,7 +3996,7 @@ mod command_tests {
     #[test]
     fn read_characters_preserves_explicit_model_choices() {
         let env = test_env::scoped_data_dir("cmd-deepseek-model-choice");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
         let mut legacy = fixture_character("legacy", "deepseek", 6000);
@@ -4041,7 +4023,7 @@ mod command_tests {
     #[test]
     fn example_characters_seed_once_and_respect_deletion() {
         let env = test_env::scoped_data_dir("cmd-seed");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         // 预置一个退役示例，验证升级时被清理。
         write_json(
@@ -4070,7 +4052,7 @@ mod command_tests {
     #[test]
     fn group_repetition_guard_blocks_only_self_repeats() {
         let env = test_env::scoped_data_dir("cmd-group-echo");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         test_runtime().block_on(async {
             let addr = spawn_chat_server().await; // 固定回复「好的」，天然构成复读
@@ -4177,7 +4159,7 @@ mod command_tests {
     #[test]
     fn consolidate_merges_paraphrase_only_when_model_judges() {
         let env = test_env::scoped_data_dir("cmd-consolidate-judge");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
         write_characters(&h, &[fixture_character("c1", "mock", 6000)]).unwrap();
@@ -4262,7 +4244,7 @@ mod command_tests {
     #[test]
     fn consolidate_survives_unparsable_judge_reply() {
         let env = test_env::scoped_data_dir("cmd-consolidate-garbage");
-        let app = crate::test_app();
+        let app = runtime::test_app();
         let h = app.handle().clone();
         fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
         write_characters(&h, &[fixture_character("c1", "mock", 6000)]).unwrap();

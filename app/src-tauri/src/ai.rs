@@ -1,5 +1,5 @@
 use crate::models::{AiProvider, ProviderTestResult, StreamChunk, StreamDone};
-use crate::AppHandle;
+use crate::runtime::AppHandle;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::future::Future;
@@ -848,7 +848,7 @@ mod tests {
         dones: Arc<Mutex<Vec<String>>>,
     }
 
-    fn tap_stream_events(handle: &crate::AppHandle) -> EventTap {
+    fn tap_stream_events(handle: &crate::runtime::AppHandle) -> EventTap {
         use tauri::Listener;
         let deltas: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let dones: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -898,7 +898,7 @@ mod tests {
 
     #[test]
     fn stream_completion_reassembles_fragmented_sse_over_real_network() {
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let handle = app.handle().clone();
         let tap = tap_stream_events(&handle);
         let state = AppState::default();
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn cancel_mid_stream_returns_partial_output_promptly() {
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let handle = app.handle().clone();
         let tap = tap_stream_events(&handle);
         let state = AppState::default();
@@ -973,7 +973,7 @@ mod tests {
 
     #[test]
     fn cancel_while_waiting_for_response_headers_returns_promptly() {
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let handle = app.handle().clone();
         let tap = tap_stream_events(&handle);
         let state = AppState::default();
@@ -1011,7 +1011,7 @@ mod tests {
 
     #[test]
     fn cancel_while_waiting_for_non_sse_body_returns_promptly() {
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let handle = app.handle().clone();
         let tap = tap_stream_events(&handle);
         let state = AppState::default();
@@ -1042,7 +1042,7 @@ mod tests {
 
     #[test]
     fn silent_stream_hits_idle_timeout() {
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let handle = app.handle().clone();
         let err = test_runtime().block_on(async {
             let script = vec![(0, sse_line("开头"))];
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn non_sse_response_falls_back_to_single_chunk() {
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let handle = app.handle().clone();
         let tap = tap_stream_events(&handle);
         let state = AppState::default();
@@ -1100,7 +1100,7 @@ mod tests {
 
     #[test]
     fn http_error_status_maps_to_friendly_message() {
-        let app = crate::test_app();
+        let app = crate::runtime::test_app();
         let handle = app.handle().clone();
         let state = AppState::default();
         let err = test_runtime().block_on(async {

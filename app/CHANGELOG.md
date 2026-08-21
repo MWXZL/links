@@ -2,6 +2,12 @@
 
 ## 未发布
 
+- **四个叶子模块不再反向依赖 4300 行的命令层**（新增 `src-tauri/src/runtime.rs`，20 行）：编译目标别名 `AppHandle` 与测试外壳 `test_app()` 原先长在 crate 根（`lib.rs`）上，于是 storage / secrets / ai / migrations 都要 `use crate::AppHandle`——被依赖的那一头正好是全仓最大的文件。顺带把三个 `DEEPSEEK_*` 常量搬到 `models.rs` 里 `AiProvider` 旁边（`default_providers()` 与 v3→v4 迁移共用同一份，各写一份就会出现「新装用新模型、老数据迁到旧模型」这类分叉）。等价重构，无行为改变，Rust 测试仍 **129** 全绿。
+  - **量的是依赖方向本身**：搬之前 4 个模块共 **18 处**指向 crate 根（ai 9、migrations 7、secrets 1、storage 1）；搬之后 `src-tauri/src/` 下 `crate::AppHandle` / `crate::test_app` / `crate::DEEPSEEK_` 出现 **0 次**（唯一一处字面命中是 `runtime.rs` 自己文档注释里那段历史说明）。现在的模块依赖表：`models` → 无；`runtime` → `ai`（仅测试构建，见下）；`storage` → `runtime`；`secrets` → `runtime`/`storage`；`ai` → `models`/`runtime`；`intelligence` → `models`/`storage`；`migrations` → `models`/`runtime`/`secrets`/`storage`。**没有一个模块指向 crate 根。**
+  - **说清楚它没做到什么**：这次搬家**没有解开任何耦合**——四个模块照样依赖同一个共享定义，只是那个定义所在的文件从 4300 行变成 20 行。它的价值是把「以后要把 54 个命令拆成子模块」这件事的前提准备好（拆的时候不必再把根上的别名一起搬），不是本身就省了什么。别把它当成 `lib.rs` 变小了的证据：`lib.rs` 4321 → **4360** 行，是**变长**的（`write_chunks` 那条带了新测试）。
+  - **`runtime` 与 `ai` 在测试构建下互相引用**（`test_app()` 里要 `manage(ai::AppState::default())`，Rust 允许模块成环）。生产构建里这个函数被 `#[cfg(test)]` 整个去掉，`runtime.rs` 只剩一行类型别名、不依赖 crate 里任何东西。这条边界写在 `runtime.rs` 文档注释里，免得日后被当成漏改的。
+  - 门禁：特性检查 37 → **38**，钉住「六个模块里不得再出现指向 crate 根的 `AppHandle`/`test_app`/`DEEPSEEK_`」「生产别名必须在 runtime.rs」「`lib.rs` 里不得再有别名、`test_app` 或 `DEEPSEEK_` 常量」。7 个变异全被抓到——**其中一个是第一版检查漏掉的**：把 migrations 改回 `use crate::{AppHandle, DEEPSEEK_BASE_URL, ...}`（**这正是改动前的原样式**）时第一版仍然绿，因为正则只认 `crate::AppHandle` 这种直接路径、不认花括号组合导入。也就是说第一版检查会放行一次直接回退。补上组合导入那一条后，单行与 rustfmt 多行两种写法都会变红。
+
 - **资料块（向量索引）收敛成唯一写入口 `write_chunks`**（`lib.rs`）：「写盘」与「失效检索热路径缓存」这两句原先在 5 处各写一遍，少写一句既不编译错也不会让门禁变红。等价重构，无行为改变。
   - **先量了再说，量出来的是个否证**：这处重复今天在本机**不会**出错。缓存按 mtime+大小判定，连续两次**等长**改写（136 → 136 字节，最容易骗过这条判据的情形）实测 3/3 都拿到了不同的 mtime，缓存自己就失效了；把 `invalidate_chunk_cache()` 从 `write_chunks` 里删掉，新测试照样通过。所以这条不是「修了一个正在发生的 bug」，而是「移掉一个失败模式」——说清楚，免得日后被当成修 bug 的证据引用。
   - 它在什么环境下会真出错，也说清楚边界：便携模式的数据目录可能落在 FAT32（时间戳粒度 2 秒）或 exFAT（10 毫秒）的 U 盘上，那里同一粒度内的等长改写会继续用旧向量。这一条是**按文件系统规格推的**，手上没有 FAT 卷可量，没当成已验证的事实写。

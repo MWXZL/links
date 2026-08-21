@@ -4,8 +4,8 @@
 //! Linux Secret Service），不可用时回退到数据目录。便携模式始终使用可随目录迁移的
 //! `secrets.dat`，以轻量混淆保存。Key 永远不写入 `ai_providers.json`。
 
+use crate::runtime::AppHandle;
 use crate::storage::{config_dir, is_portable, read_json, write_json};
-use crate::AppHandle;
 use std::collections::HashMap;
 
 const SERVICE: &str = "CharacterTheater";

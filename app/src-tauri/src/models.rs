@@ -26,6 +26,13 @@ pub fn default_confidence() -> f32 {
     0.8
 }
 
+/// DeepSeek 的默认接入点与默认模型。放在 models 里是因为它们是 `AiProvider`
+/// 这条内置预设的字段值，`default_providers()` 与 v3→v4 迁移都要用同一份，
+/// 各写一份就会出现「新装用新模型、老数据迁到旧模型」这类分叉。
+pub(crate) const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
+pub(crate) const DEEPSEEK_LEGACY_CHAT_URL: &str = "https://api.deepseek.com/chat/completions";
+pub(crate) const DEEPSEEK_DEFAULT_MODEL: &str = "deepseek-v4-flash";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Character {
     pub id: String,
