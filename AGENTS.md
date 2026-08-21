@@ -16,6 +16,7 @@
 - 前端入口：`app/src/main.ts`
 - 会话状态：`app/src/session.ts` + `session.test.ts`（epoch 守卫 + 一切指向「当前会话某条消息」的游标；这些游标**不要**再放回 `main.ts` 的模块级全局，它们存的是下标，切会话必须一起清零）
 - 领域纯函数：`app/src/domain.ts` + `domain.test.ts`
+- 气泡标记：`app/src/ui/bubble.ts` + `bubble.test.ts`（消息 `<article>` 与全部 `data-*` 的**唯一产地**；新增按钮要同时登记进 `bubble.test.ts` 的 `registered` 表并在 `main.ts` 委派器里接上处理器，否则门禁变红——少一边不会编译错，按钮只是点了没反应。本模块不得 import `session`，环境依赖一律走 `BubbleEnv` 参数）
 - DOM 工具：`app/src/ui/dom.ts`
 - Tauri 命令：`app/src-tauri/src/lib.rs`
 - 流式网络：`app/src-tauri/src/ai.rs`
