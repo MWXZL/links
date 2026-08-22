@@ -2965,6 +2965,123 @@ mod command_tests {
         }
     }
 
+    /// 全部角色的历史存在同一个 `conversations.json` 里，所以每存一条消息走的都是
+    /// 「读整份 → 换掉其中一个键 → 整份写回」。这条路上有三种坏法，一种都不编译错、
+    /// 也不动任何被门禁 grep 的字面量，只会安静地丢数据；2026-08-22 拿变异量过，
+    /// 此前的 139 项测试三条全绿：
+    ///   ① 存盘时不读旧文件 → 别的角色的历史整体消失；
+    ///   ② `insert` 换成 `entry().or_insert()` → 同一角色第二次存盘静默失效；
+    ///   ③ 取历史时不按 id 取而是「返回某一个」→ 角色少的时候看起来还是对的。
+    /// 三个角色各给一句不同的话，是为了让 ③ 必然红：那种坏法下三次读回的是同一份，
+    /// 三条断言至少两条对不上，不存在碰巧全过的运气。
+    #[test]
+    fn conversations_share_one_file_so_saves_must_not_clobber_others() {
+        let env = test_env::scoped_data_dir("cmd-conv-isolation");
+        let app = runtime::test_app();
+        let h = app.handle().clone();
+
+        save_conversation(h.clone(), "a".into(), vec![chat_msg("user", "甲的第一句")]).unwrap();
+        save_conversation(h.clone(), "b".into(), vec![chat_msg("user", "乙的第一句")]).unwrap();
+        save_conversation(h.clone(), "c".into(), vec![chat_msg("user", "丙的第一句")]).unwrap();
+        // 第二次存甲：读整份、换掉 a、写回。乙丙必须原样留着。
+        save_conversation(
+            h.clone(),
+            "a".into(),
+            vec![
+                chat_msg("user", "甲的第一句"),
+                chat_msg("assistant", "甲的第二句"),
+            ],
+        )
+        .unwrap();
+
+        let content = |cid: &str| -> Vec<String> {
+            load_conversation(h.clone(), cid.into())
+                .into_iter()
+                .map(|m| m.content)
+                .collect()
+        };
+        assert_eq!(
+            content("a"),
+            vec!["甲的第一句".to_string(), "甲的第二句".to_string()],
+            "第二次存盘必须真的落盘"
+        );
+        assert_eq!(content("b"), vec!["乙的第一句".to_string()], "存甲不许动乙");
+        assert_eq!(content("c"), vec!["丙的第一句".to_string()], "存甲不许动丙");
+
+        // 直接看磁盘：三个键在同一个文件里，且没有多出第四个。
+        let on_disk: HashMap<String, Vec<ChatMessage>> =
+            read_json(&env.dir.join("conversations.json"));
+        let mut keys: Vec<&str> = on_disk.keys().map(|k| k.as_str()).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["a", "b", "c"]);
+    }
+
+    /// 群聊那半边是同一个形状（`group_conversations.json` 一个文件装全部群），
+    /// 于是同样的三种坏法在这边也成立——量过，上面那条用例接不住群这一路（它只碰单聊命令），
+    /// 而在补这条之前，「存一个群把别的群整体写没」和「第二次存盘静默失效」两个变异都是全绿。
+    #[test]
+    fn group_conversations_share_one_file_so_saves_must_not_clobber_others() {
+        let env = test_env::scoped_data_dir("cmd-group-conv-isolation");
+        let app = runtime::test_app();
+        let h = app.handle().clone();
+        let said = |gid: &str| GroupMessage {
+            id: format!("m-{gid}"),
+            sender_type: "user".into(),
+            sender_name: "我".into(),
+            content: format!("{gid} 群里的第一句"),
+            ..Default::default()
+        };
+
+        for gid in ["g1", "g2", "g3"] {
+            save_group_conversation(h.clone(), gid.into(), vec![said(gid)]).unwrap();
+        }
+        // 第二次存 g1：读整份、换掉 g1、写回。g2/g3 必须原样留着。
+        save_group_conversation(
+            h.clone(),
+            "g1".into(),
+            vec![
+                said("g1"),
+                GroupMessage {
+                    id: "m-g1-2".into(),
+                    sender_type: "character".into(),
+                    sender_name: "甲".into(),
+                    content: "g1 群里的第二句".into(),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+
+        let content = |gid: &str| -> Vec<String> {
+            load_group_conversation(h.clone(), gid.into())
+                .unwrap()
+                .into_iter()
+                .map(|m| m.content)
+                .collect()
+        };
+        assert_eq!(
+            content("g1"),
+            vec!["g1 群里的第一句".to_string(), "g1 群里的第二句".to_string()],
+            "第二次存盘必须真的落盘"
+        );
+        assert_eq!(
+            content("g2"),
+            vec!["g2 群里的第一句".to_string()],
+            "存 g1 不许动 g2"
+        );
+        assert_eq!(
+            content("g3"),
+            vec!["g3 群里的第一句".to_string()],
+            "存 g1 不许动 g3"
+        );
+
+        let on_disk: HashMap<String, Vec<GroupMessage>> =
+            read_json(&env.dir.join("group_conversations.json"));
+        let mut keys: Vec<&str> = on_disk.keys().map(|k| k.as_str()).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["g1", "g2", "g3"]);
+    }
+
     #[test]
     fn role_selected_planning_inherits_latest_role_handoff() {
         let history = vec![

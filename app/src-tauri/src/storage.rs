@@ -405,6 +405,48 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// `read_json_checked` 存在的唯一理由是：文件**在**、但读不出来（被别的程序占用、
+    /// 权限没了）时必须报错，而不是拿默认值继续。读-改-写路径上拿到默认值等于把这个
+    /// 文件里其他记录整体写没，而同一次写入还会把 `.backup.json` 一起滚掉——两份同时消失。
+    /// 制造「`exists()` 为真、`read_to_string` 失败」的办法是拿一个同名**目录**顶替文件
+    /// （Windows 上 `File::open` 开目录直接被拒，类 Unix 上读会 EISDIR），跨平台且不需要文件锁。
+    /// 三条路一起押：不存在→默认值（首次运行走这条）、读不出来→报错、内容坏掉→用备份恢复。
+    /// 中间那条 2026-08-22 量过：换成「读不出来也退回默认值」，此前 139 项测试全绿。
+    #[test]
+    fn read_json_checked_refuses_to_fall_back_to_defaults_when_unreadable() {
+        let dir = std::env::temp_dir().join(format!("ct-rjc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let fresh: Result<Vec<String>, String> = read_json_checked(&dir.join("missing.json"));
+        assert_eq!(
+            fresh.expect("文件不存在是首次运行的正常情形"),
+            Vec::<String>::new()
+        );
+
+        let blocked = dir.join("conversations.json");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(blocked.exists(), "顶替物必须让 exists() 为真");
+        let unreadable: Result<std::collections::HashMap<String, Vec<String>>, String> =
+            read_json_checked(&blocked);
+        assert!(
+            unreadable.is_err(),
+            "文件在但读不出来时必须报错，不许拿默认值回写"
+        );
+
+        let corrupt = dir.join("data.json");
+        write_json(&corrupt, &vec!["旧的".to_string()], "t").unwrap();
+        write_json(&corrupt, &vec!["新的".to_string()], "t").unwrap();
+        fs::write(&corrupt, "{坏了").unwrap();
+        let recovered: Result<Vec<String>, String> = read_json_checked(&corrupt);
+        assert_eq!(
+            recovered.expect("内容坏掉是另一回事：那一路有 .backup.json 兜底"),
+            vec!["旧的".to_string()]
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn backup_restore_roundtrips() {
         let dir = std::env::temp_dir().join(format!("ct-backup-{}", std::process::id()));
