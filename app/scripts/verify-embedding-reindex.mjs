@@ -4,7 +4,7 @@
 //
 // 用法（Key 只从环境变量读，不落盘、不入库、不打印）：
 //   node scripts/acceptance-harness.cjs --dir <隔离目录> --phase full --keep   # 先拉起真身
-//   FLOW_EMBED_KEY=... node scripts/verify-embedding-reindex.cjs --port 9241 [--model BAAI/bge-m3]
+//   FLOW_EMBED_KEY=... node scripts/verify-embedding-reindex.mjs --port 9241 [--model BAAI/bge-m3]
 //
 // 为什么用跨语言查询：本地回退向量是字符 n-gram，中文资料 + 英文查询的字符交集为空，
 // 余弦恒为 0（低于 `retrieve_hybrid` 里本地路径的 0.03 阈值，一条都不返回）。同一个查询
@@ -13,14 +13,13 @@
 //
 // 针位置刻意跨过 `texts.chunks(64)` 的批次边界（第 5/63/64/65/100 块）：如果分批取回的
 // 向量与块的对应关系错位，跨批的针就检索不到自己，而总数 N 依然正确。
-const fs = require("fs");
-const path = require("path");
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createSession, delay, makeReporter, parseFlags } from "./lib/cdp.mjs";
 
-const argv = process.argv.slice(2);
-const arg = (n, d) => {
-  const i = argv.indexOf(`--${n}`);
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : d;
-};
+const here = path.dirname(fileURLToPath(import.meta.url));
+const arg = parseFlags();
 const port = Number(arg("port", "9241"));
 const MODEL = arg("model", "BAAI/bge-m3");
 const CHAT_URL = arg("url", "https://api.siliconflow.cn/v1/chat/completions");
@@ -29,13 +28,7 @@ const PROVIDER_ID = "verify-embed-sf";
 
 if (!KEY) throw new Error("需要环境变量 FLOW_EMBED_KEY");
 
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = [];
-const check = (name, ok, detail) => {
-  results.push({ name, ok: !!ok, detail });
-  const d = detail === undefined ? "" : `  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`;
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${d}`);
-};
+const { check, finishAndExit } = makeReporter();
 
 // ---- 语料 ----
 // chunk_text(text, 800, 120)：窗口 800 字、步长 800-120=680，所以第 i 块覆盖
@@ -104,55 +97,12 @@ function buildCorpus() {
 }
 
 // ---- CDP ----
-let socket;
-let nextId = 1;
-let pending = new Map();
-function raw(method, params = {}) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-async function connect() {
-  const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-  const target = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-  if (!target) throw new Error(`CDP ${port} 上没有页面目标；请先用 acceptance-harness --keep 拉起真身`);
-  pending = new Map();
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", reject, { once: true });
-  });
-  socket.addEventListener("message", (event) => {
-    const msg = JSON.parse(event.data);
-    const w = pending.get(msg.id);
-    if (!w) return;
-    pending.delete(msg.id);
-    if (msg.error) w.reject(new Error(JSON.stringify(msg.error)));
-    else w.resolve(msg.result);
-  });
-}
-async function evaluate(expression) {
-  const r = await raw("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error(`eval failed: ${JSON.stringify(r.exceptionDetails)}`);
-  return r.result.value;
-}
+const { evaluate, waitFor: waitForOpts, close, connect } = createSession({ timeoutMs: 30000, pollMs: 250 });
+// 这个脚本全程要容忍 evaluate 抛异常：它中途会 `location.reload()`，重载期间执行上下文
+// 会短暂消失。原来的 waitFor 是无条件 catch 的，这层适配把那个语义保住，同时保住原签名。
+const waitFor = (expr, label, timeoutMs = 30000) => waitForOpts(expr, label, { timeoutMs, tolerateErrors: true });
 const inv = (cmd, args) =>
   evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args ?? {})})`);
-async function waitFor(expr, label, timeoutMs = 30000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = "";
-  while (Date.now() < deadline) {
-    try {
-      if (await evaluate(`!!(${expr})`)) return;
-    } catch (e) {
-      lastError = e.message; // 重载期间执行上下文会短暂消失
-    }
-    await delay(250);
-  }
-  throw new Error(`timeout waiting for ${label} ${lastError}`);
-}
 
 let dataDir = "";
 const readChunks = () => JSON.parse(fs.readFileSync(path.join(dataDir, "knowledge_chunks.json"), "utf8"));
@@ -176,7 +126,7 @@ async function retrieve(charId, query) {
 }
 
 (async () => {
-  await connect();
+  await connect({ port });
   await waitFor("document.querySelectorAll('[data-char]').length >= 1", "sidebar", 60000);
 
   const loc = await inv("data_location");
@@ -233,7 +183,7 @@ async function retrieve(charId, query) {
   // 而不是我手塞一个 <option> 进去。
   await evaluate(`location.reload()`);
   await delay(1500);
-  await connect();
+  await connect({ port });
   await waitFor("document.querySelectorAll('[data-char]').length >= 1", "reload", 60000);
   await armToastRecorder();
 
@@ -395,18 +345,12 @@ async function retrieve(charId, query) {
     after,
   );
 
-  fs.writeFileSync(
-    path.join(__dirname, "..", "src-tauri", "target", "verify-embedding-reindex.json"),
-    JSON.stringify(
-      { model: MODEL, chunks: rebuilt.length, dims, sources, placement, baseline, semantic, after, results },
-      null,
-      2,
-    ),
-  );
-  socket.close();
-  const failed = results.filter((r) => !r.ok).length;
-  console.log(failed ? `\n${failed} 项失败` : `\nEMBEDDING_REINDEX_OK ${results.length} 项全过`);
-  process.exit(failed ? 1 : 0);
+  close();
+  finishAndExit({
+    marker: "EMBEDDING_REINDEX_OK",
+    jsonPath: path.join(here, "..", "src-tauri", "target", "verify-embedding-reindex.json"),
+    extra: { model: MODEL, chunks: rebuilt.length, dims, sources, placement, baseline, semantic, after },
+  });
 })().catch((error) => {
   console.error("FAILED:", error.message);
   process.exit(1);

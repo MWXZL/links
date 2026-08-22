@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { createSession, delay } from "./lib/cdp.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).map((arg) => arg.split("=", 2)));
 const port = Number(args.port ?? 9239);
 const phase = args.phase ?? "full";
 const mockUrl = args.mockUrl ?? "";
-const endpoint = `http://127.0.0.1:${port}`;
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const peter = "Peter Griffin";
 const joe = "Joe Swanson";
@@ -31,77 +30,22 @@ const backupFixture = {
   attachmentName: "acceptance-backup-attachment.png",
 };
 
-async function findTarget() {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    try {
-      const targets = await fetch(`${endpoint}/json/list`).then((response) => response.json());
-      const target = targets.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
-      if (target) return target;
-    } catch {}
-    await delay(250);
-  }
-  throw new Error(`WebView2 CDP target not found on port ${port}`);
-}
+const { send, evaluate, waitFor: waitForOpts, close, connect } = createSession({ timeoutMs: 60000, pollMs: 100 });
+await connect({ port, retries: 60, hint: "先用 acceptance-harness 把真身拉起来" });
 
-const target = await findTarget();
-const socket = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((resolve, reject) => {
-  socket.addEventListener("open", resolve, { once: true });
-  socket.addEventListener("error", reject, { once: true });
-});
-
-let nextId = 1;
-const pending = new Map();
-socket.addEventListener("message", (event) => {
-  const message = JSON.parse(event.data);
-  const waiter = pending.get(message.id);
-  if (!waiter) return;
-  pending.delete(message.id);
-  if (message.error) waiter.reject(new Error(JSON.stringify(message.error)));
-  else waiter.resolve(message.result);
-});
-
-function send(method, params = {}) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const result = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (result.exceptionDetails) {
-    throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-  }
-  return result.result.value;
-}
-
-async function waitFor(expression, label, timeoutMs = 60000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await evaluate(expression);
-    if (value) return value;
-    await delay(100);
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
+// 这个脚本有 115 个 waitFor 调用点，全都按「不包 !!(...)、把值原样交回」的语义写的
+// （有一处直接拿返回值当断言输入）。用一层薄适配保住原签名，而不是去改 115 个调用点——
+// 改签名的收益是零，风险是把某个调用点的返回值悄悄换成布尔。
+const waitFor = (expression, label, timeoutMs = 60000) => waitForOpts(expression, label, { timeoutMs, value: true });
 
 async function reloadRelease() {
   await send("Page.reload", { ignoreCache: true });
   await delay(800);
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    try {
-      if (await evaluate("document.querySelectorAll('[data-char]').length >= 2")) return;
-    } catch {}
-    await delay(100);
-  }
-  throw new Error("Timed out waiting for release reload");
+  // 重载期间执行上下文会短暂消失，`Runtime.evaluate` 会抛——那不是失败，是还没到，所以 tolerateErrors。
+  await waitForOpts("document.querySelectorAll('[data-char]').length >= 2", "release reload", {
+    timeoutMs: 30000,
+    tolerateErrors: true,
+  });
 }
 
 async function clickDom(selector, index = 0) {
@@ -1788,5 +1732,5 @@ try {
                                     : await runFull();
   console.log(JSON.stringify(result));
 } finally {
-  socket.close();
+  close();
 }

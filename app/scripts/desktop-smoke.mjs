@@ -1,73 +1,21 @@
 import assert from "node:assert/strict";
+import { createSession, delay } from "./lib/cdp.mjs";
 
+// 参数是 `key=value` 而不是 `--key value`：这是这个脚本自己的历史约定，文档
+// （README / evaluation/reports）里就是这么写的，所以不换成 lib 里的 parseFlags。
 const args = Object.fromEntries(process.argv.slice(2).map((arg) => arg.split("=", 2)));
 const port = Number(args.port ?? 9229);
 const expectedMode = args.mode ?? "便携模式";
-const endpoint = `http://127.0.0.1:${port}`;
-
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const charNameSelector = "[data-char] .c-name-text";
 const groupNameSelector = "[data-group] .c-name";
 const toastTextExpression = "[...document.querySelectorAll('#toast-root .toast')].map((node) => node.textContent).join('\\n')";
 const clearToastsExpression = "document.querySelectorAll('#toast-root .toast').forEach((node) => node.remove())";
 
-async function findTarget() {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    try {
-      const targets = await fetch(`${endpoint}/json/list`).then((response) => response.json());
-      const target = targets.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
-      if (target) return target;
-    } catch {}
-    await delay(250);
-  }
-  throw new Error(`WebView2 CDP target not found on port ${port}`);
-}
-
-const target = await findTarget();
-const socket = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((resolve, reject) => {
-  socket.addEventListener("open", resolve, { once: true });
-  socket.addEventListener("error", reject, { once: true });
-});
-
-let nextId = 1;
-const pending = new Map();
-socket.addEventListener("message", (event) => {
-  const message = JSON.parse(event.data);
-  const waiter = pending.get(message.id);
-  if (!waiter) return;
-  pending.delete(message.id);
-  if (message.error) waiter.reject(new Error(JSON.stringify(message.error)));
-  else waiter.resolve(message.result);
-});
-
-function send(method, params = {}) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const result = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
-  return result.result.value;
-}
-
-async function waitFor(expression, label, timeoutMs = 8000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await evaluate(expression)) return;
-    await delay(100);
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
+// 超时 8s / 轮询 100ms 是这个脚本原本的默认值，原样保留：这里每一步都是本地 UI 动作或
+// mock 模型的流式回复，8s 已经跑了很多个版本；换成 lib 的 20s 缺省只会让失败变慢。
+const { send, evaluate, waitFor, close, connect } = createSession({ timeoutMs: 8000, pollMs: 100 });
+await connect({ port, hint: "先用 acceptance-harness 或 tauri dev 把真身拉起来" });
 
 try {
   await send("Runtime.enable");
@@ -344,5 +292,5 @@ try {
     }));
   }
 } finally {
-  socket.close();
+  close();
 }

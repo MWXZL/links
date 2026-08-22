@@ -11,17 +11,16 @@
 //
 // 用法（不需要任何 API Key）：
 //   node scripts/acceptance-harness.cjs --dir <隔离目录> --phase full --keep   # 先拉起真身
-//   node scripts/verify-vision-image.cjs --port 9243
-const fs = require("fs");
-const path = require("path");
-const zlib = require("zlib");
-const { spawn } = require("child_process");
+//   node scripts/verify-vision-image.mjs --port 9243
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
+import { createSession, delay, makeReporter, parseFlags } from "./lib/cdp.mjs";
 
-const argv = process.argv.slice(2);
-const arg = (n, d) => {
-  const i = argv.indexOf(`--${n}`);
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : d;
-};
+const here = path.dirname(fileURLToPath(import.meta.url));
+const arg = parseFlags();
 const port = Number(arg("port", "9243"));
 const recordPort = Number(arg("record-port", "40417"));
 const TOKEN = arg("token", "6837");
@@ -32,13 +31,7 @@ const CHAR_ID = "verify-vision-char";
 const IMAGE_NAME = "vision-token.png";
 const QUESTION = `图里是一个四位数字，请只回答这四个数字。`;
 
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = [];
-const check = (name, ok, detail) => {
-  results.push({ name, ok: !!ok, detail });
-  const d = detail === undefined ? "" : `  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`;
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${d}`);
-};
+const { check, results } = makeReporter();
 
 // ---- 测试图：自带 5x7 点阵字模，不依赖系统字体，字节完全确定 ----
 // 图里画一个四位数字，既是「这张图确实是我造的那张」的判据，也让人工复核时一眼能看出内容。
@@ -117,6 +110,8 @@ function renderDigitsPng(digits, scale = 24, pad = 40, gap = 24) {
 
 // ---- 录制端点 ----
 // 单独进程：和验收脚本同进程时 mock 会被事件循环拖住（acceptance-harness 里已有同样的注释）。
+// 里面的 require 是对的、别改成 import：`node -e` 的输入默认按 CommonJS 解析，
+// 与本文件是 .mjs、package.json 是 type:module 都无关（已实测）。
 const RECORDER_SRC = `
 const http = require("http");
 const port = Number(process.argv[1]);
@@ -148,55 +143,12 @@ http
 `;
 
 // ---- CDP ----
-let socket;
-let nextId = 1;
-let pending = new Map();
-function raw(method, params = {}) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-async function connect() {
-  const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-  const target = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-  if (!target) throw new Error(`CDP ${port} 上没有页面目标；请先用 acceptance-harness --keep 拉起真身`);
-  pending = new Map();
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", reject, { once: true });
-  });
-  socket.addEventListener("message", (event) => {
-    const msg = JSON.parse(event.data);
-    const w = pending.get(msg.id);
-    if (!w) return;
-    pending.delete(msg.id);
-    if (msg.error) w.reject(new Error(JSON.stringify(msg.error)));
-    else w.resolve(msg.result);
-  });
-}
-async function evaluate(expression) {
-  const r = await raw("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error(`eval failed: ${JSON.stringify(r.exceptionDetails)}`);
-  return r.result.value;
-}
+const { evaluate, waitFor: waitForOpts, close, connect } = createSession({ timeoutMs: 30000, pollMs: 250 });
+// 中途会重启应用重连一次（第 301 行那处 sidebar 等待），重载期间执行上下文会短暂消失，
+// 所以整程容忍 evaluate 抛异常——原来的 waitFor 就是无条件 catch 的。签名一并保住。
+const waitFor = (expr, label, timeoutMs = 30000) => waitForOpts(expr, label, { timeoutMs, tolerateErrors: true });
 const inv = (cmd, args) =>
   evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args ?? {})})`);
-async function waitFor(expr, label, timeoutMs = 30000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = "";
-  while (Date.now() < deadline) {
-    try {
-      if (await evaluate(`!!(${expr})`)) return;
-    } catch (e) {
-      lastError = e.message; // 重载期间执行上下文会短暂消失
-    }
-    await delay(250);
-  }
-  throw new Error(`timeout waiting for ${label} ${lastError}`);
-}
 const recorded = () => fetch(`http://127.0.0.1:${recordPort}/__requests`).then((r) => r.json());
 
 let dataDir = "";
@@ -266,7 +218,7 @@ async function saveCharacter(model) {
 async function reloadAndSelect() {
   await evaluate(`location.reload()`);
   await delay(1500);
-  await connect();
+  await connect({ port });
   await waitFor(`document.querySelector('[data-char="${CHAR_ID}"]')`, "character in sidebar", 60000);
   await evaluate(`document.querySelector('[data-char="${CHAR_ID}"]').click()`);
   await waitFor(`document.querySelector('#header-name').textContent.includes('视觉验收')`, "character opened");
@@ -297,7 +249,7 @@ let exitCode = 0;
       }
     }
 
-    await connect();
+    await connect({ port });
     await waitFor("document.querySelectorAll('[data-char]').length >= 1", "sidebar", 60000);
     const loc = await inv("data_location");
     dataDir = loc.dir;
@@ -450,7 +402,7 @@ let exitCode = 0;
 
     // ---- 结论 ----
     fs.writeFileSync(
-      path.join(__dirname, "..", "src-tauri", "target", "verify-vision-image.json"),
+      path.join(here, "..", "src-tauri", "target", "verify-vision-image.json"),
       JSON.stringify(
         {
           token: TOKEN,
@@ -479,7 +431,7 @@ let exitCode = 0;
       ].join("\n"),
     );
 
-    socket.close();
+    close();
     const failed = results.filter((r) => !r.ok).length;
     console.log(failed ? `${failed} 项失败` : `VISION_IMAGE_PATH_OK ${results.length} 项全过`);
     exitCode = failed ? 1 : 0;

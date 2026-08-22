@@ -14,70 +14,19 @@
 // 会在 `tsc` 编译 `ui/icons.ts` 的 import 时就报错，也到不了这里。真正落在缝里的只剩
 // 「名字在、类型对、偏偏那一个图标的几何空了」，要覆盖它得让那个图标先出现在页面上。
 import assert from "node:assert/strict";
+import { createSession, parseFlags } from "./lib/cdp.mjs";
 
-const args = process.argv.slice(2);
-const argOf = (name, fallback) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
-};
-const port = Number(argOf("port", "9241"));
-const endpoint = `http://127.0.0.1:${port}`;
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const arg = parseFlags();
+const port = Number(arg("port", "9241"));
 
-async function findTarget() {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    try {
-      const targets = await fetch(`${endpoint}/json/list`).then((r) => r.json());
-      const target = targets.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
-      if (target) return target;
-    } catch {}
-    await delay(250);
-  }
-  throw new Error(`WebView2 CDP target not found on port ${port}`);
-}
-
-const target = await findTarget();
-const socket = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((resolve, reject) => {
-  socket.addEventListener("open", resolve, { once: true });
-  socket.addEventListener("error", reject, { once: true });
-});
-
-let nextId = 1;
-const pending = new Map();
-socket.addEventListener("message", (event) => {
-  const message = JSON.parse(event.data);
-  const entry = pending.get(message.id);
-  if (!entry) return;
-  pending.delete(message.id);
-  if (message.error) entry.reject(new Error(message.error.message));
-  else entry.resolve(message.result);
-});
-const send = (method, params = {}) =>
-  new Promise((resolve, reject) => {
-    const id = nextId++;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-
-const evaluate = async (fn) => {
-  const result = await send("Runtime.evaluate", {
-    expression: `(${fn})()`,
-    awaitPromise: true,
-    returnByValue: true,
-  });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? "evaluate failed");
-  return result.result.value;
-};
-
+const { send, evaluate, waitFor, close, connect } = createSession();
+await connect({ port, retries: 60 });
 await send("Runtime.enable");
 
-// 等前端把静态图标画完（paintStaticIcons 在 boot 里跑）。
-for (let attempt = 0; attempt < 40; attempt += 1) {
-  const painted = await evaluate(() => document.querySelectorAll("svg.ui-icon").length);
-  if (painted > 0) break;
-  await delay(250);
-}
+// 等前端把静态图标画完（paintStaticIcons 在 boot 里跑）。**等不到也继续往下走**：
+// 让下面的断言按名字报出「哪些插槽没画出 svg」，那比一句 timeout 更能指认失败——
+// 而「一个 svg 都没画出来」正是这个脚本存在的理由，不该在这里被换成超时。
+await waitFor("document.querySelectorAll('svg.ui-icon').length > 0", "静态图标画完", { timeoutMs: 10000 }).catch(() => {});
 
 const report = await evaluate(() => {
   const slots = [...document.querySelectorAll("[data-icon]")].map((slot) => {
@@ -98,7 +47,7 @@ const report = await evaluate(() => {
   };
 });
 
-socket.close();
+close();
 
 assert.ok(report.slots > 0, "页面上没有 [data-icon] 插槽，选择器或启动流程变了");
 assert.deepEqual(report.missingSvg, [], `有插槽没画出 svg: ${report.missingSvg.join(", ")}`);

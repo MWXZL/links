@@ -8,7 +8,7 @@
 // （CI 里没有真身），只由 `verify:scripts` 保证语法不烂。
 //
 // 用法（先用 acceptance-harness.cjs --keep 把真身拉起来）：
-//   node scripts/verify-live-layout.cjs [--port 9241]
+//   node scripts/verify-live-layout.mjs [--port 9241]
 //
 // 它原名 `verify-331-fixes.cjs`，装着 3.3.1 那四处修复的 11 项验证。拆掉了两半：
 //   - bug1「流式中打字点只在占位气泡内」→ 已由 `src/ui/chat-dom.test.ts` 押住
@@ -20,65 +20,19 @@
 // 这两半原本需要一个慢速 mock 模型来撑出流式窗口、并录下真实 system 提示；搬走之后
 // 那台 mock 服务器整个不再需要，脚本也不再依赖 `http`。留下的是**没有更便宜的家**的
 // 那一半：布局几何与命中测试。
-const fs = require("fs");
-const path = require("path");
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createSession, delay, makeReporter, parseFlags } from "./lib/cdp.mjs";
 
-const argv = process.argv.slice(2);
-const arg = (n, d) => {
-  const i = argv.indexOf(`--${n}`);
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : d;
-};
+const here = path.dirname(fileURLToPath(import.meta.url));
+const arg = parseFlags();
 const port = Number(arg("port", "9241"));
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const results = [];
-const check = (name, ok, detail) => {
-  results.push({ name, ok: !!ok, detail });
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail === undefined ? "" : `  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
-};
-
-let socket;
-let nextId = 1;
-const pending = new Map();
-function send(method, params = {}) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-async function evaluate(expression) {
-  const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw new Error(`eval failed: ${JSON.stringify(result.exceptionDetails)}`);
-  return result.result.value;
-}
-async function waitFor(expression, label, timeoutMs = 20000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await evaluate(`!!(${expression})`)) return;
-    await delay(200);
-  }
-  throw new Error(`timeout waiting for ${label}`);
-}
+const { check, finishAndExit } = makeReporter();
+const { send, evaluate, waitFor, close, connect } = createSession();
 
 (async () => {
-  const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-  const target = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-  if (!target) throw new Error(`CDP ${port} 上没有页面目标；请先用 acceptance-harness 拉起真身`);
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", reject, { once: true });
-  });
-  socket.addEventListener("message", (event) => {
-    const msg = JSON.parse(event.data);
-    const waiter = pending.get(msg.id);
-    if (!waiter) return;
-    pending.delete(msg.id);
-    if (msg.error) waiter.reject(new Error(JSON.stringify(msg.error)));
-    else waiter.resolve(msg.result);
-  });
-
+  await connect({ port });
   await waitFor("document.querySelectorAll('[data-char]').length >= 2", "sidebar");
   const version = await evaluate("document.title");
   check("真身已连上（窗口标题）", typeof version === "string" && version.length > 0, version);
@@ -163,11 +117,11 @@ async function waitFor(expression, label, timeoutMs = 20000) {
   await send("Emulation.clearDeviceMetricsOverride");
   await evaluate("document.querySelector('#group-cancel').click()");
 
-  fs.writeFileSync(path.join(__dirname, "..", "src-tauri", "target", "verify-live-layout.json"), JSON.stringify({ results }, null, 2));
-  socket.close();
-  const failed = results.filter((r) => !r.ok).length;
-  console.log(failed ? `\n${failed} 项失败` : `\nVERIFY_LIVE_LAYOUT_OK ${results.length} 项全过`);
-  process.exit(failed ? 1 : 0);
+  close();
+  finishAndExit({
+    marker: "VERIFY_LIVE_LAYOUT_OK",
+    jsonPath: path.join(here, "..", "src-tauri", "target", "verify-live-layout.json"),
+  });
 })().catch((error) => {
   console.error("FAILED:", error.message);
   process.exit(1);

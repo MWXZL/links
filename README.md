@@ -14,12 +14,12 @@
   cd app && FLOW_EMBED_KEY=<你的 key> node scripts/verify-flow-semantics.mjs
   ```
 
-- **视觉发图路径：应用侧已验完，还缺的只是一个有余额的视觉模型账号**。2026-08-19 新增 `app/scripts/verify-vision-image.cjs`，在 3.3.2 真身上 **21 项全过、不需要任何 Key**：把接口指向一个单独进程起的、把请求原样录下来的本机端点，图片走真实 `#image-input` → 真实压缩 → `save_chat_image` → 真实待发送区 → 真实 `#send`，最后逐字节比对「`image_url` 里发出去的字节」与「`data/attachments` 里那张图」——两者相同，说明发出去的不是文件名也不是占位符。换成 `deepseek-ai/DeepSeek-V3.2` 后 `content` 退回纯字符串文字说明，整个请求里既无 `image_url` 也无图片 base64。测试图是脚本用自带 5×7 点阵字模现画的，不依赖系统字体，所以字节可判等。
+- **视觉发图路径：应用侧已验完，还缺的只是一个有余额的视觉模型账号**。2026-08-19 新增 `app/scripts/verify-vision-image.mjs`（当时叫 `.cjs`，2026-08-22 六个真身脚本合并 CDP 驱动层时改成 ESM），在 3.3.2 真身上 **21 项全过、不需要任何 Key**：把接口指向一个单独进程起的、把请求原样录下来的本机端点，图片走真实 `#image-input` → 真实压缩 → `save_chat_image` → 真实待发送区 → 真实 `#send`，最后逐字节比对「`image_url` 里发出去的字节」与「`data/attachments` 里那张图」——两者相同，说明发出去的不是文件名也不是占位符。换成 `deepseek-ai/DeepSeek-V3.2` 后 `content` 退回纯字符串文字说明，整个请求里既无 `image_url` 也无图片 base64。测试图是脚本用自带 5×7 点阵字模现画的，不依赖系统字体，所以字节可判等。
 
   ```bash
   cd app
   node scripts/acceptance-harness.cjs --dir src-tauri/target/live-vision --phase full --keep --port 9243 --mock-port 40319
-  node scripts/verify-vision-image.cjs --port 9243
+  node scripts/verify-vision-image.mjs --port 9243
   ```
 
   剩下的是**厂商侧**「模型到底看不看得懂图」，这条只能靠外部账号：手上那个 SiliconFlow Key 的免费额度已经用光——11 个视觉模型、3 个对照文本模型连同 `BAAI/bge-m3` 一律返回 HTTP 402 余额不足（`code: 30001`），`/user/info` 三个余额字段都是 `"0"`。**别被 402 误导成「bge-m3 变收费了」**：SiliconFlow 先卡账户余额、再看模型单价，余额为 0 时连 0 元的 `bge-m3` / `bge-large-zh-v1.5` / `bge-reranker-v2-m3` 和免费档聊天模型都一并拒掉，只有 `/models` 这类非推理端点还是 200——同一个 Key 当天上午用同一个模型跑完了 110 块 1024 维向量，变的是账户不是模型（上面那条 embedding 复验也因此不能原样复跑）。充值、换号，或本机装 Ollama 跑 `llava`/`qwen2.5-vl` 都能闭合，闭合动作只有一步：建一个视觉模型角色，发一张内容明确的图，确认回复真说出了图里的内容。
