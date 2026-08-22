@@ -507,6 +507,40 @@ pub fn is_self_repetition(candidate: &str, own_recent: &[String]) -> bool {
         .any(|r| similarity(&c, &normalize(r)) > SELF_REPEAT_SIMILARITY)
 }
 
+/// 把长文切成带重叠的滑动窗口。调用点只有一个：`lib.rs` 的 `import_knowledge_text`，
+/// 参数一直是 `(800, 120)`。
+///
+/// **这个粒度 2026-08-22 量过，结论是不动它**（`app/scripts/measure-chunk-granularity.mjs`，
+/// 真身 `BAAI/bge-m3`，本仓库三份中文文档 74 800 字，12 个有答案的查询各带一段 ≤40 字
+/// 原文锚点定位「答案在哪一块」）：
+///
+/// ```text
+///   粒度        块数   recall@1  @3    @5    @8    命中 5 块时注入字数
+///   800/120      85      2/12   5/12  6/12  7/12       4000
+///   600/100     116      4/12   7/12  7/12  8/12       3000
+///   400/80      181      2/12   6/12  8/12  8/12       2000
+///   300/60      241      5/12   6/12  7/12  8/12       1500
+///   200/40      361      2/12   5/12  6/12  6/12       1000
+/// ```
+///
+/// 400/80 在 @5 上确实最好，而且注入字数只有一半。没跟着改的三个理由，按分量排：
+///
+/// 1. **老资料改不了。** `KnowledgeDocument` 不存原文（只存块），`reindex_knowledge_vectors`
+///    只能对现有块文本重新求向量，无法重新切块。改了参数只有新导入的资料是新粒度。
+/// 2. **混粒度会让门槛失去意义。** 同一个角色下 800 字的老块与 400 字的新块共用一个
+///    `dense_min_for` 阈值，而实测表里两族分界随粒度移动（800/120 的缝 0.464–0.525、
+///    400/80 是 0.503–0.535）。一份语料里同时存在两种粒度，任何单一阈值都是错的。
+/// 3. **优势本身不够硬。** 8/12 对 6/12 是两条查询的差别，n=12；@3 的峰值又落在 600/100。
+///    峰在 400–600 之间是可信的，「就该是 400/80」不是。
+///
+/// 想真正吃到这个收益，前置条件是先让 `KnowledgeDocument` 存下原文、使重建索引能连带
+/// 重新切块（那样粒度才是可迁移的），并在切换后按新粒度重测一次门槛。在那之前动这个
+/// 数属于净损失：新老资料检索质量不一致，且门槛对谁都不准。
+///
+/// 顺带一个已量到的备选：命中块 ±1 邻块回扩（small-to-big）在五个粒度下都能把答案原文
+/// 完整保住（6/6、7/7、8/8、7/7、6/6），400/80 回扩后单条约 1040 字，仍不到 800/120
+/// 直接注入的 4000 字。`KnowledgeChunk` 已有 `ordinal` 与 `document_id`，回扩不需要改
+/// 数据结构——这条路比改粒度更值得先走。
 pub fn chunk_text(text: &str, chunk_chars: usize, overlap: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
@@ -606,15 +640,70 @@ pub fn dense_cosine(a: &[f32], b: &[f32]) -> f32 {
 /// 往上调（比如 0.05）会先丢掉真正相关的块。0.03 留着不动。
 const RETRIEVE_SPARSE_MIN: f32 = 0.03;
 
-/// 稠密（外部 embedding）路径的命中门槛。**这个数很可能从不生效，但还没量过**：
-/// 3.4.0 在真实 `BAAI/bge-m3` 上量到跨话题余弦中位 0.421、下限约 0.28（见
-/// `FLOW_SEMANTIC_FLOOR` 那段），若检索侧的 query↔chunk 分布也在这个尺度上，
-/// 那么 0.15 低于该模型的余弦下限 → 任何查询都会有 `limit` 块过线，包括资料里
-/// 完全没有答案的查询。后果是同一个功能在两种向量源下行为相反：本地 n-gram 下
-/// 问无关的事**一块都不注入**（上面那条已量），换成外部 embedding 后照样注入满额。
-/// 证实它需要一个有余额的 embeddings 账号（手上的 SiliconFlow Key 已 402），
-/// 所以现在只把结论写在这里而不改数——没量过就调，正是要避免的事。
+/// 稠密（外部 embedding）路径的**保守下限**，所有模型共用。留在 0.15 是量完之后的
+/// 决定，不是没量：2026-08-22 用真身 `BAAI/bge-m3` 在本仓库三份中文文档（74 800 字）
+/// 上跑了 `app/scripts/measure-chunk-granularity.mjs`，结论分两半。
+///
+/// 前一半证实了 3.4.0 的猜测：**这个数在 bge-m3 上从不生效**。五个分块粒度下全部
+/// 块都过线（85/85、116/116、181/181、241/241、361/361），所以「资料里压根没有答案」
+/// 的查询照样被注满 5 块——本地 n-gram 那条路一块都不注入（`RETRIEVE_SPARSE_MIN`
+/// 那段已量），同一个功能在两种向量源下行为相反。
+///
+/// 后一半推翻了当时顺手写下的另一句「两族分数完整重叠，重标阈值也没用」。那句是
+/// **语料造成的假象**（第一轮语料是同一段填充文本的滑动窗口，干扰块彼此高度自相似）。
+/// 换真语料后，榜首分把两族分得很开（12 个有答案 / 7 个无关 / 3 个邻域无答案）：
+///
+/// ```text
+///   粒度        有答案族      无关族        邻域无答案      缝
+///   800/120     0.525–0.635  0.381–0.464  0.512–0.574   0.061
+///   600/100     0.514–0.663  0.378–0.465  0.518–0.578   0.049
+///   400/80      0.535–0.657  0.382–0.503  0.545–0.596   0.032
+///   300/60      0.542–0.658  0.400–0.513  0.549–0.597   0.028
+///   200/40      0.557–0.676  0.398–0.508  0.551–0.619   0.049
+/// ```
+///
+/// 所以门槛是能修的，只是**修不到这个常量上**：0.15 → 0.50 这种全局改法会让所有
+/// 余弦尺度更低的模型直接失去检索能力（OpenAI 的 text-embedding-3-* 无关对通常
+/// 只有 0.0–0.15，相关也就 0.3–0.5，0.50 会把全部块滤掉，功能静默变空）。这与
+/// `FLOW_SEMANTIC_FLOOR` 那段是同一个判断，仓库里已经settle过一次：低绝对下限
+/// 留着给尺度更低的模型兜底，别因为「在 bge-m3 上用不上」就删掉或调高。
+/// 量过的模型走 [`dense_min_for`] 里那张表，没量过的落回这个数。
 const RETRIEVE_DENSE_MIN: f32 = 0.15;
+
+/// bge-m3 实测出来的门槛。取值理由是上表的**缝**加上表 C 的直接测量，而不是推断：
+///
+/// ```text
+///   800/120 门槛扫描「答案到位/12｜无关泄漏/7｜邻域泄漏/3」
+///   0.15 → 6｜7｜3     0.47 → 6｜0｜3     0.52 → 4｜0｜3
+///   0.45 → 6｜2｜3     0.50 → 6｜0｜3     0.55 → 3｜0｜3
+/// ```
+///
+/// 0.50 是扫描里**代价为零的最大值**：答案到位数与 0.15 完全相同（6/12），而无关
+/// 泄漏从 7/7 掉到 0/7。再往上到 0.52 就开始付账（6 → 4，有两块答案落在 0.50–0.52
+/// 之间）。它同时落在 800/120 那道缝 (0.464, 0.525) 内部，两侧都有余量。
+///
+/// 诚实的上限写在这里：**邻域无答案那一族分不开**（0.512–0.574，整段落在有答案族
+/// 区间里）。问「这软件手机上能用吗」这类资料领域内、但资料里确实没写的问题，仍会
+/// 注入 3/3。任何单一绝对阈值都做不到这件事，相对判据也不行——榜首减均值在五个
+/// 粒度上全部重叠（重叠量 0.026/0.024/0.020/0.003/0.048），「有答案时会冒出一个
+/// 尖峰」这个想法是被这张表否掉的，不是没试。
+const DENSE_MIN_BGE_M3: f32 = 0.50;
+
+/// 按 embedding 模型挑稠密门槛。`source` 是块上记的 `vector_source`（形如
+/// `provider_id:model`），所以这里按模型名的词根匹配。
+///
+/// 这张表只有一行，而且刻意只有一行：**量过的模型才配一个数**，没量过的落回
+/// [`RETRIEVE_DENSE_MIN`]。写死 0.50 给所有人用会让别的模型静默失去检索；反过来
+/// 让 bge-m3 继续用 0.15 则等于放着已量到的泄漏不修。表随量表增长，不靠猜扩张。
+fn dense_min_for(source: &str) -> f32 {
+    // 只认 bge-m3 本身。`bge-large-zh`、`bge-small` 等是不同模型、不同尺度，
+    // 不能共用这个数，所以匹配的是完整型号词根而不是 "bge"。
+    if source.to_lowercase().contains("bge-m3") {
+        DENSE_MIN_BGE_M3
+    } else {
+        RETRIEVE_DENSE_MIN
+    }
+}
 
 /// 混合检索：块的稠密向量与当前 embedding 源一致时用稠密余弦（`RETRIEVE_DENSE_MIN`），
 /// 否则回退本地 n-gram 稀疏余弦（`RETRIEVE_SPARSE_MIN`）。重建索引后同一角色的块全部同源，
@@ -641,7 +730,7 @@ pub fn retrieve_hybrid(
                 Some(qd)
                     if !source.is_empty() && c.vector_source == source && !c.dense.is_empty() =>
                 {
-                    (dense_cosine(qd, &c.dense), RETRIEVE_DENSE_MIN)
+                    (dense_cosine(qd, &c.dense), dense_min_for(source))
                 }
                 _ => (cosine(&q, &c.vector), RETRIEVE_SPARSE_MIN),
             };
@@ -1235,7 +1324,12 @@ pub fn supports_vision(model: &str) -> bool {
         return false;
     }
     // Explicit non-vision families first
-    if m.contains("deepseek") {
+    // DeepSeek 整族默认无视觉，唯一例外是官方明确标了 vision 的型号（2026-08 起的
+    // deepseek-v4-flash-vision-exp）。其余型号送图会返回 400「This model does not
+    // support image」，所以这个 early-return 必须留着。不给那个型号写专门的词根：
+    // 让它落到下面通用的 "vision" 上——厂商以后出 -vision-preview / -vision-pro
+    // 之类的小版本不必再回来改这里，与 gpt-5 / GLM-*V 用词根覆盖整族是同一个理由。
+    if m.contains("deepseek") && !m.contains("vision") {
         return false;
     }
     let needles = [
@@ -1739,6 +1833,127 @@ mod tests {
             3,
         );
         assert_eq!(fallback[0].chunk_id, "x1");
+    }
+    /// 2026-08-22 实测表（`app/scripts/measure-chunk-granularity.mjs`，真身 `BAAI/bge-m3`，
+    /// 本仓库三份中文文档 74 800 字，800/120 粒度，12 有答案 / 7 无关 / 3 邻域无答案）里
+    /// 与门槛取值直接相关的四个数。押住它们是为了让「以后想动这个门槛」的人必须先面对
+    /// 这张表：0.50 不是拍的，它卡在无关族天花板与有答案族地板之间。
+    const M_OFFTOPIC_CEILING: f32 = 0.464; // 无关族榜首分最高
+    const M_ANSWER_FLOOR: f32 = 0.525; // 有答案族榜首分最低
+    const M_NEAR_DOMAIN_LOW: f32 = 0.512; // 邻域无答案族榜首分最低——落在有答案族区间内
+    const M_ANSWER_KEPT_AT_050: usize = 6; // 门槛 0.50 时答案到位数，与 0.15 时相同
+    const M_ANSWER_KEPT_AT_052: usize = 4; // 0.52 就开始付账，所以 0.50 是代价为零的最大值
+
+    #[test]
+    fn dense_min_table_only_covers_measured_models() {
+        // 量过的模型：拿实测值。词根匹配，前缀与大小写都不影响。
+        for source in [
+            "sf:BAAI/bge-m3",
+            "relay:bge-m3",
+            "X:BGE-M3",
+            "verify-embed-sf:bge-m3",
+        ] {
+            assert_eq!(dense_min_for(source), DENSE_MIN_BGE_M3, "{source}");
+        }
+        // 没量过的：一律落回保守下限。`bge-large-zh` 是同厂不同模型、不同余弦尺度，
+        // 所以匹配的是完整型号词根 "bge-m3" 而不是 "bge"——这一条就是那个区分的锚。
+        for source in [
+            "",
+            "openai:text-embedding-3-large",
+            "sf:BAAI/bge-large-zh-v1.5",
+            "sf:BAAI/bge-small-zh",
+            "qwen:qwen3-embedding-0.6b",
+        ] {
+            assert_eq!(dense_min_for(source), RETRIEVE_DENSE_MIN, "{source}");
+        }
+        // 取值的全部理由，写成关系而不是重复一遍字面量。整组塞进 `const` 块：这些数全是
+        // 编译期常量，与其等测试跑到这一行才红，不如让改坏的人在 `cargo build` 就撞墙。
+        // 代价是 panic 消息不能带格式化参数，所以理由写在注释里，数值就在上面几行。
+        const {
+            // 实测值必须严格落在那道缝里，两侧都有余量。
+            assert!(M_OFFTOPIC_CEILING < DENSE_MIN_BGE_M3);
+            assert!(DENSE_MIN_BGE_M3 < M_ANSWER_FLOOR);
+            // 而保守下限**落在缝的下方**——它在 bge-m3 上不可能分开两族，这正是需要那张
+            // 表的原因；同时也说明它对尺度更低的模型只是个兜底，不是判据。
+            assert!(RETRIEVE_DENSE_MIN < M_OFFTOPIC_CEILING);
+            // 抬到 0.50 在这批语料上代价为零，再抬一档才开始丢答案。
+            assert!(M_ANSWER_KEPT_AT_050 > M_ANSWER_KEPT_AT_052);
+            // 诚实的上限：邻域无答案族的地板低于有答案族的地板，两族区间交叠，
+            // 所以任何绝对门槛都拦不住「问领域内但资料没写的事」。别指望调高能解决它。
+            assert!(M_NEAR_DOMAIN_LOW < M_ANSWER_FLOOR);
+            // 而且这一族**整段都在门槛之上**（0.512 起，门槛 0.50），所以表 C 里邻域泄漏
+            // 是 3/3——不是漏了一两条，是一条都没拦住。要压住它得把门槛抬到 0.574 以上，
+            // 那时有答案族早已被砍掉大半（0.55 就只剩 3/12）。这是绝对阈值的天花板。
+            assert!(DENSE_MIN_BGE_M3 < M_NEAR_DOMAIN_LOW);
+        }
+    }
+    /// `retrieve_hybrid` 必须走 [`dense_min_for`]，不能直接用 [`RETRIEVE_DENSE_MIN`]。
+    /// 这条测的是行为而不是常量：把那一行改回全局常量，这里会红。
+    #[test]
+    fn hybrid_applies_the_measured_bge_m3_floor_not_the_conservative_one() {
+        // 构造：查询向量取 [1,0]，块的稠密向量取 [c, √(1-c²)]，则余弦恰好是 c。
+        let unit = |c: f32| vec![c, (1.0 - c * c).sqrt()];
+        let build = |source: &str| {
+            (
+                vec![KnowledgeDocument {
+                    id: "d".into(),
+                    character_id: "c".into(),
+                    name: "资料".into(),
+                    source_type: "txt".into(),
+                    created_at: 0,
+                    chunk_count: 2,
+                }],
+                vec![
+                    // 0.42 落在实测「无关族」区间 0.381–0.464 里：资料里没答案的查询
+                    // 长这样，bge-m3 上必须被挡住。
+                    KnowledgeChunk {
+                        id: "noise".into(),
+                        document_id: "d".into(),
+                        character_id: "c".into(),
+                        ordinal: 0,
+                        text: "无关内容".into(),
+                        vector: embed("无关内容"),
+                        dense: unit(0.42),
+                        vector_source: source.into(),
+                    },
+                    // 0.60 落在实测「有答案族」区间 0.525–0.635 里：两种门槛下都该命中。
+                    KnowledgeChunk {
+                        id: "answer".into(),
+                        document_id: "d".into(),
+                        character_id: "c".into(),
+                        ordinal: 1,
+                        text: "答案原文".into(),
+                        vector: embed("答案原文"),
+                        dense: unit(0.60),
+                        vector_source: source.into(),
+                    },
+                ],
+            )
+        };
+        // 量过的模型：0.42 那块被实测门槛挡掉，只剩答案块。
+        let src = "sf:BAAI/bge-m3";
+        let (docs, chunks) = build(src);
+        let hits = retrieve_hybrid("任意查询", Some(&[1.0, 0.0]), src, "c", &chunks, &docs, 5);
+        assert_eq!(
+            hits.iter().map(|h| h.chunk_id.as_str()).collect::<Vec<_>>(),
+            vec!["answer"],
+            "bge-m3 下 0.42 的无关块必须被 {DENSE_MIN_BGE_M3} 挡住"
+        );
+        // 没量过的模型：两块都过线。这不是缺陷而是刻意的保守——余弦尺度更低的模型
+        // 若套用 0.50 会一块都留不下，功能静默变空。
+        let other = "openai:text-embedding-3-large";
+        let (docs2, chunks2) = build(other);
+        let loose = retrieve_hybrid(
+            "任意查询",
+            Some(&[1.0, 0.0]),
+            other,
+            "c",
+            &chunks2,
+            &docs2,
+            5,
+        );
+        assert_eq!(loose.len(), 2, "未量过的模型仍按 {RETRIEVE_DENSE_MIN} 兜底");
+        assert_eq!(loose[0].chunk_id, "answer", "排序仍按分数从高到低");
     }
     #[test]
     fn json_flattening_works() {
@@ -2685,6 +2900,41 @@ mod tests {
         assert!(supports_vision("gemini-2.0-flash"));
         assert!(supports_vision("qwen-vl-max"));
         assert!(!supports_vision("qwen-plus"));
+    }
+    /// DeepSeek 2026-08 起有了带视觉的型号（`deepseek-v4-flash-vision-exp`），而整族
+    /// early-return 会把它一起挡掉。这条测试押的是**开口的宽度恰好是一个词根**：
+    /// 带 "vision" 的放行、不带的照旧全挡。刻意不写死那个具体型号 id——押住的是
+    /// 「有 vision 就放行」这条规则，厂商出 -vision-preview / -vision-pro 时不用回来改测试。
+    ///
+    /// 尚未验证的一件事写在这里：官方文档没说视觉请求是否支持流式，而本应用发消息走的
+    /// 是 SSE。所以「白名单放行」只保证图片会被按 `image_url` 送出去，不等于厂商侧在
+    /// 流式下也能看懂——那一条要等真机拿一个有余额的账号实测（产品计划书里那个条件项）。
+    #[test]
+    fn vision_whitelist_opens_exactly_one_word_root_for_deepseek() {
+        // 官方标了 vision 的型号，以及厂商以后可能出的同族小版本
+        for model in [
+            "deepseek-v4-flash-vision-exp",
+            "DeepSeek-V4-Flash-Vision-Exp", // 大小写不敏感
+            "deepseek-vision",
+            "deepseek-v5-vision-preview",
+        ] {
+            assert!(supports_vision(model), "{model} 标了 vision，应当放行");
+        }
+        // 开口只有这一个词根：同族其余型号送图会被厂商 400 掉，必须继续挡住
+        for model in [
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "deepseek-v4-flash",
+            "deepseek-v4-pro",
+            "deepseek-v3.2-exp",
+            "deepseek-coder",
+        ] {
+            assert!(!supports_vision(model), "{model} 没标 vision，应当继续挡住");
+        }
+        // 自检：要是哪天 early-return 被整段删掉，上面那组「应当挡住」会全红；
+        // 而要是 "vision" 词根从 needles 里掉了，上面那组「应当放行」会全红。
+        // 这一句钉住两者不是同一个原因失效——非 DeepSeek 的默认拒绝仍然成立。
+        assert!(!supports_vision("some-unknown-text-model"));
     }
     /// 2026-08-19 用真实接口列出的 11 个视觉模型逐个对过：`GLM-4.5V` 与 `Qwen3-Omni` 曾漏在
     /// 白名单外——它们既不含 "vl" 也不含 "vision"，选中后图片会被静默换成文字说明。

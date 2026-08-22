@@ -42,10 +42,12 @@ export function sourceType(name: string): "json" | "markdown" | "pdf" | "txt" {
   return n.endsWith(".json") ? "json" : /\.(md|markdown)$/.test(n) ? "markdown" : n.endsWith(".pdf") ? "pdf" : "txt";
 }
 
-/** Conservative client-side mirror of backend vision whitelist (DeepSeek = false). */
+/** Conservative client-side mirror of backend vision whitelist (DeepSeek = 仅标了 vision 的型号). */
 export function supportsVision(model: string): boolean {
   const m = (model || "").toLowerCase();
-  if (!m || m.includes("deepseek")) return false;
+  // DeepSeek 整族默认无视觉，唯一例外是官方标了 vision 的型号（deepseek-v4-flash-vision-exp）；
+  // 不写专门词根，让它落到下面通用的 "vision" 上。与后端 early-return 逐字对齐。
+  if (!m || (m.includes("deepseek") && !m.includes("vision"))) return false;
   // 与 intelligence.rs 的 supports_vision 逐项对齐，改一边必须改另一边。
   return ["gpt-4o","gpt-4.1","gpt-4-turbo","gpt-4-vision","gpt-5","o1","o3","o4","gemini","claude-3","claude-4","claude-sonnet","claude-opus","claude-haiku","qwen-vl","qwen2-vl","qwen2.5-vl","qvq","llava","glm-4v","glm-4.1v","glm-4.5v","-omni","vision","-vl-","-vl","vl-"].some((n) => m.includes(n));
 }

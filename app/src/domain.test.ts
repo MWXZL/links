@@ -75,6 +75,20 @@ describe("vision capability", () => {
     expect(supportsVision("deepseek-v4-flash")).toBe(false);
     expect(supportsVision("deepseek-v4-pro")).toBe(false);
   });
+  // 与 intelligence.rs 的 vision_whitelist_opens_exactly_one_word_root_for_deepseek 同一批
+  // 模型 id：整族 early-return 上开的口子宽度必须两端一致，否则界面上的「看不了图」
+  // 圆点会和后端实际发出的请求对不上。刻意不写死具体型号 id——押的是「有 vision 就放行」。
+  it("opens exactly one word root in the deepseek family default", () => {
+    for (const model of [
+      "deepseek-v4-flash-vision-exp",
+      "DeepSeek-V4-Flash-Vision-Exp",
+      "deepseek-vision",
+      "deepseek-v5-vision-preview",
+    ])
+      expect(supportsVision(model), model).toBe(true);
+    for (const model of ["deepseek-v3.2-exp", "deepseek-coder", "some-unknown-text-model", ""])
+      expect(supportsVision(model), model).toBe(false);
+  });
   it("whitelists common multimodal models", () => {
     expect(supportsVision("gpt-4o-mini")).toBe(true);
     expect(supportsVision("gemini-2.0-flash")).toBe(true);
