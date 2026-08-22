@@ -2751,6 +2751,143 @@ mod tests {
         assert!(h.contains("没有视觉能力"));
     }
 
+    /// 「正文 + 附件摘要」这条拼接规则全项目手写了 **8 遍**（本文件 3 处、`lib.rs` 5 处），
+    /// 而实测**一处都没有测试押着**：把任意一处的连接符换成 `@@`，129 个后端测试全绿、
+    /// 8 处逐个试过都是绿。这条测试补上本文件那 3 处。
+    ///
+    /// 断言写成**关系式**而不是抄一遍预期字符串——「正文带附件」必须等于「把合并后的那段
+    /// 文字当作正文、且不带附件」。这样连接符被押住了，又不必把产品里的标签和分隔符 literal
+    /// 抄进测试（抄进来就成了第二份要同步的副本）。每组都配一句 `assert_ne!` 自检，证明这
+    /// 组比较真能区分连接符，而不是恒等式。
+    ///
+    /// **仪器分辨率**：`summarize_chat` / `summarize_group` 会把正文过一遍
+    /// `split_whitespace().join(" ")`，所以在它们那里只押得住「连接符是某种空白」；
+    /// `group_transcript` 不做归一化，那里押得住「恰好一个空格」。
+    #[test]
+    fn attachment_merge_rule_pinned_in_summarizers_and_transcript() {
+        fn img(name: &str) -> crate::models::MessageAttachment {
+            crate::models::MessageAttachment {
+                id: "1".into(),
+                name: name.into(),
+                mime: "image/png".into(),
+                path: "x".into(),
+                size: None,
+            }
+        }
+        fn other(name: &str) -> crate::models::MessageAttachment {
+            crate::models::MessageAttachment {
+                mime: "application/pdf".into(),
+                ..img(name)
+            }
+        }
+        let atts = vec![img("图一.png")];
+        let att = attachment_summary(&atts);
+        assert!(
+            !att.is_empty(),
+            "夹具自检：图片附件必须产出非空摘要，否则下面三组比较全是空对空"
+        );
+        assert!(
+            attachment_summary(&[other("表.pdf")]).is_empty(),
+            "夹具自检：非图片附件应当不产出摘要"
+        );
+
+        let chat = |content: &str, a: &[crate::models::MessageAttachment]| {
+            summarize_chat(
+                &[ChatMessage {
+                    role: "user".into(),
+                    content: content.into(),
+                    attachments: a.to_vec(),
+                    ..Default::default()
+                }],
+                9999,
+            )
+        };
+        assert_eq!(
+            chat("正文", &atts),
+            chat(&format!("正文 {att}"), &[]),
+            "summarize_chat：正文非空时用空白接上附件摘要"
+        );
+        assert_ne!(
+            chat("正文", &atts),
+            chat(&format!("正文@@{att}"), &[]),
+            "自检：这组比较必须能区分连接符，否则它押不住任何东西"
+        );
+        assert_eq!(
+            chat("   ", &atts),
+            chat(&att, &[]),
+            "summarize_chat：正文只有空白时整条换成附件摘要"
+        );
+        assert_eq!(
+            chat("正文", &[other("表.pdf")]),
+            chat("正文", &[]),
+            "summarize_chat：非图片附件不进正文"
+        );
+
+        let tr = |content: &str, a: &[crate::models::MessageAttachment]| {
+            group_transcript(
+                &[GroupMessage {
+                    sender_name: "谁".into(),
+                    content: content.into(),
+                    attachments: a.to_vec(),
+                    ..Default::default()
+                }],
+                9999,
+            )
+        };
+        assert_eq!(
+            tr("正文", &atts),
+            tr(&format!("正文 {att}"), &[]),
+            "group_transcript：正文非空时恰好用一个空格接上附件摘要"
+        );
+        assert_ne!(
+            tr("正文", &atts),
+            tr(&format!("正文\n{att}"), &[]),
+            "自检：这里不做空白归一化，连空格和换行都必须能分开"
+        );
+        assert_eq!(
+            tr("   ", &atts),
+            tr(&att, &[]),
+            "group_transcript：正文只有空白时整条换成附件摘要"
+        );
+        assert_eq!(
+            tr("正文", &[other("表.pdf")]),
+            tr("正文", &[]),
+            "group_transcript：非图片附件不进正文"
+        );
+
+        let grp = |content: &str, a: &[crate::models::MessageAttachment]| {
+            summarize_group(
+                &[GroupMessage {
+                    sender_name: "谁".into(),
+                    content: content.into(),
+                    attachments: a.to_vec(),
+                    ..Default::default()
+                }],
+                9999,
+            )
+        };
+        assert_eq!(
+            grp("正文", &atts),
+            grp(&format!("正文 {att}"), &[]),
+            "summarize_group：正文非空时用空白接上附件摘要"
+        );
+        assert_ne!(
+            grp("正文", &atts),
+            grp(&format!("正文@@{att}"), &[]),
+            "自检：这组比较必须能区分连接符"
+        );
+        assert_eq!(
+            grp("   ", &atts),
+            grp(&att, &[]),
+            "summarize_group：正文只有空白时整条换成附件摘要"
+        );
+        assert_eq!(
+            grp("正文", &[other("表.pdf")]),
+            grp("正文", &[]),
+            "summarize_group：非图片附件不进正文"
+        );
+    }
+
     fn direct_parts<'a>(
         summary: &'a str,
         model: &'a str,

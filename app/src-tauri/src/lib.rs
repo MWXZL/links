@@ -3935,6 +3935,139 @@ mod command_tests {
         );
     }
 
+    /// 同一条「正文 + 附件摘要」拼接规则在本文件也手写了 5 遍，同样一处都没测试押着。
+    /// 这条测试补上其中 3 处：`text_query_from_history`（RAG 检索用的查询）和两个导出命令。
+    /// 剩下 2 处（群聊 preview/send 里的 query 与记忆抓取）埋在大异步命令里，本轮不硬凑
+    /// 夹具去够它们——把规则收成一处之后，这里的断言自然也押住那两处。
+    ///
+    /// 两族连接符必须分开押：对话/查询用**一个空格**，导出的 Markdown 用**空行**。
+    /// 每族都配一句反向断言，证明押的是这一族而不是「有附件就行」。
+    #[test]
+    fn attachment_merge_rule_pinned_in_query_and_exports() {
+        let env = test_env::scoped_data_dir("attach-merge");
+        let app = runtime::test_app();
+        let h = app.handle().clone();
+        fn img(name: &str) -> crate::models::MessageAttachment {
+            crate::models::MessageAttachment {
+                id: "1".into(),
+                name: name.into(),
+                mime: "image/png".into(),
+                path: "x".into(),
+                size: None,
+            }
+        }
+        fn other(name: &str) -> crate::models::MessageAttachment {
+            crate::models::MessageAttachment {
+                mime: "application/pdf".into(),
+                ..img(name)
+            }
+        }
+        let atts = vec![img("图一.png")];
+        let att = attachment_summary(&atts);
+        assert!(!att.is_empty(), "夹具自检：图片附件必须产出非空摘要");
+
+        // ── text_query_from_history：输出就是合并后的正文，可以直接押准 ──
+        let q = |content: &str, a: &[crate::models::MessageAttachment]| {
+            text_query_from_history(&[ChatMessage {
+                role: "user".into(),
+                content: content.into(),
+                attachments: a.to_vec(),
+                ..Default::default()
+            }])
+        };
+        assert_eq!(q("正文", &atts), format!("正文 {att}"), "查询：一个空格");
+        assert_eq!(q("   ", &atts), att, "查询：正文空白时整条换成附件摘要");
+        assert_eq!(
+            q("正文", &[other("表.pdf")]),
+            "正文",
+            "查询：非图片附件不进正文"
+        );
+
+        // ── 两个导出命令：空行连接。同一毫秒内文件名可能撞上，所以每次都立刻读回来 ──
+        let export_body = |content: &str, a: &[crate::models::MessageAttachment]| {
+            let p = export_conversation(
+                h.clone(),
+                "cid".into(),
+                "角色".into(),
+                vec![ChatMessage {
+                    role: "user".into(),
+                    content: content.into(),
+                    attachments: a.to_vec(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            fs::read_to_string(&p).expect("读回导出文件失败")
+        };
+        let body = export_body("正文", &atts);
+        assert!(
+            body.contains(&format!("正文\n\n{att}")),
+            "导出直连对话：用空行接上附件摘要"
+        );
+        assert!(
+            !body.contains(&format!("正文 {att}")),
+            "自检：导出用的是空行不是空格，两族连接符不能混"
+        );
+        // 关系式：正文空白时的导出必须等于「正文就是那段附件摘要、且不带附件」。原先写的
+        // `contains("\n\n{att}\n\n")` 押不住——实测把 `trim().is_empty()` 改成
+        // `is_empty()`，前导空白留在外面，那句 contains 照样成立。
+        assert_eq!(
+            export_body("   ", &atts),
+            export_body(&att, &[]),
+            "导出直连对话：正文空白时整条换成附件摘要，不留前导空白"
+        );
+        let pdf = export_body("正文", &[other("表.pdf")]);
+        assert!(
+            pdf.contains("正文") && !pdf.contains("表.pdf"),
+            "导出直连对话：非图片附件不进正文"
+        );
+        // 「附件摘要为空时不许多接一个连接符」只能盯着连接符本身押：关系式在这里没用，
+        // 因为把 `if !att.is_empty()` 改成 `if true` 会同时改掉比较的两边。
+        assert!(
+            !pdf.contains("正文\n\n\n\n"),
+            "导出直连对话：没有图片附件时正文后面不许多出一个空行"
+        );
+
+        let export_group_body = |content: &str, a: &[crate::models::MessageAttachment]| {
+            let p = export_group_conversation(
+                h.clone(),
+                "群名".into(),
+                vec![GroupMessage {
+                    sender_name: "谁".into(),
+                    content: content.into(),
+                    attachments: a.to_vec(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            fs::read_to_string(&p).expect("读回导出文件失败")
+        };
+        let gbody = export_group_body("正文", &atts);
+        assert!(
+            gbody.contains(&format!("正文\n\n{att}")),
+            "导出群聊：用空行接上附件摘要"
+        );
+        assert!(
+            !gbody.contains(&format!("正文 {att}")),
+            "自检：导出用的是空行不是空格"
+        );
+        assert_eq!(
+            export_group_body("   ", &atts),
+            export_group_body(&att, &[]),
+            "导出群聊：正文空白时整条换成附件摘要"
+        );
+        let gpdf = export_group_body("正文", &[other("表.pdf")]);
+        assert!(
+            gpdf.contains("正文") && !gpdf.contains("表.pdf"),
+            "导出群聊：非图片附件不进正文"
+        );
+        assert!(
+            !gpdf.contains("正文\n\n\n\n"),
+            "导出群聊：没有图片附件时正文后面不许多出一个空行"
+        );
+        drop(env);
+    }
+
     #[test]
     fn delete_character_removes_two_person_group_and_stale_speaker_summaries() {
         let env = test_env::scoped_data_dir("cmd-del-char-group");
