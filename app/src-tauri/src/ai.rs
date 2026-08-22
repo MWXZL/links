@@ -146,14 +146,28 @@ fn build_stream_client(connect_secs: u64, api_url: &str) -> Result<reqwest::Clie
         .map_err(|e| format!("创建网络客户端失败: {e}"))
 }
 
-/// 一次性非流式补全：给记忆提取、摘要润色等后台小任务用，直接返回完整文本。
-pub async fn complete_once(
+/// 一次性非流式补全的结果。把「被截断、正文 0 字」单独拎出来，是因为它和「模型
+/// 真的没什么可说」在调用方那边后果完全不同，而两者都是 `content: ""`。
+#[derive(Debug, PartialEq)]
+pub enum Completion {
+    Text(String),
+    /// `finish_reason == "length"` 且正文为空：推理型号把 `max_tokens` 全花在思维链上。
+    /// 实测 `deepseek-v4-flash-vision-exp` 在 240 与 500 两档都是这个结果（`reasoning`
+    /// 占满额度、正文 0 字）。对同一个型号加同一个额度这是**确定性**的，重试不会变好。
+    TruncatedEmpty,
+}
+
+/// 一次性非流式补全，带截断报告。判据取响应里的 `finish_reason`，**不是型号名字**：
+/// 靠名字猜「哪些是推理型号」和视觉白名单那个坑一模一样（见 `supports_vision`），
+/// 而这里本来就有现成的证据可用。正文非空时一律照原样返回，哪怕它被截断了——
+/// 截断的半句比什么都没有强，那是既有行为。
+pub async fn complete_once_reporting(
     provider: &AiProvider,
     model: &str,
     temperature: f32,
     messages: Vec<serde_json::Value>,
     max_tokens: u32,
-) -> Result<String, String> {
+) -> Result<Completion, String> {
     let body = serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens,"stream":false});
     let client = build_http_client(15, 120, &provider.api_url)?;
     let response = request_builder(&client, provider, &body)
@@ -173,11 +187,39 @@ pub async fn complete_once(
     }
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| format!("{} 响应不是有效 JSON", provider.name))?;
-    Ok(value
+    let content = value
         .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
         .unwrap_or_default()
-        .to_string())
+        .to_string();
+    let truncated = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(|v| v.as_str())
+        == Some("length");
+    if content.trim().is_empty() && truncated {
+        return Ok(Completion::TruncatedEmpty);
+    }
+    Ok(Completion::Text(content))
+}
+
+/// 一次性非流式补全：给记忆提取、摘要润色等后台小任务用，直接返回完整文本。
+/// 被截断且没产出正文时报错而不是回空串——调用方全都把空串当「模型认为没什么可
+/// 说」优雅退化，不区分开的话日志里看不出区别。要区别对待的调用方用
+/// `complete_once_reporting`。
+pub async fn complete_once(
+    provider: &AiProvider,
+    model: &str,
+    temperature: f32,
+    messages: Vec<serde_json::Value>,
+    max_tokens: u32,
+) -> Result<String, String> {
+    match complete_once_reporting(provider, model, temperature, messages, max_tokens).await? {
+        Completion::Text(t) => Ok(t),
+        Completion::TruncatedEmpty => Err(format!(
+            "{} 把 {max_tokens} token 额度全花在思维链上，没产出正文（finish_reason=length）",
+            provider.name
+        )),
+    }
 }
 
 /// 从 OpenAI 兼容 chat completions 地址推导同接口的 embeddings 地址。
@@ -637,6 +679,99 @@ mod tests {
 
         assert!(text.contains("preference"));
         server.await.unwrap();
+    }
+
+    /// 回一段指定的非流式 JSON 体，只服务一次请求。
+    async fn spawn_json_once(body: &'static str) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        address
+    }
+
+    async fn report(body: &'static str) -> Completion {
+        let addr = spawn_json_once(body).await;
+        complete_once_reporting(
+            &provider(format!("http://{addr}")),
+            "m",
+            0.2,
+            vec![serde_json::json!({"role":"user","content":"hi"})],
+            240,
+        )
+        .await
+        .expect("HTTP 200 + 合法 JSON 不该报错")
+    }
+
+    /// 推理型号会把 `max_tokens` 全花在思维链上：正文 0 字 + `finish_reason == "length"`。
+    /// 这跟「模型真的没什么可说」都是 `content: ""`，但对调用方后果完全不同——前者是
+    /// 额度没给够（重试同样的额度不会变好），后者是正常结果。所以按响应里的
+    /// `finish_reason` 把两者分开，**不看型号名字**（靠名字猜推理型号和视觉白名单同一个坑）。
+    /// 三条边界一起押，缺任一条都会让「随便回个空串就当截断」或「截断了就丢掉半句正文」溜过去。
+    #[tokio::test]
+    async fn truncated_empty_is_told_apart_from_a_model_with_nothing_to_say() {
+        assert_eq!(
+            report(r#"{"choices":[{"message":{"content":"","reasoning":"想了很久"},"finish_reason":"length"}]}"#).await,
+            Completion::TruncatedEmpty,
+            "正文 0 字 + finish_reason=length：额度被思维链吃光"
+        );
+        assert_eq!(
+            report(r#"{"choices":[{"message":{"content":"   "},"finish_reason":"length"}]}"#).await,
+            Completion::TruncatedEmpty,
+            "只剩空白也算没产出正文"
+        );
+        assert_eq!(
+            report(r#"{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}"#).await,
+            Completion::Text(String::new()),
+            "正常收尾的空回答是既有行为，不许改成截断"
+        );
+        assert_eq!(
+            report(
+                r#"{"choices":[{"message":{"content":"半句就被切"},"finish_reason":"length"}]}"#
+            )
+            .await,
+            Completion::Text("半句就被切".to_string()),
+            "截断但有正文时照原样返回：半句比什么都没有强"
+        );
+        assert_eq!(
+            report(r#"{"choices":[{"message":{"content":"没有 finish_reason 字段"}}]}"#).await,
+            Completion::Text("没有 finish_reason 字段".to_string()),
+            "字段缺失不许当成截断"
+        );
+    }
+
+    /// 包装成 `Result<String,_>` 的那层必须把截断变成 `Err`：三个调用点（记忆抽取、
+    /// 合并判定、摘要润色）都把空串当「模型认为没什么可提」优雅退化，不报错的话
+    /// 日志里看不出区别。错误文案里要带上额度数字，否则看到日志也不知道该调什么。
+    #[tokio::test]
+    async fn complete_once_errors_instead_of_returning_an_empty_truncated_reply() {
+        let addr =
+            spawn_json_once(r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}]}"#)
+                .await;
+        let err = complete_once(
+            &provider(format!("http://{addr}")),
+            "m",
+            0.2,
+            vec![serde_json::json!({"role":"user","content":"hi"})],
+            240,
+        )
+        .await
+        .expect_err("被截断且没正文必须报错，不许回空串");
+        assert!(err.contains("240"), "错误里要说清是哪个额度用光了：{err}");
+        assert!(
+            err.contains("finish_reason=length"),
+            "要留下可查的原因：{err}"
+        );
     }
 
     #[test]

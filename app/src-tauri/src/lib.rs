@@ -10,7 +10,10 @@ mod runtime;
 mod secrets;
 mod storage;
 
-use ai::{complete_once, fetch_embeddings, stream_completion, test_connection, AppState};
+use ai::{
+    complete_once, complete_once_reporting, fetch_embeddings, stream_completion, test_connection,
+    AppState, Completion,
+};
 use base64::Engine as _;
 use intelligence::*;
 use models::*;
@@ -1254,8 +1257,12 @@ async fn judge_merge_groups(
     (groups, true)
 }
 /// 「整理记忆」：先让模型判释义级重复，再套用本地的合并/归档规则。
-/// 判定不可用（没配接口、网络失败、返回不是 JSON）时静默退回纯本地路径，
-/// `report.judged` 留 `false`，前端据此说清楚「本次只合并了逐字重复」。
+/// `report.judged` 的含义是「**请求发出去并且拿到了回复**」，不是「判出了东西」——
+/// 模型回一段「我不确定」也算判过（`consolidate_survives_unparsable_judge_reply` 押着
+/// 这条），前端据此说清楚「本次只合并了逐字重复」。留 `false` 的只有请求这一层不成：
+/// 没配接口、网络失败、HTTP 报错、响应不是合法 JSON、或者额度被思维链吃光没产出正文
+/// （`complete_once` 对后者报错而不是回空串，见那边的注释）。
+/// 此前这段注释把「返回不是 JSON」写成会让 `judged` 留 `false`，与测试押的相反。
 #[tauri::command]
 async fn consolidate_memories(
     app: AppHandle,
@@ -2120,13 +2127,21 @@ async fn send_message(
                 serde_json::json!({"role":"system","content":SUMMARY_POLISH_PROMPT}),
                 serde_json::json!({"role":"user","content":format!("【历史摘要】\n{}",mech.chars().take(4000).collect::<String>())}),
             ];
-            let Ok(text) = complete_once(&provider2, &model2, 0.3, polish_messages, 240).await
-            else {
-                return;
-            };
-            let Some(cleaned) = clean_summary_output(&text, 800) else {
-                return;
-            };
+            // 结局分三种，区别只在「锚点要不要推进」：
+            // - 拿到可用正文 → 存润色结果，锚点推进。
+            // - **确定性**失败（额度被思维链吃光、正文 0 字；或模型答了但不可用，例如拒答）
+            //   → 机械摘要留着不动，但锚点照样推进。不推进的话 `needs_summary_polish`
+            //   恒真，**每条消息**都会再发一次注定拿不到正文的请求：2026-08-22 量过，
+            //   5 条消息发 5 次（正常型号只发 1 次），而且每次都按满额思维链计费。等下一批
+            //   摘要跨过阈值，`summarized_messages` 变了，自然会再试一次。
+            // - **临时**失败（网络、超时、5xx）→ 什么都不动，下条消息重试。
+            let polished =
+                match complete_once_reporting(&provider2, &model2, 0.3, polish_messages, 240).await
+                {
+                    Ok(Completion::Text(text)) => clean_summary_output(&text, 800),
+                    Ok(Completion::TruncatedEmpty) => None,
+                    Err(_) => return,
+                };
             let Ok(sp2) = summary_path(&app2) else { return };
             let mut fresh: HashMap<String, ConversationSummary> = read_json(&sp2);
             let Some(cur) = fresh.get(&summary_key2) else {
@@ -2135,10 +2150,12 @@ async fn send_message(
             if cur.summarized_messages != summarized_now {
                 return;
             }
+            // 润色没成时保留磁盘上那份机械摘要原文（CAS 已确认锚点没变，它就是这一批的）。
+            let summary_text = polished.unwrap_or_else(|| cur.summary.clone());
             fresh.insert(
                 summary_key2,
                 ConversationSummary {
-                    summary: cleaned,
+                    summary: summary_text,
                     summarized_messages: summarized_now,
                     updated_at: now(),
                     polished_messages: summarized_now,
@@ -3151,6 +3168,157 @@ mod command_tests {
 
     fn read_summaries(dir: &std::path::Path) -> HashMap<String, ConversationSummary> {
         read_json(&dir.join("conversation_summaries.json"))
+    }
+
+    /// 双模 mock：`stream:true` 回固定 SSE（主回复走这条），`stream:false` 回指定的整段
+    /// HTTP 响应（摘要润色的 `complete_once_reporting` 走这条）并计数。计数是重点——
+    /// 只断言最终落盘内容的话，「每条消息都重发一次注定失败的请求」这种纯浪费全绿。
+    async fn spawn_polish_server(
+        polish_response: &'static str,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sink = calls.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0_u8; 65536];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let streaming = String::from_utf8_lossy(&buf[..n]).contains("\"stream\":true");
+                    let response = if streaming {
+                        let body = format!(
+                            "data: {}\ndata: [DONE]\n",
+                            serde_json::json!({"choices":[{"delta":{"content":"好的"}}]})
+                        );
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}")
+                    } else {
+                        sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        polish_response.to_string()
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (addr, calls)
+    }
+
+    fn json_200(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    /// 发 `rounds` 条消息（每条都够长、都会触发摘要），返回（非流式请求次数, 落盘的摘要）。
+    async fn run_polish_rounds(
+        tag: &str,
+        polish_response: &'static str,
+        rounds: usize,
+    ) -> (usize, Option<ConversationSummary>) {
+        let env = test_env::scoped_data_dir(tag);
+        let app = runtime::test_app();
+        let h = app.handle().clone();
+        let (addr, calls) = spawn_polish_server(polish_response).await;
+        write_providers_json(
+            &h,
+            &[AiProvider {
+                id: "mock".into(),
+                name: "Mock".into(),
+                api_url: format!("http://{addr}"),
+                default_model: "m".into(),
+                api_key: String::new(),
+                enabled: true,
+            }],
+        )
+        .unwrap();
+        fs::write(env.dir.join(EXAMPLE_SEED_MARKER), "seeded once").unwrap();
+        write_characters(&h, &[fixture_character("c1", "mock", 1000)]).unwrap();
+        for i in 0..rounds {
+            send_message(
+                h.clone(),
+                app.state(),
+                "c1".into(),
+                long_history(40),
+                format!("req-{i}"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            // 润色是后台任务，等它跑完再看下一轮（不等的话计数会偏低，量出来的结论会反过来）。
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        }
+        let n = calls.load(std::sync::atomic::Ordering::SeqCst);
+        let saved = read_summaries(&env.dir).get("c1").cloned();
+        (n, saved)
+    }
+
+    /// 摘要润色**确定性**失败时必须把锚点推进，否则 `needs_summary_polish` 恒真，
+    /// 每条消息都会再发一次注定拿不到正文的请求。2026-08-22 量过修之前的行为：
+    /// 5 条消息发 5 次（正常型号只发 1 次），而推理型号每次都按满额思维链计费——
+    /// 也就是说这个洞在最贵的那类型号上最贵，而且日志里一点痕迹都没有。
+    ///
+    /// 三种结局分开押，因为它们要的行为**互相冲突**，只押其中一种会让另一种静默漂移：
+    /// ① 拿到正文 → 存润色结果；② 确定性失败（额度被思维链吃光 / 模型答了但不可用）
+    /// → 机械摘要留着、锚点照样推进、**不再重发**；③ 临时失败（5xx、网络）→ 什么都
+    /// 不动、**下条消息继续重试**。把 ③ 也一起「推进锚点」是最容易犯的过度修复：
+    /// 那样一次网络抖动就会让这一批摘要永远失去润色机会。
+    #[test]
+    fn summary_polish_stops_retrying_deterministic_failures_but_keeps_retrying_transient_ones() {
+        test_runtime().block_on(async {
+            // ② 推理型号的真实形状：正文 0 字、finish_reason=length、额度全在思维链上。
+            let truncated = Box::leak(
+                json_200(
+                    r#"{"choices":[{"message":{"content":"","reasoning":"想了很久"},"finish_reason":"length"}],"usage":{"completion_tokens":240,"completion_tokens_details":{"reasoning_tokens":240}}}"#,
+                )
+                .into_boxed_str(),
+            );
+            let (calls, saved) = run_polish_rounds("polish-truncated", truncated, 5).await;
+            let saved = saved.expect("机械摘要必须在");
+            assert_eq!(calls, 1, "确定性失败只许试一次，不许每条消息重发一次");
+            assert!(
+                !saved.summary.is_empty(),
+                "润色失败不许把机械摘要顶成空的：那等于连降级路径一起弄丢"
+            );
+            assert_eq!(
+                saved.polished_messages, saved.summarized_messages,
+                "锚点必须推进到本批，否则下条消息又会重发"
+            );
+
+            // ① 正常正文：润色结果落盘，也只发一次。
+            let normal = Box::leak(
+                json_200(
+                    r#"{"choices":[{"message":{"content":"润色后的摘要正文。"},"finish_reason":"stop"}]}"#,
+                )
+                .into_boxed_str(),
+            );
+            let (calls, saved) = run_polish_rounds("polish-normal", normal, 5).await;
+            let saved = saved.expect("摘要必须在");
+            assert_eq!(calls, 1, "润色成功之后同一批不该再润");
+            assert_eq!(
+                saved.summary, "润色后的摘要正文。",
+                "拿到正文时必须存润色结果，而不是继续用机械摘要"
+            );
+
+            // ③ 临时失败：锚点不许推进，每条消息都要重试。
+            let transient = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let (calls, saved) = run_polish_rounds("polish-transient", transient, 3).await;
+            let saved = saved.expect("机械摘要必须在");
+            assert_eq!(calls, 3, "服务端临时故障必须继续重试，不许被当成确定性失败咽下");
+            assert_eq!(
+                saved.polished_messages, 0,
+                "临时失败不许推进锚点，否则一次网络抖动就永久失去这批的润色机会"
+            );
+        });
     }
 
     /// 本地 mock 一次性补全服务器：把收到的原始请求存起来，按 `reply` 回一段
