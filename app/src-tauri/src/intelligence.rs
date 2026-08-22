@@ -1304,10 +1304,16 @@ pub fn supports_vision(model: &str) -> bool {
     }
     // Explicit non-vision families first
     // DeepSeek 整族默认无视觉，唯一例外是官方明确标了 vision 的型号（2026-08 起的
-    // deepseek-v4-flash-vision-exp）。其余型号送图会返回 400「This model does not
-    // support image」，所以这个 early-return 必须留着。不给那个型号写专门的词根：
-    // 让它落到下面通用的 "vision" 上——厂商以后出 -vision-preview / -vision-pro
+    // deepseek-v4-flash-vision-exp）。其余型号送图，厂商会返回 400「This model does not
+    // support image」——2026-08-22 真机实测过（`deepseek-v4-flash` + 同一张图，400），
+    // 所以这个 early-return 必须留着，它挡得对而不是过度保守。不给那个视觉型号写专门的
+    // 词根：让它落到下面通用的 "vision" 上——厂商以后出 -vision-preview / -vision-pro
     // 之类的小版本不必再回来改这里，与 gpt-5 / GLM-*V 用词根覆盖整族是同一个理由。
+    //
+    // 已知的一个漏判，尚未实测：`deepseek-ai/DeepSeek-OCR`（SiliconFlow 在架）按定义就吃
+    // 图，但 id 里有 deepseek、没有 vision，会被这一行判成无视觉、图片静默换成文字说明。
+    // 之所以先不补 "ocr" 词根：手上的 SiliconFlow Key 余额为 0（402），送图验不了，而
+    // 「按名字猜它能看图」正是这份白名单一直在避免的那种依据。等有余额的账号再定。
     if m.contains("deepseek") && !m.contains("vision") {
         return false;
     }
@@ -2913,9 +2919,11 @@ mod tests {
     /// 带 "vision" 的放行、不带的照旧全挡。刻意不写死那个具体型号 id——押住的是
     /// 「有 vision 就放行」这条规则，厂商出 -vision-preview / -vision-pro 时不用回来改测试。
     ///
-    /// 尚未验证的一件事写在这里：官方文档没说视觉请求是否支持流式，而本应用发消息走的
-    /// 是 SSE。所以「白名单放行」只保证图片会被按 `image_url` 送出去，不等于厂商侧在
-    /// 流式下也能看懂——那一条要等真机拿一个有余额的账号实测（产品计划书里那个条件项）。
+    /// 2026-08-22 补记：厂商侧那一半已经真机验完，不再是悬着的了。用有余额的官方 Key 送
+    /// 一张点阵造的四位数图（`4816`），请求体逐字照抄 `stream_completion`（含 `stream:true`、
+    /// 不带 `max_tokens`）——`text/event-stream`，238 帧 delta 拼起来正好是 `4816`；同一张图
+    /// 送 `deepseek-v4-flash` 被 400「This model does not support image」挡回。也就是说
+    /// **放行的那个词根确实能用，挡住的那些也确实该挡**，这条测试的两侧都对应真实行为。
     #[test]
     fn vision_whitelist_opens_exactly_one_word_root_for_deepseek() {
         // 官方标了 vision 的型号，以及厂商以后可能出的同族小版本
