@@ -2,6 +2,13 @@
 
 ## 未发布
 
+- **门禁第 52 条（Tauri 命令名契约）的「喊出方」清单改成扫目录，补掉一处已经存在的盲区。** 它原先只从 `[main.ts, live-release-acceptance.mjs, verify-vision-image.mjs]` 三家扒 `invoke/streamCommand/inv("…")` 调用点，而 `verify-embedding-reindex.mjs` 的 8 处 `inv(` 没人看：把其中一个改成后端不存在的名字（`list_knowledge_documents` → `list_knowledge_docs`），60 条门禁**全绿**——脚本下次跑起来就是「command not found」。
+
+  - 没有采用「把这个脚本也加进清单」的最小修法。手写清单的毛病是补一个还会漏下一个，所以改成 `readdir("scripts")` 扫全部 `*.mjs`。**排掉门禁自己**：它内部引用了一段 `main.ts` 源码做检查，里面带 `invoke("update_branch")`，算进去就是个假调用点。再加一条兜底——扒到的脚本数少于 10 就直接红，免得哪天 `readdir` 拿不到东西时这条检查静默退化成只看 `main.ts`。
+  - 顺手押住前端那一侧的镜像盲区：`src/` 下除 `main.ts`（22 处 `invoke(`）与 `api.ts`（`streamCommand` 定义 + 唯一那处动态 `invoke<T>(command, args)`）之外，不许有第三个文件直接喊命令。实测现状确实只有这两个，所以这条是**缺席断言**，不是重构。
+  - 两个变异都接住了，两处都已还原（sha256 比对）：① reindex 脚本喊不存在的命令名 → 门禁红，而同一个变异拿老三家清单单独跑一遍**照样绿**，这就是盲区的证据；② 给 `session.ts` 塞一句 `invoke("list_characters")` → 门禁红。
+  - **`declared ⊆ called`（后端每个命令都得有人喊）这个方向确实被放松了一点**：只被验收脚本喊、前端已经删干净的命令，现在不算「没人喊」。量过，今天不构成损失——reindex 那 8 个命令名 `main.ts` 全都在喊；而且老清单本来就把两个验收脚本当合法调用方，这个口子不是新开的。
+
 - **修掉一个静默的持续开销：推理型号上摘要润色会在「每条消息」上重发一次注定拿不到正文的请求。** 计划书里这条挂的是「静默的**质量**损失」（记忆抽不出、摘要不润色）。量下来还多一条，而且更贵：
 
   | 润色接口回什么 | 5 条消息触发的非流式请求 | `polished_messages` |
