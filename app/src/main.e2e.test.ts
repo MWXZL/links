@@ -1015,4 +1015,63 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     expect(q("#branch-list").innerHTML).toBe(""); // 阿甲的列表没画到波乙的面板里
     expect(q("#branch-overlay").classList.contains("hidden")).toBe(true); // 面板被收掉了
   });
+
+  // ===== 委派器怎么读 data-* =====
+  // 这两条押的是 2026-08-22 把 25 个分支的「属性名写两遍」收进 ui/actions.ts 那次改动。
+  // 单元测试（src/ui/actions.test.ts）押的是那四个函数的性质，这里押的是委派器真的经由
+  // 它们做事——载荷坏了就整条作废，而不是静默换一条会话 / 换一个下标。
+
+  it("载荷的 kind 被改坏时这一下什么都不做——原先它会静默落到群那份历史上", async () => {
+    // 原来五个分支写的是 `p[0] as "direct"|"group"`，而 `historyOf` 是
+    // `kind==="direct"?direct:groupHistory`——**任何不是 direct 的字符串都算群聊**。
+    // 所以「单聊里点收藏、但 kind 那半边是垃圾值」原先会去改群那份的第 0 条并落盘。
+    // 这条用例要能分辨，groupHistory 必须是非空的：先进群一趟把它装上，再回单聊。
+    await bootApp({ withGroup: true });
+    await click('[data-group="g1"]');
+    expect(texts().length).toBeGreaterThan(0);
+    await click('[data-char="a"]');
+    expect(texts()).toEqual(["A1", "A2", "A3"]);
+    const groupBefore = structuredClone(groupStores.g1);
+
+    const star = q<HTMLElement>('[data-star="direct:0"]');
+    star.setAttribute("data-star", "nope:0");
+    star.click();
+    await flush();
+
+    expect(store.a.some((m) => m.starred)).toBe(false); // 单聊没动
+    expect(groupStores.g1).toEqual(groupBefore); // 群那份一个字都没动（原先这里会多一条 starred）
+
+    // 下标那半边空着也一样：`Number("")` 是 0，原先会去收藏第一条。
+    star.setAttribute("data-star", "direct:");
+    star.click();
+    await flush();
+    expect(store.a.some((m) => m.starred)).toBe(false);
+
+    // 对照组：同一颗按钮，载荷正常时必须真的收藏得上——否则上面两条只是「按钮坏了」。
+    star.setAttribute("data-star", "direct:0");
+    star.click();
+    await flush();
+    expect(store.a[0].starred).toBe(true);
+  });
+
+  it("群成员上下移：方向是按哪个属性在决定的，反了就是点上移往下走", async () => {
+    // 这一支此前一条测试都没有，而它原来把属性名写了四遍
+    // （matches 两个、getAttribute 两个、hasAttribute 一个），方向靠 hasAttribute 判。
+    // 现在方向由「哪个 helper 返回了非 null」决定，等价性需要真点一下才算数。
+    await bootApp({ withGroup: true });
+    await click('[data-edit-group="g1"]');
+    const order = () => [...document.querySelectorAll("#group-members .member-row")].map((r) => r.querySelector("span:last-of-type")?.textContent ?? "");
+    expect(order()).toEqual(["阿甲", "波乙"]);
+
+    await click('[data-member-down="a"]'); // 阿甲往下
+    expect(order()).toEqual(["波乙", "阿甲"]);
+
+    await click('[data-member-up="a"]'); // 再往上，回原位
+    expect(order()).toEqual(["阿甲", "波乙"]);
+
+    // 边界：第一个点上移越界，顺序不许动（i-1 是 -1，那句 j>=0 拦着）
+    (q('[data-member-up="a"]') as HTMLButtonElement).disabled = false;
+    await click('[data-member-up="a"]');
+    expect(order()).toEqual(["阿甲", "波乙"]);
+  });
 });
