@@ -605,15 +605,7 @@ fn export_conversation(
     let file = dir.join(format!("{}-{}.md", safe_name(&character_name), now()));
     let mut text = format!("# 与 {character_name} 的对话\n\n");
     for m in history {
-        let mut body = m.content.clone();
-        let att = attachment_summary(&m.attachments);
-        if !att.is_empty() {
-            if body.trim().is_empty() {
-                body = att;
-            } else {
-                body = format!("{body}\n\n{att}");
-            }
-        }
+        let body = merge_attachment_summary(&m.content, &m.attachments, "\n\n");
         text.push_str(&format!(
             "## {}\n\n{}\n\n",
             if m.role == "user" {
@@ -753,15 +745,7 @@ fn export_group_conversation(
     let file = dir.join(format!("{}-{}.md", safe_name(&group_name), now()));
     let mut text = format!("# 群聊：{group_name}\n\n");
     for m in history {
-        let mut body = m.content.clone();
-        let att = attachment_summary(&m.attachments);
-        if !att.is_empty() {
-            if body.trim().is_empty() {
-                body = att;
-            } else {
-                body = format!("{body}\n\n{att}");
-            }
-        }
+        let body = merge_attachment_summary(&m.content, &m.attachments, "\n\n");
         text.push_str(&format!("## {}\n\n{}\n\n", m.sender_name, body));
     }
     fs::write(&file, text).map_err(|e| format!("导出失败: {e}"))?;
@@ -2089,16 +2073,7 @@ fn add_reply_context(content: serde_json::Value, reply: Option<&ReplyRef>) -> se
 
 fn text_query_from_history(history: &[ChatMessage]) -> String {
     if let Some(m) = history.iter().rev().find(|m| m.role == "user") {
-        let mut q = expand_builtin_emojis(&m.content);
-        let att = attachment_summary(&m.attachments);
-        if !att.is_empty() {
-            if q.trim().is_empty() {
-                q = att;
-            } else {
-                q = format!("{q} {att}");
-            }
-        }
-        q
+        merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ")
     } else {
         String::new()
     }
@@ -2261,30 +2236,13 @@ async fn send_group_message(
     let query = {
         let last = history.last();
         if let Some(m) = last {
-            let mut q = expand_builtin_emojis(&m.content);
-            let att = attachment_summary(&m.attachments);
-            if !att.is_empty() {
-                if q.trim().is_empty() {
-                    q = att;
-                } else {
-                    q = format!("{q} {att}");
-                }
-            }
-            q
+            merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ")
         } else {
             String::new()
         }
     };
     if let Some(u) = history.iter().rev().find(|m| m.sender_type == "user") {
-        let mut mem = expand_builtin_emojis(&u.content);
-        let att = attachment_summary(&u.attachments);
-        if !att.is_empty() {
-            if mem.trim().is_empty() {
-                mem = att;
-            } else {
-                mem = format!("{mem} {att}");
-            }
-        }
+        let mem = merge_attachment_summary(&expand_builtin_emojis(&u.content), &u.attachments, " ");
         maybe_capture_memory(
             &app,
             &c.id,

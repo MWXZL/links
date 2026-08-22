@@ -31,15 +31,8 @@ pub fn summarize_chat(messages: &[ChatMessage], max_chars: usize) -> String {
     let mut facts = Vec::new();
     for m in messages {
         let label = if m.role == "user" { "用户" } else { "角色" };
-        let mut expanded = expand_builtin_emojis(&m.content);
-        let att = attachment_summary(&m.attachments);
-        if !att.is_empty() {
-            if expanded.trim().is_empty() {
-                expanded = att;
-            } else {
-                expanded = format!("{expanded} {att}");
-            }
-        }
+        let expanded =
+            merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ");
         let compact = expanded.split_whitespace().collect::<Vec<_>>().join(" ");
         if !compact.is_empty() {
             facts.push(format!("{label}: {compact}"));
@@ -89,15 +82,8 @@ pub fn group_transcript(history: &[GroupMessage], max_tokens: usize) -> String {
     let mut lines = Vec::new();
     let mut used = 0;
     for m in history.iter().rev() {
-        let mut body = expand_builtin_emojis(&m.content);
-        let att = attachment_summary(&m.attachments);
-        if !att.is_empty() {
-            if body.trim().is_empty() {
-                body = att;
-            } else {
-                body = format!("{body} {att}");
-            }
-        }
+        let body =
+            merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ");
         let line = if let Some(reply) = &m.reply_to {
             format!(
                 "{}：{}（回复 {}：{}）",
@@ -1262,15 +1248,8 @@ pub fn summarize_group(messages: &[GroupMessage], max_chars: usize) -> String {
     let joined = messages
         .iter()
         .map(|m| {
-            let mut body = expand_builtin_emojis(&m.content);
-            let att = attachment_summary(&m.attachments);
-            if !att.is_empty() {
-                if body.trim().is_empty() {
-                    body = att;
-                } else {
-                    body = format!("{body} {att}");
-                }
-            }
+            let body =
+                merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ");
             format!(
                 "{}: {}",
                 m.sender_name,
@@ -1471,6 +1450,34 @@ pub fn attachment_summary(attachments: &[crate::models::MessageAttachment]) -> S
         String::new()
     } else {
         format!("[图片:{}]", images.join("、"))
+    }
+}
+
+/// 把附件摘要并进正文，全项目唯一一处。规则三条：没有图片附件时正文原样返回；
+/// 正文只剩空白时整条换成摘要（不留一个孤零零的分隔符）；否则 `正文 + sep + 摘要`。
+///
+/// `sep` 是显式参数而不是写死的空格，因为两类调用点的约定本来就不同，而这个差别是
+/// 有意的：进模型上下文的 6 处（两个摘要器、群聊转录、查询、群聊记忆抽取）用单空格，
+/// 导出 Markdown 的 2 处用空行——导出的正文是给人读的段落，用空格会把摘要黏在句尾。
+/// 让每个调用点自己说要哪一个，比默认单空格再让那两处去覆盖更难写错。
+///
+/// 收拢之前这三条判断在 8 个地方各手写一遍，而且一处都没有测试押着（改任意一处的
+/// 连接符，129 个后端测试全绿）。等价性靠先落地的两条测试证：`intelligence.rs` 的
+/// `attachment_merge_rule_pinned_in_summarizers_and_transcript` 与 `lib.rs` 的
+/// `attachment_merge_rule_pinned_in_query_and_exports` 是上一个提交加的，本次收拢
+/// 一个字都没动它们，仍全绿。
+pub fn merge_attachment_summary(
+    body: &str,
+    attachments: &[crate::models::MessageAttachment],
+    sep: &str,
+) -> String {
+    let att = attachment_summary(attachments);
+    if att.is_empty() {
+        body.to_string()
+    } else if body.trim().is_empty() {
+        att
+    } else {
+        format!("{body}{sep}{att}")
     }
 }
 
