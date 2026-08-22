@@ -145,6 +145,86 @@ describe("markdown lite", () => {
   it("highlights @mentions", () => {
     expect(renderMarkdownLite("hey @Peter")).toContain('class="md-at"');
   });
+
+  // 2026-08-22 的第三档评估：本来打算把这 62 行换成 marked + DOMPurify，量完决定不换
+  // （理由记在 CHANGELOG）。既然要继续手写，它的安全性质就必须押住——原来只有 3 条测试，
+  // 而且都是 `not.toContain("<script>")` 这种「点名黑名单」，换个 payload 就漏。
+  //
+  // 下面改成结构断言：转义器把用户输入里的 `<` 全变成 `&lt;`，所以输出里**残留的每一个裸
+  // `<` 都必须来自模板**。把标签 token 全抠出来跟白名单比，等于一次性证明「没有 HTML 透传」，
+  // 而不是逐个 payload 猜。
+  const TEMPLATE_TAGS = new Set([
+    '<div class="md-p">', '<div class="md-h1">', '<div class="md-h2">', '<div class="md-h3">',
+    '<div class="md-li">', '<span class="md-at">', '<code class="md-inline">',
+    '<pre class="md-code">', "<code>", "<strong>", "<em>", "<br>",
+    "</div>", "</span>", "</code>", "</pre>", "</strong>", "</em>",
+  ]);
+  const tagsOf = (html: string) => html.match(/<[^>]*>/g) ?? [];
+
+  it("任何输入都只能带出模板里那几个标签，标不出第二种属性", () => {
+    const payloads = [
+      "<script>alert(1)</script>",
+      "<img src=x onerror=alert(1)>",
+      "<svg/onload=alert(1)>",
+      '<iframe src="javascript:alert(1)"></iframe>',
+      "**<b onclick='x'>粗</b>**",
+      '# <a href="javascript:alert(1)">标题</a>',
+      "- <style>body{display:none}</style>",
+      "`<script>alert(1)</script>`",
+      "```\n<script>alert(1)</script>\n```",
+      '<div class="md-p" onmouseover="alert(1)">冒充自己人</div>',
+      "@<img src=x onerror=alert(1)>",
+      '*"><textarea>*',
+    ];
+    for (const p of payloads) {
+      const html = renderMarkdownLite(p);
+      const unknown = tagsOf(html).filter((t) => !TEMPLATE_TAGS.has(t));
+      expect(unknown, `payload: ${p}`).toEqual([]);
+    }
+  });
+
+  it("引号和 & 逐字转义，属性边界插不进去", () => {
+    const html = renderMarkdownLite(`他说 "危险" 而且 'also' & <还有>`);
+    expect(html).toContain("&quot;危险&quot;");
+    expect(html).toContain("&#39;also&#39;");
+    expect(html).toContain("&amp;");
+    expect(html).toContain("&lt;还有&gt;");
+    // 转义后的正文里不该再出现裸引号——出现就说明有个属性位漏了。
+    expect(html.replace(/<[^>]*>/g, "")).not.toMatch(/["']/);
+  });
+
+  it("行内代码的占位符伪造不出来", () => {
+    // 实现内部用 0x00 包一个序号当行内代码的占位符。用户要是自己打出这串，不能借此取到
+    // codes 数组里不存在的下标（会渲染成字面量 undefined），也不能顶掉真代码。
+    // NUL 不写字面量：源文件里塞真 0x00 会让 git 把整个文件当二进制。
+    const NUL = String.fromCharCode(0);
+    const html = renderMarkdownLite(`${NUL}0${NUL} 前面这串是假的 \`真的\``);
+    expect(html).not.toContain("undefined");
+    expect(html).toContain('<code class="md-inline">真的</code>');
+    // 修之前这里是 2：假占位符顶到了 codes[0] 上，把「真的」又渲染了一遍。
+    expect(tagsOf(html).filter((t) => t === '<code class="md-inline">')).toHaveLength(1);
+    expect(html).toContain("前面这串是假的");
+    // 下标越界的那一路：正文里没有任何行内代码，假占位符也不能变出一个来。
+    const stray = renderMarkdownLite(`${NUL}9${NUL} 一句普通话`);
+    expect(stray).not.toContain("undefined");
+    expect(stray).not.toContain("md-inline");
+    expect(stray).toContain("一句普通话");
+  });
+
+  it("围栏代码块里既不解析 markdown 也不解析 HTML", () => {
+    const html = renderMarkdownLite("```\n<img src=x onerror=alert(1)>\n**不该加粗**\n```");
+    expect(html).toContain('<pre class="md-code"><code>');
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(html).toContain("**不该加粗**");
+    expect(html).not.toContain("<strong>");
+  });
+
+  it("@ 提示只吃安全字符，撞上尖括号就收住", () => {
+    const html = renderMarkdownLite("@阿甲<b>还有</b>");
+    expect(html).toContain('<span class="md-at">@阿甲</span>');
+    expect(html).toContain("&lt;b&gt;");
+    expect(tagsOf(html).filter((t) => !TEMPLATE_TAGS.has(t))).toEqual([]);
+  });
 });
 
 describe("v1.2 session and mention helpers", () => {

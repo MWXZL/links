@@ -5,8 +5,9 @@ export const $ = <T extends Element>(s: string): T => {
   return e;
 };
 
-export const esc = (v: string) =>
-  v.replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[c]!));
+// 转义只有一份实现，在 domain.ts（下层）。这里保留同名再导出，是为了让 ui/* 那些
+// `import { esc } from "./dom"` 一行都不用改——同时也堵住「在这儿再写一份」的路。
+export { esc } from "../domain";
 
 export const id = (p: string) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 

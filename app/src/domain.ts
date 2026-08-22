@@ -52,11 +52,20 @@ export function supportsVision(model: string): boolean {
   return ["gpt-4o","gpt-4.1","gpt-4-turbo","gpt-4-vision","gpt-5","o1","o3","o4","gemini","claude-3","claude-4","claude-sonnet","claude-opus","claude-haiku","qwen-vl","qwen2-vl","qwen2.5-vl","qvq","llava","glm-4v","glm-4.1v","glm-4.5v","-omni","vision","-vl-","-vl","vl-"].some((n) => m.includes(n));
 }
 
+/** HTML 转义：拼标记时唯一的出口。
+ *
+ *  原来这份逐字相同的实现有两处——这里一份（长在 renderMarkdownLite 里面）、ui/dom.ts
+ *  一份。两份都对，但危险的不是「现在不一致」而是「可以各自改」：谁把一处收紧了，另一处
+ *  会安静地留在旧强度上。所以并成一份放在下层，ui/dom.ts 从这里再导出，调用点一个都不用动。 */
+export const esc = (v: string) =>
+  v.replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[c]!));
+
 /** Lightweight markdown for chat bubbles (no HTML pass-through). */
 export function renderMarkdownLite(src: string): string {
-  const esc = (v: string) =>
-    v.replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[c]!));
-  const lines = src.replace(/\r\n/g, "\n").split("\n");
+  // 0x00 是下面行内代码的占位符字符，先把用户输入里的清掉：不清的话，正文里打一串
+  // 0x00+数字+0x00 就能顶到 codes 的下标上，凭空多渲染一个行内代码块（下标越界时更直接
+  // 渲染出字面量 undefined）。
+  const lines = src.replace(/\u0000/g, "").replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
   let inCode = false;
   let codeBuf: string[] = [];
