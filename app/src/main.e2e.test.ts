@@ -82,6 +82,16 @@ let branches: Record<string, { id: string; label: string; created_at: number; hi
 let branchSeq: number;
 /** 每次 `debug_retrieval` 的入参：检索调试那个框到底把哪个角色、哪串查询词送下来了。 */
 let retrievalCalls: { characterId: string; query: string }[];
+/** 假备份库，形状照着 `list_backups` 的 `[文件名, 字节数]`。恢复只记名字，不真的换数据。 */
+let backups: [string, number][];
+let restored: string[];
+/** `set_rag_config` 的入参与 `reindex_knowledge` 被调的次数：「换了 embedding 必须重建索引」
+ *  这件事只能靠这两个一起看——单看配置存下来了，索引还是旧模型算的那份。 */
+let ragCalls: { provider: string; model: string }[];
+let reindexCalls: number;
+/** 带图那条消息用的附件路径与假数据 URL。 */
+const ATT_PATH = "images/猫.png";
+const DATA_URL = "data:image/png;base64,iVBORw0KGgo=";
 const branchHeads = (key: string) =>
   (branches[key] ?? []).map((b) => ({ id: b.id, label: b.label, created_at: b.created_at, message_count: b.history.length }));
 /** 第几次 boot。`vi.resetModules()` 换掉的是模块实例，**挂在 `document` 上的点击委派
@@ -96,13 +106,17 @@ const flush = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad?: string; slowGroupLoad?: string; withGroup?: boolean; withGreeter?: boolean; noProvider?: boolean; ackPrivacy?: boolean }): Promise<void> {
+async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad?: string; slowGroupLoad?: string; withGroup?: boolean; withGreeter?: boolean; noProvider?: boolean; ackPrivacy?: boolean; seedStorage?: Record<string, string>; noBackups?: boolean; rag?: { embedding_provider_id: string; embedding_model: string }; withImage?: boolean; failAttachment?: boolean }): Promise<void> {
   store = {
     a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
     b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
   };
   // 历史为空 + 有问候语 = 唯一能走到「合成问候气泡」那条分支的局面。
   if (opts?.withGreeter) store.c = [];
+  // 带图那条消息只在用到时才挂上去：`store.a` 的长度是别的用例断言里的下标基准。
+  if (opts?.withImage) {
+    store.a = [...store.a, { ...msg("user", "看这张"), attachments: [{ id: "att1", name: "猫.png", mime: "image/png", path: ATT_PATH }] }];
+  }
   // 这段群历史是**照着两个循环里那条跳过规则**挑的：占位（保持沉默 / 未发言）各一条、
   // 同一个发言人连着两条（`showAuthor` 折叠）、用户发言穿插。
   groupStores = {
@@ -123,13 +137,26 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
   branches = {};
   branchSeq = 0;
   retrievalCalls = [];
+  backups = opts?.noBackups ? [] : [["backup-2026-08-20.zip", 4096], ["backup-2026-08-19.zip", 2048]];
+  restored = [];
+  ragCalls = [];
+  reindexCalls = 0;
   const myBoot = ++bootSeq;
   const live = () => myBoot === bootSeq;
   vi.resetModules();
   localStorage.clear();
   // 「上次已经看过隐私说明」只能在 import 之前塞进去：main.ts 一加载就读它。
   if (opts?.ackPrivacy) localStorage.setItem("privacy-notice-ack-v1", "1");
+  // 同理，「上次存下来的偏好」也只能在 import 之前塞：boot() 一开头就读 localStorage。
+  for (const [k, v] of Object.entries(opts?.seedStorage ?? {})) localStorage.setItem(k, v);
   document.body.innerHTML = INDEX_BODY;
+  // `document.body.innerHTML=` 换不掉 `<html>` 上的属性，而外观设置写的正是那里——上一条
+  // 用例留下的 data-theme/data-font 会一直挂着。这两句是台子的卫生，不是承重墙：量过，
+  // 「boot 不读回存下来的主题 / 字号」这两个变异有没有它都一样红（外观那两条用例 boot 了
+  // 好几次、每次塞的值不同，光靠陈旧属性糊不过去）。留着是为了让**只 boot 一次**的用例
+  // 也能诚实——那种用例断言的属性可能整段是上一条留下的。
+  document.documentElement.removeAttribute("data-theme");
+  document.documentElement.removeAttribute("data-font");
 
   const fake = async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
     // 不是当前这次 boot 的调用一律空转：既不卡、也不写 `store`、也不记 `streamed`。
@@ -204,7 +231,25 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
         delete store[id];
         return [character("a", "阿甲"), character("b", "波乙")].filter((c) => c.id !== id);
       }
-      case "get_rag_config": return { embedding_provider_id: "", embedding_model: "" };
+      case "get_rag_config": return opts?.rag ?? { embedding_provider_id: "", embedding_model: "" };
+      case "set_rag_config": {
+        const cfg = args?.config as { embedding_provider_id?: string; embedding_model?: string } | undefined;
+        ragCalls.push({ provider: String(cfg?.embedding_provider_id ?? ""), model: String(cfg?.embedding_model ?? "") });
+        return null;
+      }
+      // 真后端返回的是重建了多少个资料块，界面把这个数念到提示里，所以给个固定值。
+      case "reindex_knowledge": { reindexCalls++; return 7; }
+      case "list_backups": return structuredClone(backups);
+      case "backup_all": {
+        backups = [["backup-刚备的.zip", 8192], ...backups];
+        return "X:/test/backups/backup-刚备的.zip";
+      }
+      case "restore_backup": { restored.push(String(args?.backupName)); return null; }
+      // 气泡里的图不是渲染时就有 src 的：先画空的，再由 hydrateBubbleImages 拿这个命令去补。
+      case "load_attachment_data_url": {
+        if (opts?.failAttachment) throw new Error("读不出来");
+        return DATA_URL;
+      }
       case "debug_retrieval": {
         retrievalCalls.push({ characterId: String(args?.characterId), query: String(args?.query) });
         // 命中与否由 query 决定：这样「查询词根本没送下来」和「命中了但没画出来」是
@@ -274,6 +319,17 @@ const branchRows = (): string[][] =>
   ]);
 /** 当前还挂在页面上的提示条。它们 3.2 秒后才自己走，用例跑不了那么久。 */
 const toasts = (): string[] => [...document.querySelectorAll(".toast")].map((e) => e.textContent ?? "");
+/** 某个 picker 里带 `active` 的那几档（正常只该有一档）。 */
+const activePicker = (sel: string, attr: string): (string | null)[] =>
+  [...q(sel).querySelectorAll(`[${attr}]`)].filter((b) => b.classList.contains("active")).map((b) => b.getAttribute(attr));
+/** 翻转「系统偏好深色」。happy-dom 把它放在 `happyDOM.settings.device` 上，`matchMedia`
+ *  每次读的时候现算——但改设置**不发 change 事件**（实测 0 次），所以 main.ts 里那个
+ *  `matchMedia(...).addEventListener("change")` 在这个台子上够不着，能观察到的只有
+ *  「再点一次 system 档」这条路。 */
+const setSystemDark = (on: boolean): void => {
+  (window as unknown as { happyDOM: { settings: { device: { prefersColorScheme: string } } } })
+    .happyDOM.settings.device.prefersColorScheme = on ? "dark" : "light";
+};
 
 describe("main.ts 端到端：会话切换与消息游标", () => {
   // 用例失败时可能走不到 `releaseLoad!()` 那一行，于是那次加载一直挂着；等下一个用例
@@ -1200,5 +1256,213 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     await flush();
     expect(input.value).toBe("@阿甲 ");
     expect(shown()).toBe(false);
+  });
+
+  // 下面两条来自 2026-08-22 量「main.ts 该不该拆」时的一次覆盖率体检：外观设置（主题、
+  // 字号）前端一条测试都没有——两个 picker 的处理器、`clampTheme`/`resolveTheme`、以及
+  // boot 里读回偏好那两句，全都只被 gate 的字面量 grep 押着（`"data-theme"` 这种字符串
+  // 原样留着，行为坏掉照样绿）。结论是这些代码要的不是搬家，是覆盖：这个台子已经够得着，
+  // main.ts 一行都不用动。
+  //
+  // 三样东西是分开的，得分开押：`<html>` 上的属性（画面）、localStorage（下次还在）、
+  // picker 上的 `active`（人看得出现在选的是哪一档）。只押第一样，「换了但不记住」全绿。
+  //
+  // 变异体检（改的都是 main.ts，9 条全红）：不往 `<html>` 上写、点了不落盘、boot 不读回
+  // 主题、system 档钉死成浅色、`clampTheme` 什么值都收、`active` 按解析后的值点亮、
+  // `applyFontScale` 不落盘、boot 不读回字号、字号 `active` 恒真。其中只有第一条 tsc 也会
+  // 红（`resolveTheme` 变成没人用），另外 8 条编译器一声不响。
+
+  it("主题：点一下当场换、落盘、重启跟着来；system 档每次都重新问系统", async () => {
+    const themed = () => document.documentElement.getAttribute("data-theme");
+    const active = () => activePicker("#theme-picker", "data-theme");
+
+    await bootApp();
+    // 没存过 → system 档；happy-dom 默认系统浅色，所以解析出来是 light（不是 "system"：
+    // `<html>` 上只该出现解析后的两个值，样式表认的是这两个）。
+    expect(localStorage.getItem("ui-theme")).toBe(null);
+    expect(themed()).toBe("light");
+    expect(active()).toEqual(["system"]);
+
+    await click('#theme-picker [data-theme="dark"]');
+    expect(themed()).toBe("dark");
+    // 键名逐字写在这儿、不 import 常量：改键名等于把所有人已经存下的偏好丢掉，
+    // 那是行为变化，测试就该拦住它。
+    expect(localStorage.getItem("ui-theme")).toBe("dark");
+    expect(active()).toEqual(["dark"]);
+
+    // system 档不是「存 system 就显示某个固定值」：它每次都要重新问系统。两个方向都压——
+    // 只压一个方向会被「system 恒等于 light」这种变异骗过去。
+    setSystemDark(true);
+    await click('#theme-picker [data-theme="system"]');
+    expect(localStorage.getItem("ui-theme")).toBe("system");
+    expect(themed()).toBe("dark");
+    setSystemDark(false);
+    await click('#theme-picker [data-theme="system"]');
+    expect(themed()).toBe("light");
+
+    // 重启：存的是 dark 就得是 dark。这是 boot 里 `uiTheme=clampTheme(localStorage…)`
+    // 那一句唯一的押点——删掉它，界面上「当场换」照样对，只是重开就白回去了。
+    await bootApp({ seedStorage: { "ui-theme": "dark" } });
+    expect(themed()).toBe("dark");
+    expect(active()).toEqual(["dark"]);
+
+    // 存着个不认识的值（旧版本写的、或者人手改过）不许原样贴到 `<html>` 上：回落 system。
+    await bootApp({ seedStorage: { "ui-theme": "深色一点" } });
+    expect(themed()).toBe("light");
+    expect(active()).toEqual(["system"]);
+  });
+
+  it("字号：三档各自落盘、重启跟着来，怪值回落到中", async () => {
+    const scaled = () => document.documentElement.getAttribute("data-font");
+    const active = () => activePicker("#font-size-picker", "data-font");
+
+    await bootApp();
+    expect(scaled()).toBe("medium");
+    expect(active()).toEqual(["medium"]);
+
+    await click('#font-size-picker [data-font="large"]');
+    expect(scaled()).toBe("large");
+    expect(localStorage.getItem("ct-font-scale-v1")).toBe("large");
+    expect(active()).toEqual(["large"]);
+
+    // 两档都点：只断一档会被「三个按钮都当 large」骗过去。
+    await click('#font-size-picker [data-font="small"]');
+    expect(scaled()).toBe("small");
+    expect(localStorage.getItem("ct-font-scale-v1")).toBe("small");
+    expect(active()).toEqual(["small"]);
+
+    await bootApp({ seedStorage: { "ct-font-scale-v1": "large" } });
+    expect(scaled()).toBe("large");
+    expect(active()).toEqual(["large"]);
+
+    await bootApp({ seedStorage: { "ct-font-scale-v1": "巨大" } });
+    expect(scaled()).toBe("medium");
+    expect(active()).toEqual(["medium"]);
+  });
+
+  // 同一次体检里另外两个没测试押着的面板。它们跟外观不一样，不只是「看着不对」：
+  // 恢复备份会覆盖全部数据，换 embedding 会让整套索引失效。
+  //
+  // 变异体检（改 main.ts，11 条全红，tsc 一条都没红）：恢复不问确认框、恢复列表第一项而不是
+  // 选中项、备份完不刷列表、没备份时按钮照样能点、恢复失败静默咽下、换了 embedding 不重建
+  // 索引、模型名不掐空白、先重建再存配置、两句提示反过来、按钮一直挂着「正在重建索引…」、
+  // 下拉不回填已存的接口。
+
+  it("备份与恢复：列表来自后端，恢复必须先过确认框，送下去的是选中的那个名字", async () => {
+    const options = () => [...q<HTMLSelectElement>("#backup-list").options].map((o) => o.value);
+    await bootApp({ ackPrivacy: true });
+    await click("#open-settings");
+    await click("#settings-general-tab");
+    expect(options()).toEqual(["backup-2026-08-20.zip", "backup-2026-08-19.zip"]);
+    expect(q<HTMLButtonElement>("#backup-restore").disabled).toBe(false);
+
+    // 备份完要当场刷新列表：不刷新的话，刚备出来那份得关掉设置再打开才看得见。
+    await click("#backup-all");
+    expect(toasts().filter((t) => t.includes("备份完成")).length).toBe(1);
+    expect(options()[0]).toBe("backup-刚备的.zip");
+
+    // 恢复是破坏性的（覆盖全部数据）。确认框说「不」，一个命令都不许发出去。
+    q<HTMLSelectElement>("#backup-list").value = "backup-2026-08-19.zip";
+    await click("#backup-restore");
+    expect(q("#confirm-overlay").classList.contains("hidden")).toBe(false);
+    await click("#confirm-cancel");
+    expect(restored).toEqual([]);
+
+    // 说「确定」才发，而且送下去的必须是下拉里选中的那个——发错名字等于恢复错备份。
+    await click("#backup-restore");
+    await click("#confirm-ok");
+    expect(restored).toEqual(["backup-2026-08-19.zip"]);
+    expect(toasts().filter((t) => t.includes("恢复完成")).length).toBe(1);
+
+    // 失败不许静默：这条路上一句提示都没有的话，用户以为已经恢复了。
+    failNext("restore_backup");
+    await click("#backup-restore");
+    await click("#confirm-ok");
+    expect(restored).toEqual(["backup-2026-08-19.zip"]); // 抛在命令边界上，没走到记录那一步
+    expect(toasts().some((t) => t.includes("落盘炸了"))).toBe(true);
+
+    // 一份备份都没有时：别给个能点的恢复按钮。
+    await bootApp({ ackPrivacy: true, noBackups: true });
+    await click("#open-settings");
+    await click("#settings-general-tab");
+    expect(q<HTMLSelectElement>("#backup-list").textContent).toBe("暂无备份");
+    expect(q<HTMLButtonElement>("#backup-restore").disabled).toBe(true);
+  });
+
+  it("外部 embedding：配置回填，应用之后必须紧接着重建索引", async () => {
+    await bootApp({ ackPrivacy: true, rag: { embedding_provider_id: "p1", embedding_model: "bge-m3" } });
+    await click("#open-settings");
+    await click("#settings-general-tab");
+    // 回填：下拉停在后端存着的那个接口上，输入框是那个模型名。不回填的话，进来看着像
+    // 「没启用外部 embedding」，一点应用就把配置清回本地了。
+    expect(q<HTMLSelectElement>("#rag-provider").value).toBe("p1");
+    expect(q<HTMLInputElement>("#rag-model").value).toBe("bge-m3");
+    // 第一项永远得是「内置本地」，否则切回来这条路在界面上不存在。
+    expect([...q<HTMLSelectElement>("#rag-provider").options].map((o) => o.textContent)).toEqual(["内置本地（默认）", "P"]);
+
+    q<HTMLInputElement>("#rag-model").value = "  text-embedding-3-small  ";
+    await click("#rag-apply");
+    // 两头空白要掐掉（模型名多个空格，后端那边就是另一个模型）。
+    expect(ragCalls).toEqual([{ provider: "p1", model: "text-embedding-3-small" }]);
+    // 换了模型必须紧接着重建：不重建，库里还是旧模型算出来的向量，检索会一直静默地用错那份。
+    expect(reindexCalls).toBe(1);
+    expect(toasts().some((t) => t.includes("已启用外部 embedding，重建 7 个资料块的索引"))).toBe(true);
+    // 按钮上的字得还回去，不然它一直挂着「正在重建索引…」，看着像卡死了。
+    expect(q<HTMLButtonElement>("#rag-apply").textContent).toBe("应用并重建索引");
+    expect(q<HTMLButtonElement>("#rag-apply").disabled).toBe(false);
+
+    // 切回内置本地：provider 是空串，提示是另一句（两句都押，不然一句改错看不出来）。
+    q<HTMLSelectElement>("#rag-provider").value = "";
+    await click("#rag-apply");
+    expect(ragCalls[ragCalls.length - 1]).toEqual({ provider: "", model: "text-embedding-3-small" });
+    expect(reindexCalls).toBe(2);
+    expect(toasts().some((t) => t.includes("已切回本地向量（7 个资料块）"))).toBe(true);
+
+    // 存配置就炸了：得给一句错误，而且不许接着重建——配置没换成，重建出来还是旧的那份。
+    failNext("set_rag_config");
+    await click("#rag-apply");
+    expect(reindexCalls).toBe(2);
+    expect(toasts().some((t) => t.includes("落盘炸了"))).toBe(true);
+    expect(q<HTMLButtonElement>("#rag-apply").textContent).toBe("应用并重建索引");
+  });
+
+  it("聊天里的图：src 是异步补上的，点开看大图，点图不关、点背景才关", async () => {
+    const img = () => q<HTMLImageElement>("#messages .bubble-images img");
+    const shown = () => !q("#lightbox").classList.contains("hidden");
+
+    await bootApp({ withImage: true });
+    // 渲染时气泡里那个 img 是空 src 的（缓存里还没有），由 `hydrateBubbleImages` 拿
+    // `load_attachment_data_url` 补上。不补的话气泡里就是个破图标。
+    expect(img().getAttribute("data-att-path")).toBe(ATT_PATH);
+    expect(img().getAttribute("src")).toBe(DATA_URL);
+
+    expect(shown()).toBe(false);
+    img().click();
+    await flush();
+    expect(shown()).toBe(true);
+    expect(q("#lightbox-img").getAttribute("src")).toBe(DATA_URL);
+
+    // 点大图本身不许关掉：不然看图时手滑一下就收了。这是那个 `e.target===lightbox`
+    // 判断唯一的押点——去掉判断（点哪儿都关）画面上看不出区别，只有这一下点得出来。
+    q<HTMLElement>("#lightbox-img").click();
+    await flush();
+    expect(shown()).toBe(true);
+
+    // 点背景才关，而且要把 src 摘掉：留着的话下次打开会先闪一下上一张图。
+    q<HTMLElement>("#lightbox").click();
+    await flush();
+    expect(shown()).toBe(false);
+    expect(q("#lightbox-img").hasAttribute("src")).toBe(false);
+
+    // 右上角那个关闭按钮走的是同一个处理器里的另一半判断。
+    img().click();
+    await flush();
+    await click("#lightbox-close");
+    expect(shown()).toBe(false);
+
+    // 读不出来就把话说清楚，别留个不知道为什么空着的框。
+    await bootApp({ withImage: true, failAttachment: true });
+    expect(img().getAttribute("alt")).toBe("(图片加载失败)");
+    expect(img().getAttribute("src")).toBe("");
   });
 });
