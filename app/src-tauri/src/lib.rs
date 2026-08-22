@@ -11,6 +11,7 @@ mod secrets;
 mod storage;
 
 use ai::{complete_once, fetch_embeddings, stream_completion, test_connection, AppState};
+use base64::Engine as _;
 use intelligence::*;
 use models::*;
 use runtime::AppHandle;
@@ -1572,7 +1573,9 @@ async fn import_knowledge_pdf(
     name: String,
     data_base64: String,
 ) -> Result<Vec<KnowledgeDocument>, String> {
-    let bytes = secrets::base64_decode(&data_base64).ok_or("PDF 数据解码失败")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&data_base64)
+        .map_err(|_| "PDF 数据解码失败")?;
     if bytes.len() > 20_000_000 {
         return Err("单个 PDF 不能超过 20 MB".into());
     }
@@ -1807,29 +1810,18 @@ fn resolve_attachment_path(app: &AppHandle, relative: &str) -> Result<std::path:
     Ok(full)
 }
 
-fn decode_b64(s: &str) -> Option<Vec<u8>> {
-    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let val = |c: u8| -> Option<u32> { B64.iter().position(|&x| x == c).map(|p| p as u32) };
-    let clean: Vec<u8> = s
-        .bytes()
-        .filter(|&b| b != b'=' && !b.is_ascii_whitespace())
-        .collect();
-    let mut out = Vec::new();
-    for chunk in clean.chunks(4) {
-        let mut n = 0u32;
-        let mut bits = 0;
-        for &c in chunk {
-            n = (n << 6) | val(c)?;
-            bits += 6;
-        }
-        n <<= 24 - bits;
-        let bytes = bits / 8;
-        for i in 0..bytes {
-            out.push((n >> (16 - i * 8)) as u8);
-        }
-    }
-    Some(out)
-}
+/// data URL 用的 base64 解码器：标准字母表，但对 `=` 填充**宽容**。
+///
+/// 这里刻意不用 `STANDARD`：被它替换掉的那份手写解码器直接把 `=` 过滤掉了，
+/// 也就是不带填充的 data URL 一样能存图。浏览器侧（`FileReader.readAsDataURL`）
+/// 永远带填充，但剪贴板里粘进来的 data URL 未必，收紧成严格模式等于悄悄砍掉
+/// 一类已经能用的输入。
+const DATA_URL_B64: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::general_purpose::PAD
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
 
 fn decode_data_url(data_url: &str) -> Result<(String, Vec<u8>), String> {
     let s = data_url.trim();
@@ -1844,7 +1836,9 @@ fn decode_data_url(data_url: &str) -> Result<(String, Vec<u8>), String> {
         .unwrap_or("application/octet-stream")
         .to_string();
     let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
-    let bytes = decode_b64(&clean).ok_or("图片 base64 解码失败")?;
+    let bytes = DATA_URL_B64
+        .decode(&clean)
+        .map_err(|_| "图片 base64 解码失败")?;
     Ok((mime, bytes))
 }
 
@@ -2005,18 +1999,17 @@ fn chat_content_for_model(
     content: &str,
     attachments: &[MessageAttachment],
 ) -> Result<serde_json::Value, String> {
-    let text = expand_builtin_emojis(content);
     let images: Vec<&MessageAttachment> = attachments
         .iter()
         .filter(|a| a.mime.to_lowercase().starts_with("image/"))
         .collect();
     if images.is_empty() {
-        return Ok(serde_json::json!(text));
+        return Ok(serde_json::json!(content));
     }
     if supports_vision(model) {
         let mut parts = Vec::new();
-        if !text.trim().is_empty() {
-            parts.push(serde_json::json!({"type":"text","text":text}));
+        if !content.trim().is_empty() {
+            parts.push(serde_json::json!({"type":"text","text":content}));
         } else {
             parts.push(serde_json::json!({"type":"text","text":"请查看图片并回应。"}));
         }
@@ -2045,11 +2038,11 @@ fn chat_content_for_model(
         }
         Ok(serde_json::Value::Array(parts))
     } else {
-        let hint = no_vision_image_hint(attachments, !text.trim().is_empty());
-        let body = if text.trim().is_empty() {
+        let hint = no_vision_image_hint(attachments, !content.trim().is_empty());
+        let body = if content.trim().is_empty() {
             hint
         } else {
-            format!("{hint}\n{text}")
+            format!("{hint}\n{content}")
         };
         Ok(serde_json::json!(body))
     }
@@ -2073,7 +2066,7 @@ fn add_reply_context(content: serde_json::Value, reply: Option<&ReplyRef>) -> se
 
 fn text_query_from_history(history: &[ChatMessage]) -> String {
     if let Some(m) = history.iter().rev().find(|m| m.role == "user") {
-        merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ")
+        merge_attachment_summary(&m.content, &m.attachments, " ")
     } else {
         String::new()
     }
@@ -2167,7 +2160,6 @@ async fn send_message(
         rag_text: &rag_text,
         summary: &summary,
         model: &c.model,
-        has_emoji: kept.iter().any(|m| contains_builtin_emoji(&m.content)),
         has_images: kept.iter().any(|m| message_has_images(&m.attachments)),
     });
     let mut messages = vec![serde_json::json!({"role":"system","content":system})];
@@ -2192,7 +2184,7 @@ async fn send_message(
         estimated_tokens: kept
             .iter()
             .map(|m| {
-                estimate_tokens(&expand_builtin_emojis(&m.content))
+                estimate_tokens(&m.content)
                     + if message_has_images(&m.attachments) {
                         800
                     } else {
@@ -2236,13 +2228,13 @@ async fn send_group_message(
     let query = {
         let last = history.last();
         if let Some(m) = last {
-            merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ")
+            merge_attachment_summary(&m.content, &m.attachments, " ")
         } else {
             String::new()
         }
     };
     if let Some(u) = history.iter().rev().find(|m| m.sender_type == "user") {
-        let mem = merge_attachment_summary(&expand_builtin_emojis(&u.content), &u.attachments, " ");
+        let mem = merge_attachment_summary(&u.content, &u.attachments, " ");
         maybe_capture_memory(
             &app,
             &c.id,
@@ -2267,9 +2259,8 @@ async fn send_group_message(
         .rev()
         .filter(|m| m.sender_type == "character")
         .take(4)
-        .map(|m| expand_builtin_emojis(&m.content))
+        .map(|m| m.content.clone())
         .collect::<Vec<_>>();
-    let has_emoji = history.iter().any(|m| contains_builtin_emoji(&m.content));
     let summaries_path = path(&app, "group_summaries.json")?;
     let summary_key = group_summary_key(&g.id, &c.id, branch_id.as_deref());
     let (mut summaries, existing, already) =
@@ -2308,7 +2299,6 @@ async fn send_group_message(
         summary: &summary,
         recent: &recent.join("\n"),
         model: &c.model,
-        has_emoji,
         has_images: history.iter().any(|m| message_has_images(&m.attachments)),
     });
     let user_text = group_turn_prompt(&transcript);
@@ -2358,7 +2348,7 @@ async fn send_group_message(
         .rev()
         .filter(|m| m.sender_type == "character" && m.sender_id.as_deref() == Some(c.id.as_str()))
         .take(3)
-        .map(|m| expand_builtin_emojis(&m.content))
+        .map(|m| m.content.clone())
         .collect();
     if is_self_repetition(&output, &own_recent) {
         return Ok(false);
@@ -2701,6 +2691,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `decode_data_url` 用的解码器换成了 base64 crate。手写那份对 `=` 填充是不管的，
+    /// 这里把「带填充 / 不带填充 / 中间有换行」三种都钉住，防止有人顺手改成 `STANDARD`
+    /// 把宽容度收掉。
+    #[test]
+    fn data_url_decode_tolerates_missing_padding() {
+        // "hi!" -> "aGkh"（3 字节整除，无填充）；"hi" -> "aGk=" / "aGk"
+        let padded = decode_data_url("data:image/png;base64,aGk=").expect("padded");
+        let bare = decode_data_url("data:image/png;base64,aGk").expect("unpadded");
+        assert_eq!(padded.1, b"hi");
+        assert_eq!(bare.1, b"hi");
+        assert_eq!(padded.0, "image/png");
+        let wrapped = decode_data_url("data:image/png;base64,aG\n kh").expect("whitespace");
+        assert_eq!(wrapped.1, b"hi!");
+        assert!(decode_data_url("data:image/png;base64,a*k=").is_err());
+        assert!(decode_data_url("data:image/png,notbase64").is_err());
+    }
     #[test]
     fn relation_graph_group_and_memory() {
         let chars = vec![

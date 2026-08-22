@@ -2,37 +2,52 @@ use crate::models::{
     ChatMessage, ConsolidationReport, GroupMessage, KnowledgeChunk, KnowledgeDocument, Memory,
     RetrievalHit,
 };
+use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
 
-/// Legacy prompt helpers remain identity functions so old data keeps its text
-/// while the removed emoji catalog can never rewrite or reintroduce symbols.
-pub fn expand_builtin_emojis(text: &str) -> String {
-    text.to_string()
-}
-pub fn contains_builtin_emoji(_text: &str) -> bool {
-    false
-}
-pub fn with_emoji_system_hint(system: &str, _messages_have_emoji: bool) -> String {
-    system.to_string()
+/// 上下文预算用的 token 估算：CJK/全角字符按 1 token 一个，其余按 4 字符 1 token。
+///
+/// 这里**故意不装真分词器**。它唯一的用途是决定「历史留几条」，而真正在跑的提供商
+/// （DeepSeek / GLM / Qwen）各有各的词表，拿 OpenAI 的 cl100k 去数它们的 token，
+/// 精度本来就是假的；代价却是启动时解析 ~1.7MB 词表，还得套一层 OnceLock 才不至于
+/// 让一次 send_message 卡上几百毫秒。按字符分档的误差与「换个厂商」本身带来的误差
+/// 同量级，而且方向偏保守——中文按 1:1 记会高估 DeepSeek 一侧的真实用量，宁可少留
+/// 几条历史，也不要低估到超模型上下文上限。
+pub fn estimate_tokens(text: &str) -> usize {
+    let mut wide = 0usize;
+    let mut narrow = 0usize;
+    for ch in text.chars() {
+        if is_wide_char(ch) {
+            wide += 1;
+        } else {
+            narrow += 1;
+        }
+    }
+    wide + narrow.div_ceil(4)
 }
 
-pub fn estimate_tokens(text: &str) -> usize {
-    // cl100k 词表构建要解析 ~1.7MB 数据（百毫秒级），一次 send_message 会调用它数十次，
-    // 必须全局只建一次，否则发消息出现秒级纯 CPU 卡顿。
-    use std::sync::OnceLock;
-    static BPE: OnceLock<Option<tiktoken_rs::CoreBPE>> = OnceLock::new();
-    match BPE.get_or_init(|| tiktoken_rs::cl100k_base().ok()) {
-        Some(bpe) => bpe.encode_with_special_tokens(text).len(),
-        None => text.chars().count(),
-    }
+/// 汉字、日文假名、韩文、以及中日韩标点与全角形式：这些字符在各家词表里
+/// 大致都是「一个字一个 token」量级，与拉丁字母的 ~4 字符 1 token 相差一个数量级。
+fn is_wide_char(ch: char) -> bool {
+    matches!(ch as u32,
+        0x1100..=0x11FF      // 韩文字母
+        | 0x2E80..=0x303F    // CJK 部首补充 · 康熙部首 · CJK 符号与标点
+        | 0x3040..=0x30FF    // 平假名 · 片假名
+        | 0x3130..=0x318F    // 韩文兼容字母
+        | 0x3400..=0x4DBF    // CJK 扩展 A
+        | 0x4E00..=0x9FFF    // CJK 统一汉字
+        | 0xAC00..=0xD7AF    // 韩文音节
+        | 0xF900..=0xFAFF    // CJK 兼容汉字
+        | 0xFF00..=0xFFEF    // 全角形式
+        | 0x20000..=0x2FA1F  // CJK 扩展 B 及以上
+    )
 }
 
 pub fn summarize_chat(messages: &[ChatMessage], max_chars: usize) -> String {
     let mut facts = Vec::new();
     for m in messages {
         let label = if m.role == "user" { "用户" } else { "角色" };
-        let expanded =
-            merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ");
+        let expanded = merge_attachment_summary(&m.content, &m.attachments, " ");
         let compact = expanded.split_whitespace().collect::<Vec<_>>().join(" ");
         if !compact.is_empty() {
             facts.push(format!("{label}: {compact}"));
@@ -82,8 +97,7 @@ pub fn group_transcript(history: &[GroupMessage], max_tokens: usize) -> String {
     let mut lines = Vec::new();
     let mut used = 0;
     for m in history.iter().rev() {
-        let body =
-            merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ");
+        let body = merge_attachment_summary(&m.content, &m.attachments, " ");
         let line = if let Some(reply) = &m.reply_to {
             format!(
                 "{}：{}（回复 {}：{}）",
@@ -847,16 +861,15 @@ pub fn language_tail(lang: &str) -> &'static str {
 const DIRECT_NO_VISION_HINT: &str = "\n\n【图片说明】若消息中出现“当前模型没有视觉能力”的提示，表示用户发了图片但你看不到图，请勿编造图片内容。";
 const GROUP_NO_VISION_HINT: &str = "\n\n【图片说明】群聊中若出现图片文件名或“没有视觉能力”提示，表示你看不到图，请勿编造图片内容。";
 
-/// 单聊/群聊共用的收尾三步：emoji 提示 → 无视觉兜底 → 语言规则钉尾。
+/// 单聊/群聊共用的收尾两步：无视觉兜底 → 语言规则钉尾。
 /// 写在一处是因为两条路径过去各写一遍，改一边忘一边就会静默分叉。
 fn finish_system_prompt(
     system: &str,
     lang: &str,
-    has_emoji: bool,
     needs_vision_hint: bool,
     vision_hint: &str,
 ) -> String {
-    let mut system = with_emoji_system_hint(system, has_emoji);
+    let mut system = system.to_string();
     if needs_vision_hint && !system.contains("【图片说明】") {
         system.push_str(vision_hint);
     }
@@ -875,7 +888,6 @@ pub struct DirectPromptParts<'a> {
     pub rag_text: &'a str,
     pub summary: &'a str,
     pub model: &'a str,
-    pub has_emoji: bool,
     pub has_images: bool,
 }
 
@@ -901,7 +913,6 @@ pub fn build_direct_system_prompt(p: &DirectPromptParts) -> String {
     finish_system_prompt(
         &system,
         p.lang,
-        p.has_emoji,
         p.has_images && !supports_vision(p.model),
         DIRECT_NO_VISION_HINT,
     )
@@ -921,7 +932,6 @@ pub struct GroupPromptParts<'a> {
     pub summary: &'a str,
     pub recent: &'a str,
     pub model: &'a str,
-    pub has_emoji: bool,
     pub has_images: bool,
 }
 
@@ -948,7 +958,6 @@ pub fn build_group_system_prompt(p: &GroupPromptParts) -> String {
     finish_system_prompt(
         &system,
         p.lang,
-        p.has_emoji,
         p.has_images && !supports_vision(p.model),
         GROUP_NO_VISION_HINT,
     )
@@ -1248,8 +1257,7 @@ pub fn summarize_group(messages: &[GroupMessage], max_chars: usize) -> String {
     let joined = messages
         .iter()
         .map(|m| {
-            let body =
-                merge_attachment_summary(&expand_builtin_emojis(&m.content), &m.attachments, " ");
+            let body = merge_attachment_summary(&m.content, &m.attachments, " ");
             format!(
                 "{}: {}",
                 m.sender_name,
@@ -1388,34 +1396,11 @@ pub fn extension_for_mime(mime: &str) -> &'static str {
     }
 }
 
-fn base64_encode_bytes(data: &[u8]) -> String {
-    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
-        out.push(B64[((n >> 18) & 63) as usize] as char);
-        out.push(B64[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            B64[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 pub fn image_data_url(mime: &str, bytes: &[u8]) -> String {
-    format!("data:{mime};base64,{}", base64_encode_bytes(bytes))
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
 }
 
 /// Text-only description for non-vision models when the user attached images.
@@ -2262,11 +2247,22 @@ mod tests {
         assert!(t.contains(&format!("第{}句", 29)));
         assert!(estimate_tokens(&t) <= 200);
     }
+    /// 换掉 tiktoken 之后，这个估算器唯一需要成立的性质是「两档相差一个数量级」：
+    /// 中文按整字计价、拉丁按 4 字符计价。具体数字不追求准，方向必须偏保守
+    /// （宁可高估、少留几条历史）。
     #[test]
-    fn removed_emoji_helpers_are_identity() {
-        assert_eq!(expand_builtin_emojis("plain text"), "plain text");
-        assert!(!contains_builtin_emoji("plain text"));
-        assert_eq!(with_emoji_system_hint("system", true), "system");
+    fn token_estimate_separates_wide_from_narrow_scripts() {
+        assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(estimate_tokens("你好世界"), 4);
+        assert_eq!(estimate_tokens("abcd"), 1);
+        // 非空文本永远不算 0——算成 0 会让预算循环把整段历史当免费的塞进去。
+        assert_eq!(estimate_tokens("a"), 1);
+        // 混排各自计价，互不污染。
+        assert_eq!(estimate_tokens("你好abcd"), 3);
+        // 全角标点与汉字同价：它们在各家词表里也是整字一枚。
+        assert_eq!(estimate_tokens("你好，世界！"), 6);
+        assert_eq!(estimate_tokens(&"中文".repeat(500)), 1000);
+        assert!(estimate_tokens(&"x".repeat(400)) <= 400);
     }
     #[test]
     fn layer_weights_parse_and_fallback() {
@@ -3166,7 +3162,6 @@ mod tests {
             rag_text: "\n\n【资料】RAG-NEEDLE",
             summary,
             model,
-            has_emoji: false,
             has_images,
         }
     }
@@ -3238,7 +3233,6 @@ mod tests {
             summary,
             recent: "RECENT-NEEDLE",
             model,
-            has_emoji: false,
             has_images,
         }
     }

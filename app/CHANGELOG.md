@@ -2,6 +2,16 @@
 
 ## 未发布
 
+- **一轮纯删：拿掉 3 个已经退化成恒等函数的 emoji 帮手、1 个词表对不上的分词器、3 份手写 base64 编码器。产品代码 −73 行，依赖树 −4 个 crate，136 个后端测试全绿。** 这一批的共同点是「当初有理由、理由已经不成立」，不是重写而是删掉。
+  - **emoji 那三个函数（`expand_builtin_emojis` / `contains_builtin_emoji` / `with_emoji_system_hint`）早先就随内置表一起被掏空了，剩下的是原样返回**。但它们的签名还在往上传染：`finish_system_prompt` 收一个永远为 `false` 的 `has_emoji`，`DirectPromptParts` / `GroupPromptParts` 各带一个同名字段，前后一共 4 处调用点、2 个测试夹具在搬运这个恒等式。连带删掉之后 `finish_system_prompt` 的文档注释从「三步」改回「两步」——它本来就只做两件事了。
+  - **`tiktoken-rs` 换成按字符类别估算，理由是它数的不是这个项目实际会用到的 token**。cl100k 是 OpenAI 的词表，而这个项目连得上的是 DeepSeek / GLM / Qwen，词表各不相同——**拿 cl100k 去数它们的 token，精度本来就是假的**，代价却是启动时解析约 1.7MB 词表、还得套一层 `OnceLock` 兜住初始化。新的 `estimate_tokens` 只分两类：CJK/全角按 1 字 1 token，其余按 4 字符 1 token（`is_wide_char` 覆盖谚文、注音、假名、CJK 统一汉字含扩展 A/B、兼容表意、全角标点）。**上下文预算要的是「别超」而不是「数准」**，两类估算在这个用途上够用。依赖树顺带掉了 4 个 crate：`tiktoken-rs`、`fancy-regex`、`bstr`、`lazy_static`。
+  - **base64 有三份手写实现，其中第三份是这次加的门禁自己挖出来的、不是我数出来的**。原以为只有两份（`intelligence.rs` 的编码器、`secrets.rs` 的编解码对），改完加了一条「不许再出现 base64 编码表字面量」的缺席断言，门禁立刻红在 `lib.rs:1813` 的 `decode_b64`——第三份，`decode_data_url` 在用。三处统一走 `base64` crate（**它已经在依赖树里**，reqwest 那条线带进来的，所以不是新增依赖）。
+    - **`secrets.dat` 是已经装在用户机器上的磁盘格式，所以这里押的不是 base64 本身而是磁盘字节**。回退路径读不出来的表现是「provider 未配置」，界面只会说「请先填 Key」——静默失效。原来那条 `base64_matches_known_vector`（拿标准测试向量测自己写的编码器）换成 `on_disk_format_is_unchanged`，字面量是拿**旧实现**算出来的，不是用新实现重新生成的。
+    - **第一版这条测试有盲区，量出来才发现**：`"sk-abc123"` 和 `"带中文的密钥"` 的编码结果里既没有 `+` `/` 也没有 `=`，所以它们分不出 `STANDARD` 和 `URL_SAFE`、也分不出带不带填充。补了第三个向量 `"密钥/测试"` → `hsfnm/PGW4PHppzH8A==`（同时含 `/` 和 `==`）。**两个变异各自实测**：换 `URL_SAFE` 红在 `hsfnm_…` vs `hsfnm/…`，换 `STANDARD_NO_PAD` 红在少了 `==`——两次都**只有第三个向量红**，前两个照旧绿，正好说明前两个确实分不开。
+    - **`decode_data_url` 刻意不收紧成严格模式**。被替换掉的手写解码器直接把 `=` 过滤掉，也就是不带填充的 data URL 一样能存图；浏览器侧的 `FileReader.readAsDataURL` 永远带填充，但粘进来的 data URL 未必。所以配了一个 `DecodePaddingMode::Indifferent` 的引擎，并加测试押住「带填充 / 不带填充 / 中间有换行」三种都能解、非法字符仍然报错。**变异实测**：把它换成 `STANDARD`，不带填充那条立刻红（`unpadded: "图片 base64 解码失败"`）。
+  - **两条新门禁都变异验过能红**，因为缺席断言最容易写成永真式：在 `intelligence.rs` 插一行 `use tiktoken_rs::cl100k_base;` → 分词器那条红；插一行带完整 base64 编码表的常量 → base64 那条红。
+    - 分词器那条的正则刻意收窄成 `tiktoken_rs`（crate 名，也是唯一能真的把它引回来的写法）而不是 `tiktoken`：**第一版用 `/tiktoken/i` 时被新测试的说明文字自己撞红了**——那段注释要解释「为什么故意不装真分词器」，绕不开这个词。门禁不该逼着代码里不许提某个名字。
+
 - **「正文 + 附件摘要」这条拼接规则全项目手写了 8 遍，而且一处都没有测试押着**（`intelligence.rs` 3 处、`lib.rs` 5 处）。规则本身只有三行判断：没有图片附件时正文原样返回、正文只剩空白时整条换成摘要、否则用分隔符拼上。**发现它没被押住是靠变异实测的**：把任意一处的连接符换成 `@@`，129 个后端测试全绿——8 处逐个试过，全部是绿。
   - **刻意分成两次提交，为的是让等价性可证而不是靠重读代码**。先落地两条钉子测试把 8 处的**现有**行为逐个押住（`attachment_merge_rule_pinned_in_summarizers_and_transcript` / `attachment_merge_rule_pinned_in_query_and_exports`），下一个提交才收拢成 `merge_attachment_summary`，收拢时那两条测试一个字都没动、原样跑绿。顺序反过来就只是「我看了觉得一样」。
   - **断言写成关系式而不是抄一遍预期字符串**：「正文带附件」必须等于「把合并后的那段文字当作正文、且不带附件」。这样连接符被押住，又不必把产品里的标签和分隔符 literal 抄进测试（抄进来就成了第二份要同步的副本）。每组配一句 `assert_ne!` 自检，证明这组比较真能区分连接符、不是恒等式。

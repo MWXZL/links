@@ -6,6 +6,7 @@
 
 use crate::runtime::AppHandle;
 use crate::storage::{config_dir, is_portable, read_json, write_json};
+use base64::Engine as _;
 use std::collections::HashMap;
 
 const SERVICE: &str = "CharacterTheater";
@@ -20,11 +21,13 @@ fn obfuscate(plain: &str) -> String {
         .enumerate()
         .map(|(i, b)| b ^ OBFUSCATION_KEY[i % OBFUSCATION_KEY.len()])
         .collect();
-    base64_encode(&bytes)
+    base64::engine::general_purpose::STANDARD.encode(&bytes)
 }
 
 fn deobfuscate(encoded: &str) -> Option<String> {
-    let bytes = base64_decode(encoded)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
     let plain: Vec<u8> = bytes
         .iter()
         .enumerate()
@@ -95,57 +98,6 @@ pub fn delete_secret(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ---- 极简 base64（避免为回退路径引入额外依赖）----
-const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
-        out.push(B64[((n >> 18) & 63) as usize] as char);
-        out.push(B64[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            B64[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| -> Option<u32> { B64.iter().position(|&x| x == c).map(|p| p as u32) };
-    let clean: Vec<u8> = s
-        .bytes()
-        .filter(|&b| b != b'=' && !b.is_ascii_whitespace())
-        .collect();
-    let mut out = Vec::new();
-    for chunk in clean.chunks(4) {
-        let mut n = 0u32;
-        let mut bits = 0;
-        for &c in chunk {
-            n = (n << 6) | val(c)?;
-            bits += 6;
-        }
-        n <<= 24 - bits;
-        let bytes = bits / 8;
-        for i in 0..bytes {
-            out.push((n >> (16 - i * 8)) as u8);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,11 +112,20 @@ mod tests {
         let key = "sk-super-secret-key";
         assert!(!obfuscate(key).contains("secret"));
     }
+    /// `secrets.dat` 是**已经装在用户机器上的**磁盘格式：换掉手写 base64 之后，
+    /// 同一个 Key 必须还编码成同一串字节，否则老用户升级后所有 Key 静默失效
+    /// （回退路径读不出来 = provider 未配置，界面上只会说「请先填 Key」）。
+    /// 这些字面量是拿旧实现算出来的，不是重新生成的期望值。
+    ///
+    /// 第三个向量不是凑数的：前两个的编码结果里既没有 `+` `/` 也没有 `=`，
+    /// 所以它们**分不出** `STANDARD` 和 `URL_SAFE`、也分不出带不带填充——实测把
+    /// 引擎换成 `URL_SAFE` 或 `STANDARD_NO_PAD`，只有第三个向量会红。
     #[test]
-    fn base64_matches_known_vector() {
-        assert_eq!(base64_encode(b"Man"), "TWFu");
-        assert_eq!(base64_encode(b"Ma"), "TWE=");
-        assert_eq!(base64_encode(b"M"), "TQ==");
-        assert_eq!(base64_decode("TWFu").unwrap(), b"Man");
+    fn on_disk_format_is_unchanged() {
+        assert_eq!(obfuscate("sk-abc123"), "EANMEwMARVdB");
+        assert_eq!(obfuscate("带中文的密钥"), "htDHltnOkvP1yu7sgM7yjOCI");
+        assert_eq!(obfuscate("密钥/测试"), "hsfnm/PGW4PHppzH8A==");
+        assert_eq!(deobfuscate("EANMEwMARVdB").unwrap(), "sk-abc123");
+        assert_eq!(deobfuscate("hsfnm/PGW4PHppzH8A==").unwrap(), "密钥/测试");
     }
 }
