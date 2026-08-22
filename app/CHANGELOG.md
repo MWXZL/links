@@ -2,6 +2,22 @@
 
 ## 未发布
 
+- **`verify:scripts` 这道门禁的问题不是「只查语法」，是它查的 9 个文件全靠人手写在 `package.json` 里——19 个脚本里有 10 个连语法都没人看。** 改成读目录之后覆盖 20 个（含它自己），新脚本落进 `scripts/` 自动就被查上。
+  - 手写清单漏掉的 10 个里，有 6 个其实被 `verify:all` **真的跑过**（`verify-v02` / `verify-eval` / `verify-memory-merge` / `verify-release` / `e2e-mock` / `accessibility-smoke`），跑过就比解析过强，不算缺口。**真正的缺口是 4 个：`desktop-smoke.mjs`（348 行）、`run-persona-eval.mjs`、`make-portable.mjs`（只在 `release:build` 里跑）、`mock-openai-server.mjs`（被 e2e-mock import，算覆盖）**——也就是两个既不跑也不解析的脚本，其中一个 348 行，手滑的括号能安安静静躺到发布当天。
+  - **`MIN_SCRIPTS >= 15` 这条底线断言不是凑数**：这类门禁最像样的失败模式是「一个文件都没找到却照样退出 0」（cwd 不对、扩展名筛错、目录改名），没有它空列表读起来和全绿一样。**实测**：把扩展名筛选改成 `.mjsX/.cjsX`，门禁报「只找到 0 个脚本（期望 ≥ 15）——门禁自己坏了，不是代码干净了」而不是绿。
+  - **新脚本带语法错误时真的会红**：临时放一个 `const x = {` 进去，输出 `FAIL _mut-broken.mjs`、退出码 1（清空后退出码 0）。这一条正是手写清单时代查不到的情形。
+  - **名字里写清楚「只证明语法，不证明行为」**，输出末尾也带这句。这道门禁的价值上限就在这儿，不该被读成「脚本都验过了」。
+  - **门禁第 36 项里有一条子句是被这次改动打回来的，顺手把它从「名字在清单上」改成「机制覆盖到」**。那条子句原本用 `files.pkg.includes("scripts/measure-chunk-granularity.mjs")` 表达「联网仪器进语法门禁、但不许进 `verify:all`」——清单没了，名字自然也不在 `package.json` 里了，可它要保护的性质反而变得更强（现在是自动覆盖）。改成押三件事：`verify:scripts` 必须指向那个读目录的门禁、门禁里必须有 `readdirSync` 与 `MIN_SCRIPTS` 底线、`package.json` 里不许再出现 `node --check scripts/`。**四个变异各自实测能红**：退回手写清单、把 `readdirSync` 换成硬编码清单、把底线断言改成 `>= 0`、把仪器塞进 `verify:all`。
+
+- **`verify-331-fixes.cjs` 拆成两半：一半搬进快测试、一半留在真身脚本里并改名 `verify-live-layout.cjs`（−48 行，并且不再需要那台 mock 模型服务器）。** 原本的判断是「3.3.1 已经发了两个版本，这个 221 行的一次性脚本可以删」——**读完之后这个判断只对了一半**。
+  - **两半确实已经有更便宜的家，删掉不损失覆盖**：bug1「流式中打字点只在占位气泡内、独立 `typing-row` 为 0」→ `src/ui/chat-dom.test.ts` 的 `draws the typing dots inside the placeholder bubble and only there`（数点数与祖先节点，不需要布局）；bug3「语言规则首尾各钉一次」→ `intelligence.rs` 的 `language_tail_repeats_the_rule_for_every_mode` 加装配顺序那条测试（`starts_with(language_directive)` + `ends_with(language_tail)`）。**这两半原本是全脚本里唯一需要 mock 模型的部分**——一台故意慢的 SSE 服务器撑出流式窗口、并录下真实 system 提示。搬走之后那 27 行 mock 连同 `http` 依赖整个不再需要。
+  - **另一半没有更便宜的家，删了就是净损失**：`flex-direction` 的 computed 值、同一行字段的 top/left、按钮 26×26 三点 `elementFromPoint` 命中谁、窗口拖到 900×460 之后弹窗有没有溢出——**happy-dom 不做布局，`getBoundingClientRect` 全返回 0**，这些断言搬进进程内测试台会变成恒真式。查过 `live-release-acceptance.mjs`（1792 行，真正的真身验收）里**没有任何一条**布局几何断言，所以这是仓库里唯一一处。留下。
+  - 判据名从 `bug4a` / `bug2` / `bug4b` 改成描述不变量本身（「图标按钮整块可点」「同一行的字段真的并排」…）——挂着两个版本前的 bug 编号，等于要求读的人先去翻 3.3.1 的记录。输出标记同步改成 `VERIFY_LIVE_LAYOUT_OK`。用 `git mv` 改名，历史跟着走。
+  - `RELEASE.md` 里那条 3.3.1 验收记录**原样保留、只加一句括注说明脚本后来更名与拆分**：它记的是当时真跑过的东西，不该为了让文件名对得上而改写历史。
+  - **顺带修正我自己在优化清单里下错的两个判断**：`verify-icons-live.mjs`（118 行）和 `verify-eval.mjs`（1 行）我原本也列进了「一次性脚本」。前者在 `RELEASE.md` 里有明确的立项理由与实测数据（换图标库主版本时「名字在、类型对、几何空了」这种失败 `tsc` 与交互验收双双测不出来），后者是 `evaluation/peter-persona.json` 这份真实数据文件的形状门禁、且真在 `verify:all` 里跑（`PERSONA_EVAL_DATASET_OK 12 cases`）。**两个都留下**，是我把「跑不进 CI」误读成了「没用」。
+
+- **删掉 `character-theater-ui/`（8 个文件、2188 行、含 240K 图片素材）：它是一份和产品完全断开的设计稿。** 判据不是「看着像废弃的」，是量出来的——它定义 37 个 `--ct-*` 设计令牌，而 `app/src/styles.css` 用的是 `--text-*` / `--accent-*` / `--bg-*` / `--surface-*` 那一套，**37 个令牌一个都没用上**，交集为空。全仓库对这个目录的引用也只有它自己内部的三个 JSON 编排文件。删除可从 `70a0a8a` 完整取回。
+
 - **一轮纯删：拿掉 3 个已经退化成恒等函数的 emoji 帮手、1 个词表对不上的分词器、3 份手写 base64 编码器。产品代码 −73 行，依赖树 −4 个 crate，136 个后端测试全绿。** 这一批的共同点是「当初有理由、理由已经不成立」，不是重写而是删掉。
   - **emoji 那三个函数（`expand_builtin_emojis` / `contains_builtin_emoji` / `with_emoji_system_hint`）早先就随内置表一起被掏空了，剩下的是原样返回**。但它们的签名还在往上传染：`finish_system_prompt` 收一个永远为 `false` 的 `has_emoji`，`DirectPromptParts` / `GroupPromptParts` 各带一个同名字段，前后一共 4 处调用点、2 个测试夹具在搬运这个恒等式。连带删掉之后 `finish_system_prompt` 的文档注释从「三步」改回「两步」——它本来就只做两件事了。
   - **`tiktoken-rs` 换成按字符类别估算，理由是它数的不是这个项目实际会用到的 token**。cl100k 是 OpenAI 的词表，而这个项目连得上的是 DeepSeek / GLM / Qwen，词表各不相同——**拿 cl100k 去数它们的 token，精度本来就是假的**，代价却是启动时解析约 1.7MB 词表、还得套一层 `OnceLock` 兜住初始化。新的 `estimate_tokens` 只分两类：CJK/全角按 1 字 1 token，其余按 4 字符 1 token（`is_wide_char` 覆盖谚文、注音、假名、CJK 统一汉字含扩展 A/B、兼容表意、全角标点）。**上下文预算要的是「别超」而不是「数准」**，两类估算在这个用途上够用。依赖树顺带掉了 4 个 crate：`tiktoken-rs`、`fancy-regex`、`bstr`、`lazy_static`。

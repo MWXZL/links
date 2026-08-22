@@ -1,8 +1,27 @@
-// 3.3.1 四处修复的真身验证：连到已在运行的 release exe（CDP），逐条量真实 DOM 与真实系统提示。
-// 用法：node scripts/verify-331-fixes.cjs [--port 9241] [--mock-port 40311]
+// 真身布局几何验收：连到已在运行的 release exe（CDP），量真实的 computed style、
+// 真实的 `getBoundingClientRect`、真实的 `elementFromPoint` 命中。
+//
+// **为什么必须是真身而不是 happy-dom**：这里每一条判据都要浏览器真的排过版——
+// `flex-direction` 的 computed 值、同一行字段的 top/left、按钮 26×26 三点命中谁、
+// 窗口拖到 900×460 之后弹窗有没有溢出。happy-dom 不做布局，`getBoundingClientRect`
+// 全返回 0，这些断言在进程内测试台里会变成恒真式。所以它跑不进 `verify:all`
+// （CI 里没有真身），只由 `verify:scripts` 保证语法不烂。
+//
+// 用法（先用 acceptance-harness.cjs --keep 把真身拉起来）：
+//   node scripts/verify-live-layout.cjs [--port 9241]
+//
+// 它原名 `verify-331-fixes.cjs`，装着 3.3.1 那四处修复的 11 项验证。拆掉了两半：
+//   - bug1「流式中打字点只在占位气泡内」→ 已由 `src/ui/chat-dom.test.ts` 押住
+//     （`draws the typing dots inside the placeholder bubble and only there`，
+//     数点数与祖先节点，不需要布局）。
+//   - bug3「语言规则首尾各钉一次」→ 已由 `intelligence.rs` 的
+//     `language_tail_repeats_the_rule_for_every_mode` 与装配顺序那条测试押住
+//     （`starts_with(language_directive)` + `ends_with(language_tail)`）。
+// 这两半原本需要一个慢速 mock 模型来撑出流式窗口、并录下真实 system 提示；搬走之后
+// 那台 mock 服务器整个不再需要，脚本也不再依赖 `http`。留下的是**没有更便宜的家**的
+// 那一半：布局几何与命中测试。
 const fs = require("fs");
 const path = require("path");
-const http = require("http");
 
 const argv = process.argv.slice(2);
 const arg = (n, d) => {
@@ -10,7 +29,6 @@ const arg = (n, d) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : d;
 };
 const port = Number(arg("port", "9241"));
-const mockPort = Number(arg("mock-port", "40311"));
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const results = [];
@@ -18,34 +36,6 @@ const check = (name, ok, detail) => {
   results.push({ name, ok: !!ok, detail });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail === undefined ? "" : `  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 };
-
-// mock 模型：同进程即可（下面全程用异步 CDP，不阻塞事件循环），但要记下每次请求的 system 提示。
-const seenSystems = [];
-function startMock() {
-  const server = http.createServer(async (req, res) => {
-    let raw = "";
-    for await (const chunk of req) raw += chunk;
-    let body = {};
-    try {
-      body = JSON.parse(raw);
-    } catch {}
-    const system = (body.messages ?? []).find((m) => m.role === "system");
-    if (system) seenSystems.push(String(system.content ?? ""));
-    if (body.stream === false) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "OK" } }] }));
-      return;
-    }
-    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    // 故意慢：留出窗口让 CDP 在流式进行中量打字点。
-    for (const part of ["第", "一", "段", "回", "复"]) {
-      await delay(700);
-      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`);
-    }
-    res.end("data: [DONE]\n\n");
-  });
-  return new Promise((resolve) => server.listen(mockPort, "127.0.0.1", () => resolve(server)));
-}
 
 let socket;
 let nextId = 1;
@@ -72,7 +62,6 @@ async function waitFor(expression, label, timeoutMs = 20000) {
 }
 
 (async () => {
-  const server = await startMock();
   const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
   const target = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
   if (!target) throw new Error(`CDP ${port} 上没有页面目标；请先用 acceptance-harness 拉起真身`);
@@ -94,7 +83,7 @@ async function waitFor(expression, label, timeoutMs = 20000) {
   const version = await evaluate("document.title");
   check("真身已连上（窗口标题）", typeof version === "string" && version.length > 0, version);
 
-  // ---- bug 4a：图标按钮整块可点 ----
+  // ---- 图标按钮整块可点（26x26 全域，不只中心一点）----
   const hit = await evaluate(`(() => {
     // 按钮挂在 .char-item 上，不在 [data-char] 里：[data-char] 就是那颗 .char-pick 按钮，
     // 置顶/编辑是它的兄弟节点（在 .char-acts 中）。
@@ -117,9 +106,9 @@ async function waitFor(expression, label, timeoutMs = 20000) {
     return {pin: probe('[data-pin-char]'), edit: probe('[data-edit-char]')};
   })()`);
   const allHit = ["pin", "edit"].every((k) => hit[k].resolved?.every((p) => p.isTheButton));
-  check("bug4a 置顶/编辑按钮三点命中（中心 + 两角）", allHit, hit);
+  check("图标按钮整块可点：置顶/编辑三点（中心 + 两角）都命中按钮本身", allHit, hit);
 
-  // ---- bug 2 + 4b：弹窗横排字段 + 跟随窗口 ----
+  // ---- 弹窗：字段横排 + 跟随窗口收缩 ----
   await evaluate("document.querySelector('#new-group').click()");
   await waitFor("!document.querySelector('#group-overlay').classList.contains('hidden')", "group dialog");
   const dialog = await evaluate(`(() => {
@@ -144,8 +133,8 @@ async function waitFor(expression, label, timeoutMs = 20000) {
       viewport: [innerWidth, innerHeight],
     };
   })()`);
-  check("bug2 字段行横排（flex-direction: row）", dialog.rowDirections.length > 0 && dialog.rowDirections.every((d) => d === "row"), dialog.rowDirections);
-  check("bug2 弹窗完整落在窗口内且保存键可见", dialog.insideViewport && dialog.saveVisible, {
+  check("字段行横排：computed flex-direction 是 row", dialog.rowDirections.length > 0 && dialog.rowDirections.every((d) => d === "row"), dialog.rowDirections);
+  check("弹窗完整落在窗口内且保存键可见", dialog.insideViewport && dialog.saveVisible, {
     insideViewport: dialog.insideViewport,
     saveVisible: dialog.saveVisible,
     viewport: dialog.viewport,
@@ -159,8 +148,8 @@ async function waitFor(expression, label, timeoutMs = 20000) {
         new Set(row.map((f) => f[1])).size === 1 &&
         row.every((f) => f[2] > 0),
     );
-  check("bug2 同一行的字段并排（同 top、left 互不相同）", sideBySide, dialog.fields);
-  check("bug4b 弹窗有 min-width:0 + max-height + 内部滚动", dialog.modalStyle.minWidth === "0px" && dialog.modalStyle.maxHeight !== "none" && dialog.modalStyle.overflowY !== "visible", dialog.modalStyle);
+  check("同一行的字段真的并排：同 top、left 互不相同", sideBySide, dialog.fields);
+  check("弹窗有 min-width:0 + max-height + 内部滚动", dialog.modalStyle.minWidth === "0px" && dialog.modalStyle.maxHeight !== "none" && dialog.modalStyle.overflowY !== "visible", dialog.modalStyle);
 
   // 缩小视口模拟拖小窗口，弹窗必须跟着收缩、保存键仍在窗口内。
   await send("Emulation.setDeviceMetricsOverride", { width: 900, height: 460, deviceScaleFactor: 1, mobile: false });
@@ -170,50 +159,14 @@ async function waitFor(expression, label, timeoutMs = 20000) {
     const save = document.querySelector('#group-save').getBoundingClientRect();
     return {modalBottom: Math.round(modal.bottom), saveBottom: Math.round(save.bottom), viewportH: innerHeight};
   })()`);
-  check("bug4b 视口缩到 900x460 后弹窗仍不越界", small.modalBottom <= small.viewportH + 1 && small.saveBottom <= small.viewportH + 1, small);
+  check("视口缩到 900x460 后弹窗与保存键仍不越界", small.modalBottom <= small.viewportH + 1 && small.saveBottom <= small.viewportH + 1, small);
   await send("Emulation.clearDeviceMetricsOverride");
   await evaluate("document.querySelector('#group-cancel').click()");
 
-  // ---- bug 1：流式时打字点只在占位气泡内 ----
-  await evaluate("document.querySelector('#char-list [data-char]').click()");
-  await waitFor("!document.querySelector('#send').disabled || true", "character selected");
-  await delay(600);
-  await evaluate(`(() => {
-    const input = document.querySelector('#input');
-    input.value = 'SLOW 3.3.1 打字点验证';
-    input.dispatchEvent(new Event('input', {bubbles: true}));
-    document.querySelector('#send').click();
-  })()`);
-  await waitFor("document.querySelectorAll('#messages .typing-dots').length > 0 || document.querySelectorAll('#messages .typing-row').length > 0", "streaming started");
-  const streaming = await evaluate(`(() => {
-    const dots = [...document.querySelectorAll('#messages .typing-dots')];
-    return {
-      typingRows: document.querySelectorAll('#messages .typing-row').length,
-      dotsTotal: dots.length,
-      dotsInsideBubble: dots.filter((d) => d.closest('[data-bubble-id] .bubble-text')).length,
-      assistantRows: document.querySelectorAll('#messages .message-row').length,
-    };
-  })()`);
-  check("bug1 流式中没有独立 typing-row", streaming.typingRows === 0, streaming);
-  check("bug1 打字点恰好一处且在占位气泡的 bubble-text 内", streaming.dotsTotal === 1 && streaming.dotsInsideBubble === 1, streaming);
-  await waitFor("document.querySelectorAll('#messages .typing-dots').length === 0", "stream finished", 30000);
-
-  // ---- bug 3：语言规则钉在系统提示末尾 ----
-  const full = seenSystems.length ? seenSystems[seenSystems.length - 1] : "";
-  const tail = full.slice(-160);
-  check("bug3 系统提示末尾是语言最终规则", /【语言 · 最终规则】|【Language · final rule】/.test(tail) && /简体中文|English|相同的语言/.test(tail), tail.replace(/\n/g, "\\n"));
-  // 开头那条用的是【重要】/【Important】，末尾那条才是【语言 · 最终规则】：
-  // 两处措辞不同，所以只能分别断言首尾，不能数同一个标记出现几次。
-  const head = full.trimStart().slice(0, 40);
-  const headOk = /^【重要】|^【Important】/.test(head);
-  const tailOk = /(【语言 · 最终规则】|【Language · final rule】)[^【]*$/.test(full.trimEnd());
-  check("bug3 语言规则首尾各钉一次（开头【重要】+ 结尾最终规则）", headOk && tailOk, { head: head.replace(/\n/g, "\\n"), headOk, tailOk });
-
-  fs.writeFileSync(path.join(__dirname, "..", "src-tauri", "target", "verify-331-fixes.json"), JSON.stringify({ results, systemTail: tail }, null, 2));
-  server.close();
+  fs.writeFileSync(path.join(__dirname, "..", "src-tauri", "target", "verify-live-layout.json"), JSON.stringify({ results }, null, 2));
   socket.close();
   const failed = results.filter((r) => !r.ok).length;
-  console.log(failed ? `\n${failed} 项失败` : `\nVERIFY_331_FIXES_OK ${results.length} 项全过`);
+  console.log(failed ? `\n${failed} 项失败` : `\nVERIFY_LIVE_LAYOUT_OK ${results.length} 项全过`);
   process.exit(failed ? 1 : 0);
 })().catch((error) => {
   console.error("FAILED:", error.message);
