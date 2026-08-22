@@ -80,6 +80,8 @@ const failNext = (cmd: string): void => { armFail = cmd; };
  *  id 用递增序号而不是真后端那种 `br-{时间戳}-{随机}`，DOM 快照才能逐字节比对。 */
 let branches: Record<string, { id: string; label: string; created_at: number; history: unknown[] }[]>;
 let branchSeq: number;
+/** 每次 `debug_retrieval` 的入参：检索调试那个框到底把哪个角色、哪串查询词送下来了。 */
+let retrievalCalls: { characterId: string; query: string }[];
 const branchHeads = (key: string) =>
   (branches[key] ?? []).map((b) => ({ id: b.id, label: b.label, created_at: b.created_at, message_count: b.history.length }));
 /** 第几次 boot。`vi.resetModules()` 换掉的是模块实例，**挂在 `document` 上的点击委派
@@ -94,7 +96,7 @@ const flush = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad?: string; slowGroupLoad?: string; withGroup?: boolean; withGreeter?: boolean }): Promise<void> {
+async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad?: string; slowGroupLoad?: string; withGroup?: boolean; withGreeter?: boolean; noProvider?: boolean; ackPrivacy?: boolean }): Promise<void> {
   store = {
     a: [msg("user", "A1"), msg("assistant", "A2"), msg("user", "A3")],
     b: [msg("user", "B1"), msg("assistant", "B2"), msg("user", "B3")],
@@ -120,10 +122,13 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
   armFail = null;
   branches = {};
   branchSeq = 0;
+  retrievalCalls = [];
   const myBoot = ++bootSeq;
   const live = () => myBoot === bootSeq;
   vi.resetModules();
   localStorage.clear();
+  // 「上次已经看过隐私说明」只能在 import 之前塞进去：main.ts 一加载就读它。
+  if (opts?.ackPrivacy) localStorage.setItem("privacy-notice-ack-v1", "1");
   document.body.innerHTML = INDEX_BODY;
 
   const fake = async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
@@ -177,7 +182,7 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
         return branchHeads(key);
       }
       case "list_providers": return [{ id: "p1", name: "P", api_url: "http://x", default_model: "m", enabled: true, has_api_key: true }];
-      case "has_any_provider": return true;
+      case "has_any_provider": return !opts?.noProvider;
       case "load_conversation": {
         const cid = String(args?.characterId);
         // 先读、再卡：模拟「后端已经把当时的历史读出来了，回程慢了一拍」。读在等待
@@ -200,6 +205,14 @@ async function bootApp(opts?: { failSend?: boolean; hangSend?: boolean; slowLoad
         return [character("a", "阿甲"), character("b", "波乙")].filter((c) => c.id !== id);
       }
       case "get_rag_config": return { embedding_provider_id: "", embedding_model: "" };
+      case "debug_retrieval": {
+        retrievalCalls.push({ characterId: String(args?.characterId), query: String(args?.query) });
+        // 命中与否由 query 决定：这样「查询词根本没送下来」和「命中了但没画出来」是
+        // 两种不同的可观察结果，不会互相盖住。
+        return String(args?.query).includes("红茶")
+          ? [{ chunk_id: "x1", document_id: "d1", document_name: "茶叶手册", text: "红茶产自茶树的叶子", score: 0.4237 }]
+          : [];
+      }
       case "data_location": return { dir: "X:/test", portable: false };
       case "cancel_request": {
         // 真实后端在这里中断流并让命令返回；假后端照做，一个 delta 都不发。
@@ -1073,5 +1086,119 @@ describe("main.ts 端到端：会话切换与消息游标", () => {
     (q('[data-member-up="a"]') as HTMLButtonElement).disabled = false;
     await click('[data-member-up="a"]');
     expect(order()).toEqual(["阿甲", "波乙"]);
+  });
+
+  // 下面四条来自 2026-08-22 对 gate 做的一次变异体检：`scripts/verify-v02.mjs` 前 36 条
+  // 检查是「功能名/文案还在源文件里吗」的字面量 grep，12 条「行为坏掉、被 grep 的字面量
+  // 原样留着」的变异**一条都没让它红过**；其中 7 个功能是任何测试都没押着的。这四条把
+  // 前端那半边的四个洞堵上，每条都实测过对应变异会让 vitest 红。
+
+  it("首次运行弹隐私说明，点过之后记住，下次启动不再弹", async () => {
+    // 实测：把 `maybeShowPrivacy` 里那个 `!` 去掉（判定反过来，看过的才弹），gate 56 条
+    // 全绿、前端 156 条也全绿。所以这条押行为，而且必须押两个方向——只断「第一次弹」
+    // 会被「永远弹」骗过，只断「点过不弹」会被「永远不弹」骗过。
+    await bootApp();
+    expect(q("#privacy-overlay").classList.contains("hidden")).toBe(false);
+
+    await click("#privacy-ok");
+    expect(q("#privacy-overlay").classList.contains("hidden")).toBe(true);
+    // 记住这件事得落在 localStorage 上：只看遮罩藏了会漏掉「这次藏了、下次还弹」。
+    expect(localStorage.getItem("privacy-notice-ack-v1")).toBe("1");
+
+    await bootApp({ ackPrivacy: true });
+    expect(q("#privacy-overlay").classList.contains("hidden")).toBe(true);
+  });
+
+  it("没连模型时首启横幅出现并说清原因，连上了就藏起来", async () => {
+    // 实测：把显示条件反过来（`if(!providerReady)` 就藏），gate 与前端全套照样全绿——
+    // gate 押的只是「先连接一个模型」这几个字还在 main.ts 里。
+    await bootApp({ noProvider: true });
+    expect(q("#setup-banner").classList.contains("hidden")).toBe(false);
+
+    // 那句文案本来就写在 index.html 里，所以「有没有被真的赋上」得先擦掉再看。擦完让它
+    // 自己重画一次：发送那条路上的守卫会调 renderSetupBanner——顺手把守卫也押住。
+    q("#setup-banner-text").textContent = "";
+    q<HTMLTextAreaElement>("#input").value = "喂";
+    await click("#send");
+    expect(q("#setup-banner-text").textContent).toBe("先连接一个模型，才能开口");
+    expect(toasts().filter((t) => t.includes("先连接一个模型，才能发送")).length).toBe(1);
+    expect(streamed).toEqual([]); // 没连模型就不许真发出去
+
+    await bootApp();
+    expect(q("#setup-banner").classList.contains("hidden")).toBe(true);
+  });
+
+  it("检索调试：查询词送到后端，命中画成条目，没命中给一句「没有命中」", async () => {
+    // 实测：把渲染那句的三元条件改成常量 false（命令照样发、字面量原样在），gate 与
+    // 前端全套全绿——那个框点下去永远空白，看不出是「没命中」还是「坏了」。
+    await bootApp();
+    q<HTMLInputElement>("#retrieval-query").value = "红茶";
+    await click("#retrieval-run");
+
+    // 送下去的是**当前角色** + 输入框里的词：这两个参数错了，界面上一样是「有结果」。
+    expect(retrievalCalls).toEqual([{ characterId: "a", query: "红茶" }]);
+    const hits = [...document.querySelectorAll("#retrieval-results .retrieval-hit")].map((e) => e.textContent ?? "");
+    expect(hits.length).toBe(1);
+    expect(hits[0]).toContain("茶叶手册");
+    expect(hits[0]).toContain("42.4%"); // 0.4237 → 一位小数的百分比
+    expect(hits[0]).toContain("红茶产自茶树的叶子");
+
+    q<HTMLInputElement>("#retrieval-query").value = "  别的  ";
+    await click("#retrieval-run");
+    // 这里不用 `.at(-1)`：tsconfig 的 lib 目标里没有它（vitest 跑得过，`npm run build` 那趟 tsc 会红）。
+    expect(retrievalCalls[retrievalCalls.length - 1]).toEqual({ characterId: "a", query: "别的" }); // 两头空白要掐掉
+    expect(q("#retrieval-results").textContent).toBe("没有命中。");
+    expect(document.querySelectorAll("#retrieval-results .retrieval-hit").length).toBe(0);
+  });
+
+  it("群聊里 @ 半个名字就弹候选，回车和点击都把整名补进输入框", async () => {
+    // 实测：把 `mentionActive=mentionCandidates.length>0` 钉死成 false（两个函数、调用点、
+    // data-mention-i 全都原样在），gate 与前端全套全绿——菜单再也不弹，回车直接把
+    // 「@波」当消息发出去。
+    await bootApp({ withGroup: true });
+    await click('[data-group="g1"]');
+    const input = q<HTMLTextAreaElement>("#input");
+    const menu = q("#mention-menu");
+    const shown = () => !menu.classList.contains("hidden");
+    // 只取名字那个 span：头像 span 里也是名字首字，textContent 会连成「波波乙」。
+    const names = () => [...menu.querySelectorAll(".mention-item")].map((e) => e.querySelector("span:last-of-type")?.textContent ?? "");
+    const key = async (k: string) => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      await flush();
+    };
+    // 光标位置是判定的输入之一（`mentionQueryAt` 只看光标左边），所以要显式摆好。
+    const type = async (v: string) => {
+      input.value = v;
+      input.setSelectionRange(v.length, v.length);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flush();
+    };
+
+    await type("说说 @波");
+    expect(shown()).toBe(true);
+    expect(names()).toEqual(["波乙"]); // 半个名字要能筛掉另一个成员
+
+    await key("Enter");
+    expect(input.value).toBe("说说 @波乙 "); // 补全的是整名，后面带一个空格
+    expect(shown()).toBe(false);
+    expect(streamed).toEqual([]); // 这一下回车是补全，不是发送
+
+    // 筛不出人就别挡着输入框
+    await type("说说 @谁也不是");
+    expect(shown()).toBe(false);
+
+    // 光 @ 一个字符：全体成员按顺序列出，↓ 换选中项后回车拿到的是第二个
+    await type("@");
+    expect(names()).toEqual(["阿甲", "波乙"]);
+    await key("ArrowDown");
+    await key("Enter");
+    expect(input.value).toBe("@波乙 ");
+
+    // 鼠标那条路走的是 mousedown + data-mention-i，跟键盘不是同一段代码
+    await type("@");
+    q<HTMLElement>('[data-mention-i="0"]').dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(input.value).toBe("@阿甲 ");
+    expect(shown()).toBe(false);
   });
 });

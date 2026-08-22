@@ -7,11 +7,22 @@ const attrNamesIn=src=>new Set([...(src.match(/\[data-[a-z-]+\]/g)||[]).map(s=>s
 // 委派器函数体切一次，两条检查共用。切不出来（null）两条都红是对的：那说明 gate 根本没看见委派器。
 const delegatorBody=(()=>{const src=files.main;const at=src.indexOf('document.addEventListener("click"');if(at<0)return null;let d=0,end=-1,st=false;for(let i=at;i<src.length;i++){const ch=src[i];if(ch==="{"){d++;st=true}else if(ch==="}"){d--;if(st&&d===0){end=i;break}}}return end<0?null:src.slice(at,end)})();
 const checks=[
+// 前 36 条是 v0.2–v0.5 那阵攒起来的「功能清单」，写法一律是 grep 名字/文案还在不在源文件里。
+// 2026-08-22 拿变异量过一次：12 条「行为坏掉、被 grep 的字面量原样留着」的改动（每条都是
+// 重构里真会发生的那种静默漂移），这批检查**一条都没红过**，其中 7 个功能当时任何测试都没
+// 押着。结论不是「grep 没用」，是**押错了对象**——名字在不在只能抓改名，而改名是安全的。
+// 于是这批检查改成只押三类东西：① 保证那个行为的**测试的名字**（测试被删掉是静默变绿的，
+// 只有 gate 能看住）；② 没有测试能押的机制（CSS、流式循环、CI 配置、磁盘格式）；③ 缺席断言
+// （「这东西是故意删掉的，不许回来」）。被替掉的名字 grep 一律在旁边写清凭什么敢删。
 ["Default examples are Family Guy cast",Array.isArray(examples)&&examples.length===5&&["peter","joe","quagmire","cleveland","brian"].every((id,i)=>examples[i]?.id===id)&&files.lib.includes("EXAMPLE_CHARACTERS_JSON")&&files.lib.includes('include_str!("../../characters/examples.json")')&&files.lib.includes("example_characters_v4.seeded")&&files.lib.includes("example-zhao-tiezui")],
 ["Example characters are one-time seeded and deletable",files.lib.includes("EXAMPLE_SEED_MARKER")&&files.lib.includes("marker.exists()")&&!files.lib.includes("不能删除")],
 ["Provider presets and per-character model are present",["deepseek","openai","gemini","moonshot","qwen","siliconflow","custom"].every(x=>files.lib.replace(/\s+/g, "").includes(`id:\"${x}\"`))&&files.models.includes("provider_id")],
 ["Provider connection testing has UI and backend",files.html.includes('id="provider-list"')&&files.main.includes("test_provider")&&files.ai.includes("test_connection")],
-["Request cancellation aborts streaming and group continuation",files.lib.includes("cancel_request")&&files.ai.includes("tokio::select!")&&files.main.includes("abortGroup")],
+// 实测：把 cancel_request 的函数体换成「不调 state.cancel，直接返回 true」——这条照样全绿，
+// 前端看到的是「停止」按钮返回成功、而流照样往下跑。命令名不用在这里 grep（第 52 条已经按集合
+// 两头对齐），命令层的行为交给那条测试。留下的两处是**没有测试能押的**：tokio::select! 是流式
+// 循环里读取消标志的机制（要一条真 HTTP 流才测得到），abortGroup 是前端那半边的续写中断。
+["取消：命令层置标志有测试押着，这里只留没测试能押的两处机制（流式 select、前端 abortGroup）",files.lib.includes("cancel_request_command_flips_the_flag_the_stream_loop_reads")&&files.ai.includes("tokio::select!")&&files.main.includes("abortGroup")],
 // 预算估算换成字符分档（2026-08-22）：cl100k 的词表跟实际在跑的 DeepSeek/GLM/Qwen 不是同一个，
 // 精度本来就是假的，代价是解析 1.7MB 词表 + 一层 OnceLock。这条只押三件事：估算器还在、
 // 它的性质有测试压着、以及那颗依赖**没有偷偷回来**（回来了就又是 1.7MB 和一次假精度）。
@@ -20,21 +31,41 @@ const checks=[
 // 现在只许用 crate。押住那张 64 字符表在整个仓库里不再出现——它一出现就说明又有人手写了一份。
 // on_disk_format_is_unchanged 是这次替换的真风险点：secrets.dat 是已经装在用户机器上的格式。
 ["base64 只有一个来源：用 crate，不许再手写编码表",!/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\+\//.test(all)&&/^base64 = "0\.22"$/m.test(files.cargo)&&files.secrets.includes("STANDARD.encode")&&files.intel.includes("STANDARD.encode(bytes)")&&files.secrets.includes("fn on_disk_format_is_unchanged")&&!/base64_decode|base64_encode/.test(all)],
-["Corrupt JSON restores its backup",files.storage.includes("corrupt-")&&files.storage.includes("fs::copy(&backup, path)")],
+// 变异量过：把这条路上的返回值换成空默认值（备份照样拷回磁盘、两句 grep 原样在），
+// atomic_write_keeps_backup_and_recovers_corruption 会红。所以两句 grep 保留（它们是磁盘上的
+// 约定：隔离文件的前缀、拷回的方向），但行为由那条测试押着——测试名一起钉住，删了得先面对这里。
+["JSON 损坏时用备份恢复：行为押在 atomic_write_keeps_backup_and_recovers_corruption 上，这里押磁盘约定",files.storage.includes("corrupt-")&&files.storage.includes("fs::copy(&backup, path)")&&files.storage.includes("fn atomic_write_keeps_backup_and_recovers_corruption")],
 ["All five group speaking modes exist",["sequential","random","user_selected","role_selected","moderator"].every(x=>all.includes(x))],
-["Group mentions, silence and repetition controls exist",files.intel.includes("mentioned_member")&&files.lib.includes("is_self_repetition")&&(files.main.includes("groupHistory.pop()")||files.main.includes("保持沉默")||files.lib.includes("保持沉默"))],
-["Long-term memories support CRUD and automatic extraction",["list_memories","save_memory","delete_memory","maybe_capture_memory"].every(x=>files.lib.includes(x))&&files.html.includes('id="memory-overlay"')],
+// 变异量过：把重复判定的入参换成空历史（函数名与调用点都原样在），
+// group_repetition_guard_blocks_only_self_repeats 会红——所以这三处 grep 只是名字，行为在那条测试里。
+["群聊 @ / 沉默 / 重复控制：重复判定的行为押在 group_repetition_guard_blocks_only_self_repeats 上",files.intel.includes("mentioned_member")&&files.lib.includes("fn group_repetition_guard_blocks_only_self_repeats")&&(files.main.includes("groupHistory.pop()")||files.main.includes("保持沉默")||files.lib.includes("保持沉默"))],
+// 实测：把 delete_memory 函数体里那句 retain 摘掉（函数名、命令注册全在），这条照样全绿，
+// 界面上那颗删除按钮点了跟没点一样。三个命令名（list_memories / save_memory / delete_memory）
+// 交给第 52 条的集合对齐，不在这儿重复 grep；留下的 maybe_capture_memory 是内部入口，没人押。
+["记忆 CRUD：删除的行为押在 delete_memory_command_removes_exactly_that_row_and_persists 上，命令名交给第 52 条",files.lib.includes("delete_memory_command_removes_exactly_that_row_and_persists")&&files.lib.includes("maybe_capture_memory")&&files.html.includes('id="memory-overlay"')],
 ["Private and shared memory scopes exist",files.lib.includes("character_private")&&files.lib.includes("group_shared")&&files.models.includes("shared_memory_enabled")],
 ["RAG imports TXT Markdown JSON and builds local vectors",files.lib.includes("import_knowledge_document")&&files.intel.includes("pub fn embed")&&files.intel.includes("flatten_json")],
-["RAG retrieval is isolated by character",files.intel.replace(/\s+/g, "").includes("c.character_id==character_id")&&files.lib.replace(/\s+/g, "").includes("rag_context(&app,&c.id")],
-["Retrieval debug UI exists",files.html.includes('id="retrieval-query"')&&files.main.includes("debug_retrieval")],
+// 原来押的是 `c.character_id==character_id` 这句还在——两个毛病：① 实测在那个条件上开一个
+// `|| character_id.is_empty()` 的口子，字面量原样留着，它照样全绿（空 id 当通配 = 把别人的资料
+// 读出来）；② 这句话**注释里也能满足**，本仓库真发生过（给隔离补测试时在文档注释里引用了它，
+// 于是命中两处，光看绿灯分不出押的是代码还是散文）。现在押测试名 + 调用点真的把角色 id 传下去。
+["检索按角色隔离：行为押在 retrieval_never_crosses_character_boundaries 上（空 id 不许当通配），这里押调用点传了角色 id",files.intel.includes("fn retrieval_never_crosses_character_boundaries")&&files.lib.replace(/\s+/g, "").includes("rag_context(&app,&c.id")],
+// 原来押的是「index.html 里有 retrieval-query、main.ts 里有 debug_retrieval」。实测把渲染那句的
+// 三元条件改成常量 false（命令照样发、两个名字原样在），它全绿——那个框点下去永远空白。现在
+// 整条路由端到端用例押着；那条用例加载的是**真的 index.html**，所以输入框和按钮也一并押住了。
+["检索调试：查询词送下去、命中画出来，端到端用例押着（它加载真 index.html，输入框与按钮一并押住）",files.e2e.includes("检索调试：查询词送到后端")],
 ["Frontend and Rust are split into modules",["src/api.ts","src/types.ts","src/domain.ts","src/ui/dom.ts","src-tauri/src/ai.rs","src-tauri/src/models.rs","src-tauri/src/storage.rs","src-tauri/src/intelligence.rs"].every(f=>fs.existsSync(path.join(root,f)))],
 ["Automated tests, mock E2E, persona evaluation and CI exist",fs.existsSync(path.join(root,"src/domain.test.ts"))&&fs.existsSync(path.join(root,"scripts/e2e-mock.mjs"))&&fs.existsSync(path.join(root,"evaluation/peter-persona.json"))&&fs.existsSync(path.join(root,"../.github/workflows/build.yml"))&&!fs.existsSync(path.join(root,".github/workflows"))],
-["Privacy and cost disclosure is shown (first-run notice + provider banner)",files.html.includes('id="privacy-overlay"')&&files.main.includes("PRIVACY_KEY")&&files.html.includes("notice-cost")&&files.html.includes("由你自行付费")],
+// 实测：把 maybeShowPrivacy 的判定反过来（看过的才弹、没看过的不弹），原来那两句 grep 全绿。
+// 现在弹窗的行为（首次弹、点过落 localStorage、下次不弹）由端到端用例押着；披露文案没测试能押，留着。
+["隐私与费用披露：首次弹窗的行为有端到端用例押着，这里押没测试能押的披露文案",files.e2e.includes("首次运行弹隐私说明")&&files.html.includes("notice-cost")&&files.html.includes("由你自行付费")],
 ["API keys use secure storage, never plaintext JSON",files.secrets.includes("keyring::Entry")&&files.secrets.includes("!is_portable()")&&files.lib.includes("secrets::set_secret")&&files.lib.includes("write_providers_json")&&files.lib.replace(/\s+/g, "").includes("api_key:String::new()")],
 ["Data dir supports installed and portable modes",files.storage.includes("portable_data_dir")&&files.storage.includes("installed_data_dir")&&files.lib.includes("data_location")&&files.html.includes('id="data-location"')],
-["Versioned, idempotent data migrations run at startup",files.migrations.includes("run_migrations")&&files.migrations.includes("CURRENT_DATA_VERSION")&&files.migrations.includes("data_version.json")&&files.lib.includes("migrations::run_migrations")],
-["Natural group chat: @ priority with interjections + chat polish",files.intel.includes("plan_natural_speaker_ids")&&files.intel.includes("mentioned_members")&&files.lib.includes("plan_natural_speaker_ids")&&files.intel.includes("像群里的真人")&&files.lib.includes("build_group_system_prompt(&GroupPromptParts")&&files.domain.includes("renderMarkdownLite")&&files.main.includes("scheduleStreamPatch")&&files.main.includes("function toast")&&files.main.includes("setTyping")&&files.html.includes('id="toast-root"')],["User images branch by supports_vision (no-vision text hint)",files.intel.includes("supports_vision")&&files.intel.includes("no_vision_image_hint")&&files.lib.includes("save_chat_image")&&files.lib.includes("chat_content_for_model")&&files.lib.includes("load_attachment_data_url")&&files.html.includes('id="image-btn"')&&files.main.includes("pendingAttachments")&&files.domain.includes("supportsVision")],["Emoji catalog removed; Lucide icon system is used",!files.domain.includes("BUILTIN_EMOJIS")&&!files.html.includes("id=\"emoji-panel\"")&&!files.main.includes("renderEmojiPanel")&&files.main.includes("paintStaticIcons")&&files.main.includes("avatarLabel")&&files.html.includes("data-icon=\"send\"")&&!/expand_builtin_emojis|contains_builtin_emoji|with_emoji_system_hint|has_emoji/.test(all)],["v1.2 first-run setup banner + session restore + draft-while-busy",files.html.includes('id="setup-banner"')&&files.main.includes("refreshProviderReady")&&files.main.includes("LAST_SESSION_KEY")&&files.main.includes("parseLastSession")&&files.main.includes("fromButton")&&files.main.includes("scrollMessagesIfPinned")&&files.domain.includes("mentionQueryAt")&&files.domain.includes("isPinnedToBottom")],["v1.2 group @ autocomplete without director console",files.html.includes('id="mention-menu"')&&files.main.includes("updateMentionFromInput")&&files.main.includes("applyMention")&&!files.html.includes("只回 @ 的人")&&!files.html.includes("全员插话")&&!files.main.includes("将有")&&files.main.includes("groupHistory.pop()")],["Packaging metadata and release checklist exist",(()=>{const conf=JSON.parse(read("src-tauri/tauri.conf.json"));return conf.bundle.publisher&&conf.bundle.longDescription&&conf.app.security.csp&&conf.bundle.windows?.nsis&&fs.existsSync(path.join(root,"RELEASE.md"))})()],
+// 变异量过：把「版本 0 且是全新安装」错认成「版本 0 就算全新安装」（老装机静默跳过全部迁移），
+// legacy_data_runs_full_chain_and_lands_on_latest 会红。三处 grep 是磁盘上的约定（版本常量、版本
+// 文件名、启动时真的调），留着；行为在那条测试里，测试名一起钉住。
+["迁移有版本号且可重入：行为押在 legacy_data_runs_full_chain_and_lands_on_latest 上，这里押磁盘约定与启动调用",files.migrations.includes("run_migrations")&&files.migrations.includes("CURRENT_DATA_VERSION")&&files.migrations.includes("data_version.json")&&files.migrations.includes("fn legacy_data_runs_full_chain_and_lands_on_latest")&&files.lib.includes("migrations::run_migrations")],
+["Natural group chat: @ priority with interjections + chat polish",files.intel.includes("plan_natural_speaker_ids")&&files.intel.includes("mentioned_members")&&files.lib.includes("plan_natural_speaker_ids")&&files.intel.includes("像群里的真人")&&files.lib.includes("build_group_system_prompt(&GroupPromptParts")&&files.domain.includes("renderMarkdownLite")&&files.main.includes("scheduleStreamPatch")&&files.main.includes("function toast")&&files.main.includes("setTyping")&&files.html.includes('id="toast-root"')],["User images branch by supports_vision (no-vision text hint)",files.intel.includes("supports_vision")&&files.intel.includes("no_vision_image_hint")&&files.lib.includes("save_chat_image")&&files.lib.includes("chat_content_for_model")&&files.lib.includes("load_attachment_data_url")&&files.html.includes('id="image-btn"')&&files.main.includes("pendingAttachments")&&files.domain.includes("supportsVision")],["Emoji catalog removed; Lucide icon system is used",!files.domain.includes("BUILTIN_EMOJIS")&&!files.html.includes("id=\"emoji-panel\"")&&!files.main.includes("renderEmojiPanel")&&files.main.includes("paintStaticIcons")&&files.main.includes("avatarLabel")&&files.html.includes("data-icon=\"send\"")&&!/expand_builtin_emojis|contains_builtin_emoji|with_emoji_system_hint|has_emoji/.test(all)],["v1.2 首启横幅（行为有端到端用例押着）+ 会话恢复 + 忙时草稿",files.e2e.includes("没连模型时首启横幅出现并说清原因")&&files.main.includes("LAST_SESSION_KEY")&&files.main.includes("parseLastSession")&&files.main.includes("fromButton")&&files.main.includes("scrollMessagesIfPinned")&&files.domain.includes("mentionQueryAt")&&files.domain.includes("isPinnedToBottom")],["v1.2 群聊 @ 自动补全（行为有端到端用例押着）；导演台那三处必须继续不在",files.e2e.includes("群聊里 @ 半个名字就弹候选")&&!files.html.includes("只回 @ 的人")&&!files.html.includes("全员插话")&&!files.main.includes("将有")&&files.main.includes("groupHistory.pop()")],["Packaging metadata and release checklist exist",(()=>{const conf=JSON.parse(read("src-tauri/tauri.conf.json"));return conf.bundle.publisher&&conf.bundle.longDescription&&conf.app.security.csp&&conf.bundle.windows?.nsis&&fs.existsSync(path.join(root,"RELEASE.md"))})()],
 ["3.3.1 typing dots render inside the streaming placeholder, not as an extra row",files.chatDom.includes("export function markAwaitingBubble")&&files.main.includes("markAwaitingBubble(messages,")&&files.css.includes(".bubble-text > .typing-dots")],
 ["3.3.1 icon buttons are clickable across their whole hit area",/\.ui-icon[^{]*\{[^}]*pointer-events:\s*none/.test(files.css)&&files.main.includes('raw.closest<HTMLElement>("button")')],
 ["3.3.1 dialogs follow the window and field rows stay horizontal",/\.field-row\s*\{[^}]*flex-direction:\s*row/.test(files.css)&&/\.modal\s*\{[^}]*min-width:\s*0/.test(files.css)&&/\.modal\s*\{[^}]*max-height:/.test(files.css)&&files.css.includes(".modal-form > .form-grid")&&(files.html.match(/modal modal-wide modal-form/g)||[]).length>=2],

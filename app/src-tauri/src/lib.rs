@@ -4725,4 +4725,68 @@ mod command_tests {
         assert_eq!(existing.summarized_messages, 0);
         assert_eq!(already, 0);
     }
+
+    /// `delete_memory` 此前只有 gate 里「函数名还在」这一条 grep 押着。实测把函数体里
+    /// 那句 `v.retain(|m| m.id != id)` 摘掉——命令照样返回 Ok，gate 56 条全绿、136 个
+    /// 后端测试也全绿，界面上那颗删除按钮点了跟没点一样。所以这条押行为：删掉的必须
+    /// 是**那一条**，而且必须落盘（只看返回值会漏掉「删了没写盘、下次启动又读回来」）。
+    #[test]
+    fn delete_memory_command_removes_exactly_that_row_and_persists() {
+        let _env = test_env::scoped_data_dir("cmd-del-memory");
+        let app = runtime::test_app();
+        let h = app.handle().clone();
+        let mem = |id: &str| Memory {
+            id: id.into(),
+            scope: "character_private".into(),
+            character_id: Some("c1".into()),
+            group_id: None,
+            kind: "user_fact".into(),
+            content: format!("{id} 的内容"),
+            confidence: 0.8,
+            importance: 0.6,
+            created_at: 1,
+            updated_at: 1,
+            archived: false,
+            source: String::new(),
+        };
+        save_memories(&h, &[mem("m1"), mem("m2"), mem("m3")]).unwrap();
+
+        let left = delete_memory(h.clone(), "m2".into()).unwrap();
+        assert_eq!(
+            left.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["m1", "m3"],
+            "返回值里必须只少了被点掉那一条"
+        );
+        assert_eq!(
+            read_memories(&h)
+                .unwrap()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m1", "m3"],
+            "删除必须落盘"
+        );
+        let after = delete_memory(h.clone(), "并不存在的 id".into()).unwrap();
+        assert_eq!(after.len(), 2, "删不存在的 id 不许连坐");
+    }
+
+    /// 取消也一样只有 grep 押着：把 `cancel_request` 的函数体改成「不调 state.cancel，
+    /// 直接返回 true」，gate 与 136 个后端测试全绿——ai.rs 那两条取消测试测的是
+    /// `AppState::cancel` 自己，没有任何东西押着命令层真的调了它。前端看到的是
+    /// 「停止」按钮返回成功、而流照样往下跑。
+    #[test]
+    fn cancel_request_command_flips_the_flag_the_stream_loop_reads() {
+        let app = runtime::test_app();
+        assert!(cancel_request(app.state(), "req-1".into()));
+        let state = app.state::<AppState>();
+        let map = state.cancellations.lock().unwrap();
+        let flag = map
+            .get("req-1")
+            .expect("取消标志必须落进共享表：流式循环每个 delta 读的就是它");
+        assert!(
+            flag.load(std::sync::atomic::Ordering::SeqCst),
+            "标志必须被置起，否则等于没取消"
+        );
+        assert!(map.get("req-2").is_none(), "不许连坐别的请求");
+    }
 }

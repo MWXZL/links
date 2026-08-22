@@ -1581,6 +1581,56 @@ mod tests {
             1
         );
     }
+    /// 角色隔离此前只有 gate 里一句 grep 押着（`c.character_id == character_id`）。
+    /// 实测：在那个条件上开一个 `|| character_id.is_empty()` 的口子——被 grep 的那句
+    /// 字面量原样还在，gate 56 条全绿、136 个后端测试也全绿。所以这条押的是行为：
+    /// 别人的块一条都不许出现；空 id 必须什么都不匹配，而不是匹配全部（空 id 会从
+    /// 「群聊里成员解析失败」这类路径传下来，一旦当成通配就等于把别人的资料读出来）。
+    #[test]
+    fn retrieval_never_crosses_character_boundaries() {
+        let doc = |id: &str, cid: &str| KnowledgeDocument {
+            id: id.into(),
+            character_id: cid.into(),
+            name: format!("{cid} 的资料"),
+            source_type: "txt".into(),
+            created_at: 0,
+            chunk_count: 1,
+        };
+        // 两个角色的块**内容完全一样**：这样分数一致，谁被返回就只取决于隔离条件。
+        let chunk = |id: &str, cid: &str| KnowledgeChunk {
+            id: id.into(),
+            document_id: format!("d-{cid}"),
+            character_id: cid.into(),
+            ordinal: 0,
+            text: "红茶产自茶叶".into(),
+            vector: embed("红茶产自茶叶"),
+            dense: vec![],
+            vector_source: String::new(),
+        };
+        let docs = vec![doc("d-c1", "c1"), doc("d-c2", "c2")];
+        let chunks = vec![chunk("x1", "c1"), chunk("x2", "c2")];
+
+        let mine = retrieve_hybrid("红茶", None, "", "c1", &chunks, &docs, 10);
+        assert_eq!(
+            mine.iter().map(|h| h.chunk_id.as_str()).collect::<Vec<_>>(),
+            ["x1"],
+            "只许返回自己的块"
+        );
+        assert!(
+            retrieve_hybrid("红茶", None, "", "c2", &chunks, &docs, 10)
+                .iter()
+                .all(|h| h.chunk_id == "x2"),
+            "反过来也必须成立"
+        );
+        assert!(
+            retrieve_hybrid("红茶", None, "", "", &chunks, &docs, 10).is_empty(),
+            "空 character_id 必须什么都不匹配，不能当通配"
+        );
+        assert!(
+            retrieve_hybrid("红茶", None, "", "不存在的角色", &chunks, &docs, 10).is_empty(),
+            "陌生 id 同理"
+        );
+    }
     /// 防复读门槛的实测表。`cargo test repetition_guard -- --nocapture` 看全表。
     /// 判据不是「某个具体分数是多少」，而是**四组之间的相对关系**：真复读整组高于
     /// 门槛、字面近但内容不同的整组低于门槛，且两者之间留得下余量。
