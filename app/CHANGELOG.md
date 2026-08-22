@@ -2,6 +2,14 @@
 
 ## 未发布
 
+- **前后端各存一份视觉白名单（27 个词根），这次没有把它们合并成一处，而是把「两份必须一样」变成机械可查的。** 原清单里这一项写的是「删掉前端那份重复」——读完两边之后判断改了：**这不是重复，是抄本；合并的两条路各有实打实的代价。**
+  - **路一（走后端命令）代价是首屏**：`supportsVision` 被消费在同步绘制路径上（`main.ts:103` 的 `characterStatusDots({...vision:supportsVision(c.model)...})`）。后端命令 `model_supports_vision` 早就在（`lib.rs:1998`），但它是异步的，改走它就得加预取加缓存，侧边栏那颗视觉徽标会先画错再纠正。
+  - **路二（挪进共享 JSON）代价是注释**：仓库里已有 `include_str!("../../characters/examples.json")` 这种共享数据的先例，词根表本身搬得动。搬不动的是两侧的判据注释——`gpt-5` 为什么按族根覆盖整族（官方文档标的输入模态是 text+image，但 id 里既无 vision 也无 -vl）、DeepSeek 那条 early-return 凭什么留着（2026-08-22 真机实测 `deepseek-v4-flash` + 同一张图，厂商返回 400 `This model does not support image`）、GLM 视觉版的命名规律（末尾那个 v 是唯一标记，出新版本必须回来补一行）、以及 `deepseek-ai/DeepSeek-OCR` 这个已知漏判为什么先不补（手上 SiliconFlow Key 余额 0 收 402，送图验不了，而「按名字猜它能看图」正是这张白名单一直在避免的依据）。**这些注释是这张表最值钱的部分**，JSON 里放不下。
+  - **此前的覆盖只到「两侧都提到这个名字」**（门禁第 29 项的 `files.domain.includes("supportsVision")`）。两侧各有测试，钉的 model id 也不算少（39 个），但**至少 16 个词根从没被任何一侧的任何测试 id 碰过**：`gpt-4.1` `gpt-4-turbo` `gpt-4-vision` `o1` `o3` `o4` `claude-3` `claude-4` `claude-sonnet` `claude-opus` `claude-haiku` `qwen2-vl` `qwen2.5-vl` `qvq` `llava` `glm-4.1v`。也就是说这 16 项在哪一侧被改坏或改漏，两套测试都是全绿。
+  - **新的第 54 项押四件事**：两侧词根集合逐项相同、数量相同、各自内部无重复、两条 early-return（空串、`deepseek` 且不含 `vision`）两侧都在。**抽取失败按红算**（词根数 < 20 直接判失败），否则门禁自己坏掉读起来跟全绿一样。
+  - **抽取路上有个真陷阱，绕过了**：Rust 那段 `needles` 的注释里自己就引用了 `"vision"`、`"-vl"`、`"vl"` 三个带引号的字面量。裸扫字符串字面量会把注释里的词也算进表里——巧的是两侧还能对上，于是门禁悄悄变成恒真式。改成逐行锚定 `^"([^"]+)",$`，注释行整行不匹配。
+  - **七处变异逐个实测全红，且每次只有这一条红（其余 53 条全绿）**：只给前端加一个词根、只给后端加一个、两边数量相同但前端把 `qvq` 改名成 `qvq2`（这条证明它不是只在比数量）、只删前端一个词根、拆掉前端那条 early-return（词根表仍然完全一致）、拆掉后端的空串 early-return、把后端 `let needles` 改名（抽取失败必须按红算）。每次变异后按 sha256 还原，工作区逐字节一致。
+
 - **`verify:scripts` 这道门禁的问题不是「只查语法」，是它查的 9 个文件全靠人手写在 `package.json` 里——19 个脚本里有 10 个连语法都没人看。** 改成读目录之后覆盖 20 个（含它自己），新脚本落进 `scripts/` 自动就被查上。
   - 手写清单漏掉的 10 个里，有 6 个其实被 `verify:all` **真的跑过**（`verify-v02` / `verify-eval` / `verify-memory-merge` / `verify-release` / `e2e-mock` / `accessibility-smoke`），跑过就比解析过强，不算缺口。**真正的缺口是 4 个：`desktop-smoke.mjs`（348 行）、`run-persona-eval.mjs`、`make-portable.mjs`（只在 `release:build` 里跑）、`mock-openai-server.mjs`（被 e2e-mock import，算覆盖）**——也就是两个既不跑也不解析的脚本，其中一个 348 行，手滑的括号能安安静静躺到发布当天。
   - **`MIN_SCRIPTS >= 15` 这条底线断言不是凑数**：这类门禁最像样的失败模式是「一个文件都没找到却照样退出 0」（cwd 不对、扩展名筛错、目录改名），没有它空列表读起来和全绿一样。**实测**：把扩展名筛选改成 `.mjsX/.cjsX`，门禁报「只找到 0 个脚本（期望 ≥ 15）——门禁自己坏了，不是代码干净了」而不是绿。
