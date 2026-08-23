@@ -146,8 +146,9 @@ fn build_stream_client(connect_secs: u64, api_url: &str) -> Result<reqwest::Clie
         .map_err(|e| format!("创建网络客户端失败: {e}"))
 }
 
-/// 一次性非流式补全的结果。把「被截断、正文 0 字」单独拎出来，是因为它和「模型
-/// 真的没什么可说」在调用方那边后果完全不同，而两者都是 `content: ""`。
+/// 一次性非流式补全的结果。分三支的唯一目的是让调用方能回答一个问题：**下一条消息
+/// 还要不要再试一次**。`Text` 与另两支的区别是「拿到了能用的东西」，而 `TruncatedEmpty`
+/// 与 `Unusable` 跟 `Err` 的区别是「重试有没有意义」——`Err` 只留给重试可能变好的情况。
 #[derive(Debug, PartialEq)]
 pub enum Completion {
     Text(String),
@@ -155,6 +156,13 @@ pub enum Completion {
     /// 实测 `deepseek-v4-flash-vision-exp` 在 240 与 500 两档都是这个结果（`reasoning`
     /// 占满额度、正文 0 字）。对同一个型号加同一个额度这是**确定性**的，重试不会变好。
     TruncatedEmpty,
+    /// 请求本身走完了，但拿回来的东西没法用，而且**重试不会变好**：HTTP 2xx 却不是合法
+    /// JSON（网关塞了一页 HTML、或者接口根本不兼容 OpenAI 形状），或者 4xx 里那些
+    /// 「配置错了」的码（401 Key 不对、404 型号名不对、400 参数不对）。带上原始说明，
+    /// 因为它最终大多要冒泡成给人看的错误。
+    ///
+    /// 429 与 408 **不在**这里：那两个正是「等一会儿再试就好」，和 5xx 一样归 `Err`。
+    Unusable(String),
 }
 
 /// 一次性非流式补全，带截断报告。判据取响应里的 `finish_reason`，**不是型号名字**：
@@ -183,10 +191,30 @@ pub async fn complete_once_reporting(
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(friendly_status(status, &text, &provider.name));
+        let message = friendly_status(status, &text, &provider.name);
+        // 「等一会儿会好」与「配置错了」必须分开：前者归 Err（调用方重试），后者归
+        // Unusable（调用方别再发了）。2026-08-23 量过，不分开时 401 会让摘要润色在
+        // **每条消息**上重发一次注定 401 的请求（5 条消息 5 次），和思维链吃光额度
+        // 那个洞是同一个形状。
+        let transient = status.is_server_error()
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::REQUEST_TIMEOUT;
+        return if transient {
+            Err(message)
+        } else {
+            Ok(Completion::Unusable(message))
+        };
     }
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|_| format!("{} 响应不是有效 JSON", provider.name))?;
+    let value: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        // 2xx 却不是 JSON：接口这一头是「成功」的，再发一次还是同一页 HTML。
+        Err(_) => {
+            return Ok(Completion::Unusable(format!(
+                "{} 响应不是有效 JSON",
+                provider.name
+            )))
+        }
+    };
     let content = value
         .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
@@ -206,6 +234,9 @@ pub async fn complete_once_reporting(
 /// 被截断且没产出正文时报错而不是回空串——调用方全都把空串当「模型认为没什么可
 /// 说」优雅退化，不区分开的话日志里看不出区别。要区别对待的调用方用
 /// `complete_once_reporting`。
+///
+/// 这里把 `Unusable` 也压回 `Err`，**报文一个字不改**：对不区分重试的调用方来说，
+/// 「配置错了」和「服务器抽了」都只是一句错误，拆开只对会重试的调用方有意义。
 pub async fn complete_once(
     provider: &AiProvider,
     model: &str,
@@ -215,6 +246,7 @@ pub async fn complete_once(
 ) -> Result<String, String> {
     match complete_once_reporting(provider, model, temperature, messages, max_tokens).await? {
         Completion::Text(t) => Ok(t),
+        Completion::Unusable(why) => Err(why),
         Completion::TruncatedEmpty => Err(format!(
             "{} 把 {max_tokens} token 额度全花在思维链上，没产出正文（finish_reason=length）",
             provider.name
@@ -748,6 +780,87 @@ mod tests {
             Completion::Text("没有 finish_reason 字段".to_string()),
             "字段缺失不许当成截断"
         );
+    }
+
+    /// 原样回一段自带状态行的 HTTP 响应——`spawn_json_once` 永远回 200，量不了状态码分类。
+    async fn spawn_raw_once(response: &'static str) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        address
+    }
+
+    async fn classify(response: &'static str) -> Result<Completion, String> {
+        let addr = spawn_raw_once(response).await;
+        complete_once_reporting(
+            &provider(format!("http://{addr}")),
+            "m",
+            0.2,
+            vec![serde_json::json!({"role":"user","content":"hi"})],
+            240,
+        )
+        .await
+    }
+
+    /// 「重试有没有意义」这条判据全靠状态码，所以逐档押住：5xx / 429 / 408 归 `Err`
+    /// （调用方会在下条消息重试），其余非 2xx 以及「2xx 但正文不是 JSON」归
+    /// `Completion::Unusable`（调用方别再发了）。
+    ///
+    /// 2026-08-23 量过不分开的代价：摘要润色在 401 与「2xx 非 JSON」上都是**每条消息**
+    /// 重发一次，5 条消息 5 次——和额度被思维链吃光那个洞是同一个形状，只是入口不同。
+    /// **429 那一行是这条判据最容易写错的地方**：它长得像「请求有问题」（4xx），实际
+    /// 意思是「等一会儿再来」，归错边一次限流就让这批摘要永久失去润色机会。
+    #[tokio::test]
+    async fn retryable_failures_are_told_apart_from_hopeless_ones() {
+        for response in [
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ] {
+            let status = response.split_whitespace().nth(1).unwrap();
+            assert!(
+                classify(response).await.is_err(),
+                "{status} 是「等一会儿会好」，必须留在 Err 里让调用方重试"
+            );
+        }
+        for response in [
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n<html>oops</htm",
+        ] {
+            let status = response.split_whitespace().nth(1).unwrap();
+            let why = match classify(response).await {
+                Ok(Completion::Unusable(why)) => why,
+                other => panic!("{status} 重试不会变好，必须报成 Unusable，实际是 {other:?}"),
+            };
+            assert!(
+                why.contains("Mock"),
+                "{status}：说明里要带上是哪个接口，否则日志没法查：{why}"
+            );
+            // 不区分重试的调用方全走 `complete_once`，它必须把同一句说明**原样**报成 `Err`。
+            // 咽成空串是最坏的退化：那三个调用点都把空串当「模型认为没什么可提」的正常结果，
+            // Key 填错会安静地产出空记忆，日志里一个字都没有。
+            let addr = spawn_raw_once(response).await;
+            let err = complete_once(
+                &provider(format!("http://{addr}")),
+                "m",
+                0.2,
+                vec![serde_json::json!({"role":"user","content":"hi"})],
+                240,
+            )
+            .await
+            .expect_err("重试不会变好的失败必须报错，不许咽成空串");
+            assert_eq!(err, why, "{status}：包装层要把说明原样带出来");
+        }
     }
 
     /// 包装成 `Result<String,_>` 的那层必须把截断变成 `Err`：三个调用点（记忆抽取、

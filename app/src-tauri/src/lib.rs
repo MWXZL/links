@@ -2129,17 +2129,18 @@ async fn send_message(
             ];
             // 结局分三种，区别只在「锚点要不要推进」：
             // - 拿到可用正文 → 存润色结果，锚点推进。
-            // - **确定性**失败（额度被思维链吃光、正文 0 字；或模型答了但不可用，例如拒答）
-            //   → 机械摘要留着不动，但锚点照样推进。不推进的话 `needs_summary_polish`
-            //   恒真，**每条消息**都会再发一次注定拿不到正文的请求：2026-08-22 量过，
-            //   5 条消息发 5 次（正常型号只发 1 次），而且每次都按满额思维链计费。等下一批
-            //   摘要跨过阈值，`summarized_messages` 变了，自然会再试一次。
-            // - **临时**失败（网络、超时、5xx）→ 什么都不动，下条消息重试。
+            // - **确定性**失败 → 机械摘要留着不动，但锚点照样推进。不推进的话
+            //   `needs_summary_polish` 恒真，**每条消息**都会再发一次注定拿不到正文的
+            //   请求。量过三种确定性失败，修之前每一种都是 5 条消息发 5 次（正常型号
+            //   只发 1 次）：额度被思维链吃光（2026-08-22，每次按满额思维链计费）、
+            //   HTTP 2xx 但正文不是 JSON、401/404 这类配置错了的码（2026-08-23）。
+            //   等下一批摘要跨过阈值，`summarized_messages` 变了，自然会再试一次。
+            // - **临时**失败（网络、超时、5xx、429、408）→ 什么都不动，下条消息重试。
             let polished =
                 match complete_once_reporting(&provider2, &model2, 0.3, polish_messages, 240).await
                 {
                     Ok(Completion::Text(text)) => clean_summary_output(&text, 800),
-                    Ok(Completion::TruncatedEmpty) => None,
+                    Ok(Completion::TruncatedEmpty | Completion::Unusable(_)) => None,
                     Err(_) => return,
                 };
             let Ok(sp2) = summary_path(&app2) else { return };
@@ -3254,8 +3255,29 @@ mod command_tests {
             )
             .await
             .unwrap();
-            // 润色是后台任务，等它跑完再看下一轮（不等的话计数会偏低，量出来的结论会反过来）。
+            // 润色是后台任务，等它跑完再看下一轮（不等的话计数会偏低，量出来的结论会反
+            // 过来）。这一等躲不掉：本函数量的是「后面几轮**没有**再发请求」，缺席只能
+            // 靠时间等出来。
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        }
+        // 收尾必须等到静默：`scoped_data_dir` 的守卫一掉，`OVERRIDE` 就归 None、目录被删，
+        // 而 `tokio::spawn` 出去的润色任务不认这个守卫——它要是这时候才落盘，写的是**下一个
+        // 测试**的数据目录。2026-08-23 撞到过一次：本函数从 2 例扩到 5 例后，
+        // `branch_summary_isolated_...` 在整套跑时红了一次、单跑绿，就是这条尾巴。
+        let mut stable = 0;
+        let mut last = calls.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let now = calls.load(std::sync::atomic::Ordering::SeqCst);
+            if now == last {
+                stable += 1;
+                if stable >= 6 {
+                    break;
+                }
+            } else {
+                stable = 0;
+                last = now;
+            }
         }
         let n = calls.load(std::sync::atomic::Ordering::SeqCst);
         let saved = read_summaries(&env.dir).get("c1").cloned();
@@ -3263,36 +3285,58 @@ mod command_tests {
     }
 
     /// 摘要润色**确定性**失败时必须把锚点推进，否则 `needs_summary_polish` 恒真，
-    /// 每条消息都会再发一次注定拿不到正文的请求。2026-08-22 量过修之前的行为：
-    /// 5 条消息发 5 次（正常型号只发 1 次），而推理型号每次都按满额思维链计费——
-    /// 也就是说这个洞在最贵的那类型号上最贵，而且日志里一点痕迹都没有。
+    /// 每条消息都会再发一次注定拿不到正文的请求。量过修之前的行为，三种确定性失败
+    /// 每一种都是 5 条消息发 5 次（正常型号只发 1 次）：额度被思维链吃光（2026-08-22，
+    /// 而且每次都按满额思维链计费——这个洞在最贵的那类型号上最贵）、HTTP 2xx 但正文
+    /// 不是 JSON、401 这类配置错了的码（后两种 2026-08-23）。日志里一点痕迹都没有。
     ///
-    /// 三种结局分开押，因为它们要的行为**互相冲突**，只押其中一种会让另一种静默漂移：
-    /// ① 拿到正文 → 存润色结果；② 确定性失败（额度被思维链吃光 / 模型答了但不可用）
-    /// → 机械摘要留着、锚点照样推进、**不再重发**；③ 临时失败（5xx、网络）→ 什么都
-    /// 不动、**下条消息继续重试**。把 ③ 也一起「推进锚点」是最容易犯的过度修复：
-    /// 那样一次网络抖动就会让这一批摘要永远失去润色机会。
+    /// 两族分开押，因为它们要的行为**互相冲突**，只押其中一族会让另一族静默漂移：
+    /// 确定性失败（额度吃光 / 2xx 非 JSON / 4xx 配置错）→ 机械摘要留着、锚点照样推进、
+    /// **不再重发**；临时失败（5xx、429、408、网络、超时）→ 什么都不动、**下条消息
+    /// 继续重试**。把临时失败也一起「推进锚点」是最容易犯的过度修复：那样一次限流或
+    /// 网络抖动就会让这一批摘要永远失去润色机会，所以 429 单独有一行。
+
     #[test]
     fn summary_polish_stops_retrying_deterministic_failures_but_keeps_retrying_transient_ones() {
         test_runtime().block_on(async {
-            // ② 推理型号的真实形状：正文 0 字、finish_reason=length、额度全在思维链上。
-            let truncated = Box::leak(
-                json_200(
-                    r#"{"choices":[{"message":{"content":"","reasoning":"想了很久"},"finish_reason":"length"}],"usage":{"completion_tokens":240,"completion_tokens_details":{"reasoning_tokens":240}}}"#,
-                )
-                .into_boxed_str(),
-            );
-            let (calls, saved) = run_polish_rounds("polish-truncated", truncated, 5).await;
-            let saved = saved.expect("机械摘要必须在");
-            assert_eq!(calls, 1, "确定性失败只许试一次，不许每条消息重发一次");
-            assert!(
-                !saved.summary.is_empty(),
-                "润色失败不许把机械摘要顶成空的：那等于连降级路径一起弄丢"
-            );
-            assert_eq!(
-                saved.polished_messages, saved.summarized_messages,
-                "锚点必须推进到本批，否则下条消息又会重发"
-            );
+            // ② 三种**确定性**失败：形状完全不同，结论相同——发一次就够，锚点必须推进。
+            //    修之前每一种都是「每条消息重发一次」，5 条消息 5 次。
+            let deterministic = [
+                // 推理型号的真实形状：正文 0 字、finish_reason=length、额度全在思维链上。
+                (
+                    "额度被思维链吃光",
+                    json_200(
+                        r#"{"choices":[{"message":{"content":"","reasoning":"想了很久"},"finish_reason":"length"}],"usage":{"completion_tokens":240,"completion_tokens_details":{"reasoning_tokens":240}}}"#,
+                    ),
+                ),
+                // HTTP 说成功、正文却是一页 HTML：网关或不兼容接口的形状，再发还是同一页。
+                (
+                    "2xx 但正文不是 JSON",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n<html>oops</htm"
+                        .to_string(),
+                ),
+                // 配置错了（Key 不对、型号名不对、参数不对）：重试到世界末日也是同一个码。
+                (
+                    "401 Key 不对",
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                ),
+            ];
+            for (i, (label, response)) in deterministic.into_iter().enumerate() {
+                let response: &'static str = Box::leak(response.into_boxed_str());
+                let (calls, saved) =
+                    run_polish_rounds(&format!("polish-det-{i}"), response, 5).await;
+                let saved = saved.expect("机械摘要必须在");
+                assert_eq!(calls, 1, "{label}：确定性失败只许试一次，不许每条消息重发一次");
+                assert!(
+                    !saved.summary.is_empty(),
+                    "{label}：润色失败不许把机械摘要顶成空的，那等于连降级路径一起弄丢"
+                );
+                assert_eq!(
+                    saved.polished_messages, saved.summarized_messages,
+                    "{label}：锚点必须推进到本批，否则下条消息又会重发"
+                );
+            }
 
             // ① 正常正文：润色结果落盘，也只发一次。
             let normal = Box::leak(
@@ -3309,15 +3353,32 @@ mod command_tests {
                 "拿到正文时必须存润色结果，而不是继续用机械摘要"
             );
 
-            // ③ 临时失败：锚点不许推进，每条消息都要重试。
-            let transient = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let (calls, saved) = run_polish_rounds("polish-transient", transient, 3).await;
-            let saved = saved.expect("机械摘要必须在");
-            assert_eq!(calls, 3, "服务端临时故障必须继续重试，不许被当成确定性失败咽下");
-            assert_eq!(
-                saved.polished_messages, 0,
-                "临时失败不许推进锚点，否则一次网络抖动就永久失去这批的润色机会"
-            );
+            // ③ 两种**临时**失败：锚点不许推进，每条消息都要重试。429 与 5xx 归在一起是
+            //    整条判据的关键——429 就是「等一会儿再试」，把它当配置错误咽下去，等于
+            //    一次限流就让这批摘要永久失去润色机会。
+            let transient = [
+                (
+                    "503 服务端临时故障",
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+                (
+                    "429 限流",
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+            ];
+            for (i, (label, response)) in transient.into_iter().enumerate() {
+                let (calls, saved) =
+                    run_polish_rounds(&format!("polish-transient-{i}"), response, 3).await;
+                let saved = saved.expect("机械摘要必须在");
+                assert_eq!(
+                    calls, 3,
+                    "{label}：临时故障必须继续重试，不许被当成确定性失败咽下"
+                );
+                assert_eq!(
+                    saved.polished_messages, 0,
+                    "{label}：临时失败不许推进锚点，否则一次抖动就永久失去这批的润色机会"
+                );
+            }
         });
     }
 
