@@ -97,19 +97,50 @@ pub fn data_location(app: &AppHandle) -> Result<(String, bool), String> {
     Ok((config_dir(app)?.to_string_lossy().into(), portable))
 }
 
+/// 每次落盘用一个**独占**的临时文件名。共用一个 `.tmp` 是不行的：两个写者同时写同一份
+/// 数据文件时，先落地的那个 `rename` 掉共用的 tmp，后一个 `rename` 直接 ENOENT——用户
+/// 看到「保存……失败」，而那次改动其实丢了；更隐蔽的是先落地那次发布出去的字节可能来自
+/// 后写者（两人共用一个 tmp 缓冲）。2026-08-23 量过：两个线程各写 300 次同一个小文件，
+/// 600 次里报错 **101–217** 次（区间是因为竞争强度不同，见
+/// `concurrent_writes_to_one_file_neither_fail_nor_publish_half_a_file` 的注释）。
+///
+/// 名字里带进程 id 是为了跨进程也不撞（便携目录被两个实例同时打开）；扩展名仍然保持
+/// 是 `tmp`，因为 v0→v1 迁移按 `extension() == "tmp"` 清理早期残留。
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    let token = format!(
+        "{}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let tmp = path.with_extension(format!("{token}.tmp"));
+    if let Err(e) = fs::write(&tmp, text) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败: {e}"));
+    }
     if path.exists() {
-        let backup = path.with_extension("backup.json");
-        fs::copy(path, backup).map_err(|e| format!("创建备份失败: {e}"))?;
+        // 备份也必须原子地换上去。直接 `fs::copy` 到共用的 `.backup.json`，两个并发写者
+        // 会把备份写成两份内容的拼接，而备份是 `read_json` 唯一的自愈来源——那等于把
+        // 兜底和正文一起弄坏。
+        let backup_tmp = path.with_extension(format!("{token}.backup.tmp"));
+        let staged = fs::copy(path, &backup_tmp)
+            .and_then(|_| fs::rename(&backup_tmp, path.with_extension("backup.json")));
+        if let Err(e) = staged {
+            let _ = fs::remove_file(&backup_tmp);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("创建备份失败: {e}"));
+        }
     }
     fs::rename(&tmp, path)
         .or_else(|_| {
             fs::copy(&tmp, path)?;
             fs::remove_file(&tmp)
         })
-        .map_err(|e| format!("替换数据文件失败: {e}"))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("替换数据文件失败: {e}")
+        })
 }
 
 pub fn read_json<T: DeserializeOwned + Default>(path: &Path) -> T {
@@ -387,6 +418,172 @@ fn prune_pre_restore(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 两个写者同时写同一份数据文件必须**全都成功**，而且任何一刻从磁盘读到的都得是一份
+    /// 连贯快照。这条不是假想：摘要润色是 `tokio::spawn` 出去的后台任务，它落盘的同一秒里
+    /// 用户完全可能在删分支/清会话（都写 `conversation_summaries.json`）。
+    ///
+    /// 2026-08-23 量过共用一个 `.tmp` 时的代价：两个线程各写 300 次同一个小文件，600 次里
+    /// **报错 209–217 次**（`替换数据文件失败: 系统找不到指定的文件`——先落地那个把共用 tmp
+    /// rename 走了）。报错那次的改动是**丢了的**，而润色那条路径把写盘错误直接忽略，所以丢
+    /// 得无声无息。（同一个变异在没有下面那个死盯线程的轻量探针里是 600 次里 101 次、~1MB
+    /// 载荷 120 次里 27 次；竞争越凶越容易撞，这类数字只在同一个跑法内可比。）
+    ///
+    /// 两档载荷都留着：小文件量的是 rename 撞车的频率，~1MB 量的是「发布出去的会不会是
+    /// 写了一半的文件」。后者实测 0 次——`rename` 本身是原子的，坏的从来是**失败的**那次
+    /// rename，不是发布出去的字节。这句话值得写下来，免得下次把这条测试当成防截断用。
+    ///
+    /// 正文和 `.backup.json` 都在竞争当中反复读，而且专门开一个线程死盯（写者顺手读那一下
+    /// 命中率太低）。备份那半边只有这样才押得住，但**余量很薄**：把 staged rename 改回并发
+    /// `fs::copy` 到同一个目标，只查末态全绿（跑完没有竞争，最后一次 copy 总是干净的），
+    /// 加上死盯线程后 4 次变异 4 次红，可每次也只有约 1.1 万次采样里的 2–6 次。将来这条
+    /// 若开始漏，先怀疑采样密度，别先怀疑结论。
+    #[test]
+    fn concurrent_writes_to_one_file_neither_fail_nor_publish_half_a_file() {
+        // 「能解析」不足以判断读到的是不是一份**连贯的**快照：两个线程写的都是单元素
+        // 数组，A 全是 'A'、B 全是 'B'，字节级混起来照样是合法 JSON（`["A0AAA…BBB…"]`
+        // 解析得过）。所以按形状验：正好一个元素，元素里只出现一种字母，字母数正好
+        // pad+1。混进另一方的字节，两条里必有一条不成立。
+        fn coherent(text: &str, pad: usize) -> bool {
+            let Ok(rows) = serde_json::from_str::<Vec<String>>(text) else {
+                return false;
+            };
+            if rows.len() != 1 {
+                return false;
+            }
+            let letters: Vec<char> = rows[0]
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect();
+            letters.len() == pad + 1 && letters.iter().all(|c| *c == letters[0])
+        }
+        for (label, rounds, pad) in [("小文件", 300_usize, 1_usize), ("~1MB", 60, 500_000)] {
+            let dir = std::env::temp_dir().join(format!("ct-race-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("data.json");
+            let mut handles = vec![];
+            let mut bad_publish = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut bad_backup = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut samples = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            // 专门一个线程死盯着两个文件。写者自己顺手读那一下命中率太低：`fs::copy` 的
+            // 窗口比一轮写盘短得多，2026-08-23 试过只靠写者内联读，把备份换成并发
+            // `fs::copy` 到同一个目标也照样全绿（240 次采样 0 次命中）。
+            let watcher = {
+                let p = path.clone();
+                let bad = std::sync::Arc::clone(&bad_publish);
+                let bad_bak = std::sync::Arc::clone(&bad_backup);
+                let n = std::sync::Arc::clone(&samples);
+                let stop = std::sync::Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        for (file, counter) in [
+                            (p.clone(), &bad),
+                            (p.with_extension("backup.json"), &bad_bak),
+                        ] {
+                            if let Ok(text) = fs::read_to_string(&file) {
+                                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if !coherent(&text, pad) {
+                                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    }
+                })
+            };
+            for who in ["A", "B"] {
+                let p = path.clone();
+                let bad = std::sync::Arc::clone(&bad_publish);
+                let bad_bak = std::sync::Arc::clone(&bad_backup);
+                let n = std::sync::Arc::clone(&samples);
+                handles.push(std::thread::spawn(move || {
+                    let mut errs = vec![];
+                    for i in 0..rounds {
+                        let row = format!("{who}{i}{}", who.repeat(pad));
+                        if let Err(e) = write_json(&p, &vec![row], "test") {
+                            errs.push(e);
+                        }
+                        // 写完顺手再看一眼：发布出去的必须始终是一份连贯快照。
+                        for (file, counter) in [
+                            (p.clone(), &bad),
+                            (p.with_extension("backup.json"), &bad_bak),
+                        ] {
+                            if let Ok(text) = fs::read_to_string(&file) {
+                                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if !coherent(&text, pad) {
+                                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    }
+                    errs
+                }));
+            }
+            let mut errs: Vec<String> = vec![];
+            for h in handles {
+                errs.extend(h.join().unwrap());
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            watcher.join().unwrap();
+            let corrupt = fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains("corrupt-"))
+                .count();
+            let bad = std::sync::Arc::get_mut(&mut bad_publish)
+                .map(|c| *c.get_mut())
+                .unwrap_or(usize::MAX);
+            let bad_bak = std::sync::Arc::get_mut(&mut bad_backup)
+                .map(|c| *c.get_mut())
+                .unwrap_or(usize::MAX);
+            let n = std::sync::Arc::get_mut(&mut samples)
+                .map(|c| *c.get_mut())
+                .unwrap_or(0);
+            assert!(
+                errs.is_empty(),
+                "[{label}] 并发写同一个文件不许失败，实测失败 {} 次，首个：{}",
+                errs.len(),
+                errs.first().map(String::as_str).unwrap_or("")
+            );
+            // 采样数一起断言：这两条 0 只有在采样够多时才说明问题，光看 0 会把
+            // 「盯的时候什么都没在写」误当成「没坏过」。
+            assert!(
+                n > rounds,
+                "[{label}] 采样太少（{n} 次），这两条 0 说明不了任何事"
+            );
+            assert_eq!(
+                bad, 0,
+                "[{label}] 任何一刻读到的正文都必须是一份连贯快照（{n} 次采样里坏了 {bad} 次）"
+            );
+            assert_eq!(
+                bad_bak, 0,
+                "[{label}] 备份是 read_json 唯一的自愈来源，{n} 次采样里坏了 {bad_bak} 次（两份内容的混合）"
+            );
+            assert_eq!(corrupt, 0, "[{label}] 不许留下 corrupt-* 轮转文件");
+            let leftovers: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.ends_with(".tmp"))
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "[{label}] 临时文件名唯一之后不会自我回收，正常路径必须自己清干净：{leftovers:?}"
+            );
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(
+                coherent(&text, pad),
+                "[{label}] 最终落盘的必须是一份连贯快照"
+            );
+            let backup = fs::read_to_string(path.with_extension("backup.json")).unwrap();
+            assert!(
+                coherent(&backup, pad),
+                "[{label}] 最终的备份也必须是一份连贯快照"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn atomic_write_keeps_backup_and_recovers_corruption() {
         let dir = std::env::temp_dir().join(format!("ct-storage-{}", std::process::id()));

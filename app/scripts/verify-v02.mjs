@@ -35,6 +35,13 @@ const checks=[
 // atomic_write_keeps_backup_and_recovers_corruption 会红。所以两句 grep 保留（它们是磁盘上的
 // 约定：隔离文件的前缀、拷回的方向），但行为由那条测试押着——测试名一起钉住，删了得先面对这里。
 ["JSON 损坏时用备份恢复：行为押在 atomic_write_keeps_backup_and_recovers_corruption 上，这里押磁盘约定",files.storage.includes("corrupt-")&&files.storage.includes("fs::copy(&backup, path)")&&files.storage.includes("fn atomic_write_keeps_backup_and_recovers_corruption")],
+// 上一条押「坏了能自愈」，这条押「两个人同时写不会把它弄坏」。两件事 grep 不到，全靠那条测试：
+// ① 共用一个 `.tmp` 时先落地那个把 tmp rename 走，后一个直接 ENOENT——2026-08-23 量过 300×2 次
+// 里报错 217 次，用户看到「保存……失败」而那次改动真的丢了（润色那条路径还把写盘错误忽略掉）；
+// ② 备份必须原子地换上去，并发 `fs::copy` 到同一个 `.backup.json` 会写出两份内容的混合，而备份是
+// read_json 唯一的自愈来源。②只有在竞争当中采样才抓得到（~11k 次采样里 2-6 次），只查末态全绿。
+// tmp 的扩展名必须仍然是 tmp，否则 v0→v1 迁移那句 `|e| e == "tmp"` 清不掉早期残留——两边一起钉住。
+["并发写同一份数据文件：行为押在 concurrent_writes_to_one_file_neither_fail_nor_publish_half_a_file 上，这里押三处机制（独占 tmp 名、备份 staged rename、扩展名仍是 tmp）",files.storage.includes("fn concurrent_writes_to_one_file_neither_fail_nor_publish_half_a_file")&&files.storage.includes("static TMP_SEQ")&&files.storage.includes("std::process::id()")&&files.storage.includes('format!("{token}.tmp")')&&files.storage.includes('format!("{token}.backup.tmp")')&&files.storage.includes('fs::rename(&backup_tmp, path.with_extension("backup.json"))')&&files.migrations.includes('|e| e == "tmp"')],
 ["All five group speaking modes exist",["sequential","random","user_selected","role_selected","moderator"].every(x=>all.includes(x))],
 // 变异量过：把重复判定的入参换成空历史（函数名与调用点都原样在），
 // group_repetition_guard_blocks_only_self_repeats 会红——所以这三处 grep 只是名字，行为在那条测试里。
