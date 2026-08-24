@@ -20,7 +20,7 @@
 
 > **2026-08-20 3.4.0 真身验收通过**（`app/src-tauri/target/live-acceptance-3.4.0-final`，最终产物的全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 与关闭重启后的 `phase=restore` 均通过。本轮新增一项真身门禁「图标几何」（`scripts/verify-icons-live.mjs`），因为这一版换了图标库主版本，而空几何是编译与交互双双测不出来的失败模式。公开分发前的外部条件仍是三样：**一个有余额且带视觉模型的账号**、受信任签名、上传与更新器托管——其中更新器托管现在卡在「仓库是私有的，GitHub Releases 的资产匿名拿不到」这个岔路口，需要一次拍板。
 
-> **2026-08-24 3.5.0 真身验收通过**（`app/src-tauri/target/live-acceptance-3.5.0-final`，最终产物的全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 与关闭重启后的 `phase=restore` 均通过，两次都是**优雅关闭**。隔离数据目录 `data_version` 仍是 **4**，本版没有数据格式变化，升级路径就是普通覆盖安装。本版另有一件与产物无关但影响发布纪律的事：**仓库转为公开，并且发现 CI 从 2026-08-19 起因账单拦截一次都没跑过**——此前每次 push 那 4–9 秒的「红」全是 job 未启动，不是代码问题。转公开后 Actions 免费，CI 第一次真正执行完门禁（9 分 12 秒，绿）。公开分发前的外部条件收窄为两样：**一个有余额且带视觉模型的账号**、受信任签名——更新器托管那个岔路口已经因为仓库公开而消失，`tauri-plugin-updater` 的匿名 GET 现在能拿到 GitHub Releases 资产了。
+> **2026-08-24 3.5.0 真身验收通过**（`app/src-tauri/target/live-acceptance-3.5.0-final`，最终产物的全新 portable 解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 与关闭重启后的 `phase=restore` 均通过，两次都是**优雅关闭**。隔离数据目录 `data_version` 仍是 **4**，本版没有数据格式变化，升级路径就是普通覆盖安装。本版另有一件与产物无关但影响发布纪律的事：**仓库转为公开，并且发现 CI 从 2026-08-19 起因账单拦截一次都没跑过**——此前每次 push 那 4–9 秒的「红」全是 job 未启动，不是代码问题。转公开后 Actions 免费，CI 第一次真正执行完门禁（9 分 12 秒，绿）。公开分发前的外部条件收窄为两样：**一个有余额且带视觉模型的账号**、受信任签名——更新器托管那个岔路口已经因为仓库公开而消失，`tauri-plugin-updater` 的匿名 GET 现在能拿到 GitHub Releases 资产了。**同日完成本机 3.4.0 → 3.5.0 覆盖安装**：数据 14 个文件两次 sha256 比对全等、五个角色照常渲染；安装位置从 `%LOCALAPPDATA%\Links` 变成了 `X:\Links`（见下方 3.5.0 段末，含一处误判记录）。
 
 ## 3.5.0 真 bug 修复与门禁换判据发布收口
 
@@ -33,7 +33,13 @@
   - **本轮一次构建成功**，没有踩 3.4.0 那个「构建完才动 `package.json`」的坑：动手前先读了 `verify-release.mjs` 的新鲜度扫描表（`index.html` / `package.json` / `src` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` / `src-tauri/nsis-hooks.nsh` / `src-tauri/src` / `src-tauri/icons` / `characters/examples.json`），确认 `RELEASE.md` 与 `CHANGELOG.md` **不在表里**，所以文档收尾安排在构建之后写。
 - [x] 真身验收在**最终产物**上跑（`src-tauri/target/live-acceptance-3.5.0-final` 全新解压目录 + 独立 WebView2 profile + 本地 mock 模型）：`phase=full` 覆盖接口保存与 Key 留空（`keyState: "Key 已保存"` + `keyFieldBlank: true`）、临时开场白动作、复制 Toast、草稿、引用、编辑重发、分支隔离/重载/返回主线（`br-1787540227-7b814113`）、生成中保留草稿与上滑锚定、自然群聊（**2 条回复、机械 `@` 为 0**）、安静模式点名回应；`phase=restore` 正确恢复 `Peter + Joe 验收群-quiet`。两个阶段的关闭都是优雅关闭。
 - [x] **CI 第一次真正跑完并转绿**（`build.yml`，Windows，9 分 12 秒）。这一版之前它从 2026-08-19 起就没启动过——私有仓库 Actions 计费停了，job 直接不启动，而「红」和「没跑」在 run 列表里长得一模一样。转公开后第一次真跑，立刻红在一条**只在 CI 红、本地永远绿**的门禁 bug 上（`.gitattributes` 是 `* text=auto`，Windows runner 检出 CRLF，而门禁一条跨行正则写死了 `\n`）；修在读取处并用 `git -c core.autocrlf=true clone` 复现验证过才推。**结论：在此之前所有「CI 通过」的记述都是没有依据的，包括 3.4.0 段里那一条。**
-- [ ] **本机 3.4.0 → 3.5.0 覆盖安装**（尚未执行）。判据与 3.4.0 那轮相同——本版无迁移，所以看的不是「迁移是否正确」而是「数据有没有被动过」：安装前后 + 启动一次之后，数据文件 sha256 三次比对应全等；卸载条目仍只有一条；已装 exe 的 `FileVersion` 应为 3.5.0。**这一步值得单独做，因为并发写盘那个数据丢失 bug 现在正活在本机装着的 3.4.0 上。**
+- [x] **本机 3.4.0 → 3.5.0 覆盖安装通过**（2026-08-24）。沿用 3.4.0 那轮的纪律：确认无运行实例 → `scripts/install-state.cjs` 存前快照（`src-tauri/target/install-state-before-350.json`）→ 14 个数据文件复制到 `src-tauri/target/pre-350-backup/` 并留 sha256（`pre-350-digest.json`）→ `Links_3.5.0_x64-setup.exe /S`（exit 0）→ 后快照 → 启动一次真身 → 按 PID 优雅关闭（**全程未用 `taskkill /IM`，本机已装 exe 与隔离验收副本同名**）。
+  - 数据侧：本轮**没有迁移**（`data_version` 前后都是 4），判据是「有没有被动过」——覆盖安装后 14 个文件 sha256 `changed [] added [] removed []`；启动一次真身后**再比一遍仍然全等**。
+  - 真身侧：注册表 `InstallLocation` → 启动 → 经 CDP 读页面：标题 `Links`、无「启动失败」卡片、`characters.json` 里五个角色名**全部出现在侧栏**（`missingFromSidebar: []`）、94 个 `svg.ui-icon` / 271 个几何子节点 / **零空壳**。
+  - 安装侧：卸载条目仍**只有一条**（`Links|Links|3.5.0|Links`），厂商键一个子项，开始菜单与桌面两个快捷方式都指向新 exe。已装 exe `FileVersion=3.5.0`、16,297,984 bytes、SHA-256 `1940C701BAA1B123B97EBE717DCC8A17670BD7153BCC58077CABDBF05EAF44B1`。
+  - **⚠️ 安装目录从 `%LOCALAPPDATA%\Links` 变成了 `X:\Links`**。前快照记录的 3.4.0 装在 `C:\Users\<用户>\AppData\Local\Links`；本轮的静默安装是**从 `X:\聊天群\app` 这个 X 盘工作目录发起、且没有传 `/D=`** 的，装完后卸载条目、厂商键与两个快捷方式**全部一致地**指向 `X:\Links`，即安装本身是完整自洽的，不是半吊子。**「是不是 cwd 盘符决定了 `$INSTDIR`」这个机制没有验证过**——验证它需要再装一次，而位置已按用户意愿定在 X 盘，所以这条记为观察，不记为结论。往后要装到指定位置，显式传 `/D=<路径>`（NSIS 要求它是最后一个参数且不加引号）。
+  - **一处误判，记下来防止再犯**：装完我先去 `%LOCALAPPDATA%\Links` 看，发现只剩一个陈旧的 `uninstall.exe`，据此报了「安装坏了、本机 Links 打不开」——**错的**。真实情况是新版装到了别处，而我拿「假设的路径」当判据，没顺着注册表的 `InstallLocation` 走。一次性探针 `target/check-installed-350.mjs` 已据此改成从注册表读安装位置（340 版是写死 `%LOCALAPPDATA%\Links` 的）。
+  - **遗留一处孤儿**：`%LOCALAPPDATA%\Links\uninstall.exe`（3.4.0 的旧卸载器，所在目录已无应用）。**刻意没有动它**——它是 3.4.0 的卸载器，跑起来可能会去清现在属于 3.5.0 的注册表项；要清应该直接删文件与空目录，而不是执行它。
 
 ## 3.4.0 参数复验与依赖大扫除发布收口
 
