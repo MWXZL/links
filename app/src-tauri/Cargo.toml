@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 dirs = "6"
-zip = "2"
+zip = "8"
 
 # 已在依赖树里（reqwest 0.22 线）；引它是为了删掉 intelligence.rs 与 secrets.rs
 # 各自手写的一份 base64 编码器。
