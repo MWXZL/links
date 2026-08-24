@@ -33,7 +33,7 @@
   - restore 这一轮的关闭动作是**强杀**（`graceful close timed out`，因为图标探针占着同一个 CDP 目标），重启后会话照样恢复——比优雅关闭更强的持久化证据。
 - [x] **新增一项真身门禁：图标几何**（`scripts/verify-icons-live.mjs`，纳入 `verify:scripts` 语法门禁）。本版换了图标库主版本（`lucide` 0.544 → 1.31），而「图标名还在导出、类型也对、几何路径空了」这种失败 `tsc` 查不出来、交互验收也测不出来（按钮照样能点，只是看不见）。在 3.4.0 真身上实测 **71 个 svg / 208 个几何子节点 / 22 种图标、零空壳**，子节点标签只有 `circle`/`path`/`rect`。
   - 覆盖边界写在脚本注释里，别读成「36 个图标全验过」：它统计当前页面上实际渲染出来的那些。库级几何失效会让所有图标一起变空壳（这个样本足以否证），单个图标名被删或改名会在 `tsc` 编译 `ui/icons.ts` 的 import 时就报错（到不了这里）；真正落在缝里的只剩「偏偏那一个图标的几何空了」。
-- [x] **推送完成**（2026-08-20）：`git push origin master` → `ce57a9d..259338f`，`build.yml` 的 push 触发分支就是 `master`，所以这次推送已经触发一次三平台 CI。**本轮没有读 CI 结果**——查 run 状态需要 PAT（只走 `GH_TOKEN` 环境变量注入、不做 `gh auth login` 持久化，见 3.3.2 段），手上没有。
+- [x] **推送完成**（2026-08-20）：`git push origin master` → `d0af2b5..e50eacd`，`build.yml` 的 push 触发分支就是 `master`，所以这次推送已经触发一次三平台 CI。**本轮没有读 CI 结果**——查 run 状态需要 PAT（只走 `GH_TOKEN` 环境变量注入、不做 `gh auth login` 持久化，见 3.3.2 段），手上没有。
 - [x] **3.3.2 → 3.4.0 本机覆盖安装通过**（2026-08-20）。沿用 3.3.2 那轮的纪律：确认无运行实例 → `scripts/install-state.cjs` 存前快照（`src-tauri/target/install-state-before-340.json`）→ 14 个数据文件复制到 `src-tauri/target/pre-340-backup/` 并留 sha256（`pre-340-digest.json`）→ `Links_3.4.0_x64-setup.exe /S`（exit 0）→ 后快照 → 启动一次真身 → 按 PID 优雅关闭（**全程未用 `taskkill /IM`，本机已装 exe 与隔离验收副本同名**）。
   - 安装侧：卸载条目仍**只有一条**，`Links|Links|3.3.2|Links` → `Links|Links|3.4.0|Links`（同一安装目录）；安装目录仍只有一个且只含 `character-theater.exe` + `uninstall.exe`；厂商键一个子项；开始菜单与桌面两个快捷方式都指向新 exe。已装 exe：`FileVersion=3.4.0 ProductVersion=3.4.0`、19,850,240 bytes、SHA-256 `ddf721ce2ca352a75022e7cd435c545c70fe21cef5434eec2221939a09ebd123b`。
   - 数据侧：本轮**没有迁移**（`data_version` 前后都是 4），所以判据不是「迁移是否正确」而是「有没有被动过」——覆盖安装后 14 个文件的 sha256 `changed [] added [] removed []`；启动一次真身后**再比一遍仍然全等**（正常启动不写盘，`example_characters_v4.seeded` 挡住了重复 seed）。
@@ -59,7 +59,7 @@
   - 剩下的一步需要人在键盘前：`gh auth login`（gh 2.97.0 已装在 `C:\Program Files\GitHub CLI`，尚未登录）。之后 `gh repo create` + 推 `master`（`build.yml` 的 push 触发分支就是 `master`）。
 - [x] **2026-08-19 推送完成并跑通首次真实 CI**：私有仓库 `MWXZL/links`，`master` 跟踪 `origin/master`。PAT 只走 `GH_TOKEN` 环境变量注入、不做 `gh auth login` 持久化（所以之后每次查 CI 都要重新提供，这是有意的取舍）。
   - **首个绿灯 run 是 `build #12`（10m36s，三平台矩阵 + 全门禁）**。它绿的原因值得记下来：它是 dependabot 把 vite PR #6 **rebase 到已含 h2 修复的 master** 之后触发的 `synchronize` run，是唯一一个 base 里带 `h2 0.4.16` 的 run。
-  - `cargo audit` 是首次真实 CI 唯一的红点，且**推送前的本地门禁抓不到它**——`verify:all` 不含 advisory 扫描，公告 RUSTSEC-2026-0258 又是 2026-08-17 才发的。修复只动 `Cargo.lock` 里 h2 那一条（见 `455dcdf`）。同批还有 19 条 `unmaintained`/`unsound`（GTK3 绑定、`unic-*`、`ttf-parser`、`event-listener`），那些是 allowed warnings 不致失败。
+  - `cargo audit` 是首次真实 CI 唯一的红点，且**推送前的本地门禁抓不到它**——`verify:all` 不含 advisory 扫描，公告 RUSTSEC-2026-0258 又是 2026-08-17 才发的。修复只动 `Cargo.lock` 里 h2 那一条（见 `90f06c3`）。同批还有 19 条 `unmaintained`/`unsound`（GTK3 绑定、`unic-*`、`ttf-parser`、`event-listener`），那些是 allowed warnings 不致失败。
   - dependabot 15:00 一次性开了 8 个 PR，其中 5 个 run 红（`tiktoken-rs` 0.7→0.12、`futures-util` 0.3.32→0.3.34、`lucide` 0.544→1.31、`dirs` 5→6、`tokio` 1.52.3→1.53.1）。`futures-util` 与 `tokio` 只是 patch 级不该编译失败，红的是同一个原因：它们的 base 还在 h2 修复之前，`security-audit` 判红。这 8 个 PR 是否合并需要单独决策（三个是破坏性大版本跳），本轮一律不动。
   - 同一批 PR 也把 macOS runner 并发占满了，`build #10`（h2 修复）与 `#11`（本次语义校准）排队一小时以上仍是 `in_progress`——不是卡死，是排队。
 
