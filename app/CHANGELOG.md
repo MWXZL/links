@@ -2,6 +2,25 @@
 
 ## 未发布
 
+- **CI 从 2026-08-19 起一次都没跑过——8 次 push 的红灯全是账单拦截，不是代码。仓库转公开后它第一次真跑起来，立刻撞出一条只在 CI 红、本地永远绿的门禁 bug。** 这条的价值不在那一行修复，在于**此前对 CI 的认知是错的**：计划书与 `RELEASE.md` 里一直写着「push 会触发一次 CI」，并把「没读 run 状态」归因于「查 run 需要 PAT，手上没有」。拿到 PAT 一查，`build.yml` 最近 8 次运行全是 `failure`，耗时 **4–9 秒**——job 压根没启动：
+
+  > `The job was not started because recent account payments have failed or your spending limit needs to be increased.`
+
+  - 私有仓库的 Actions 分钟数是计费的，额度停了就整个 job 不启动。**「红」和「没跑」在 run 列表里长得一模一样**，而这个仓库从来没人点进去看过一次。转公开之后 Actions 免费，同一个 workflow 跑了 **5 分 24 秒**才红——这才是它第一次真正执行完门禁。
+  - **真正的 bug**：`verify-v02.mjs` 读文件不归一化行尾，而 `.gitattributes` 是 `* text=auto`，Windows runner 检出的是 **CRLF**。「语言规则钉在两条系统提示词末尾」那条检查用了一个跨行正则 `/…language_tail\(lang\)\);\n\s*system\n\}/`，`);` 后面在 CRLF 下是 `\r`，直接匹配不上。开发机上文件是 LF，所以**本地永远 61/61 绿**。
+  - **改在读取处而不是改那条正则**：`read()` 统一把 `\r\n` 换成 `\n`，一处修好，其余跨行检查一并免疫。判据上也该如此——门禁断言的是**源码形状**，不该依赖检出的行尾策略；只补这一条正则的话，下一个跨行检查还会再踩一次。
+  - **验证按 CI 的方式做**：用 `git -c core.autocrlf=true clone` 复制出 Windows runner 的检出，跑仓库里的旧版门禁——**同一条、同一个原因红**（红灯在本地精确复现）；换上修好的版本 **61/61 绿**；本地 LF 环境复跑仍是 **61/61 绿**。两侧都验过，修复承重。
+
+- **公开仓库前改写了 git 历史：三份已删设计稿 JSON 的绝对路径里带着作者真名，从全部历史中移除。** 这不是代码改动，但它改掉了每一个提交的 hash，所以记在这里。
+
+  - **先体检再动手**：`git log --all -p` 全量扫过，API Key 形状（`sk-` / `ghp_` / `github_pat_` / `xox?-` / `AKIA` / 私钥头）在当前文件与全部历史里**都是 0 处**，曾经加进来过的 `.env` / `*.pem` / credential 类文件**没有**，144 个提交的 author 与 committer 全部是 `Character Theater Release <release@character-theater.local>`（**没有私人邮箱**）。唯一的泄露点是 `character-theater-ui/` 那份设计稿里的 `c:\Users\<真名>\.trae-cn\...`，**23 行**，全部集中在 `runtime-dispatch-manifest.json`、`runtime-orchestration-summary.json`、`validation-report.json` 三个文件。工作区里它们早就不在了（随整个目录一起删掉），但 blob 还躺在历史里——公开之后 fork 与缓存就收不回来了，所以必须在公开**之前**清。
+  - **只清那三个文件，不清整个目录**。它们是设计工具的编排产物，取回价值为零；而真正的设计稿（`chat.html`、`colors_and_type.css`、`.design`、预览页、图片素材）没有真名，**5 个文件仍可从 `cbfcebc` 取回**。上面那条「完整取回」因此改成了「取回其中 5 个」。
+  - **代价是量过的**：首个受影响提交是 `9a4c62a`（2026-08-08），它之后有 **123 个提交**，占全部 144 个的 85%——这些 hash 全变了。文档里真正引用本仓库提交的 **8 个 hash**（`RELEASE.md` 3 处、`CHANGELOG.md` 5 处）已按 `filter-repo` 的 `commit-map` 逐个重映射。判断这 8 个是哪些，用的是「从 `.md` 里扒出 3,377 个 7–12 位十六进制串，逐个 `git cat-file -e` 问它是不是本仓库的提交」——**不靠肉眼挑**，因为这个仓库的文档里还有大量 sha256 摘要长得一模一样。
+  - **改写前做了全量备份**：`git bundle create --all` → `X:/links-history-backup-20260824.bundle`（2.1 MB），`git bundle verify` 报「records a complete history」。改写后复查：真名 **0**、`trae-cn` **0**、密钥形状 **0**、提交数仍是 **144**（一个没丢）、工作区干净。
+  - **⚠️ 强推并不能让仓库能安全公开，这一点是实测出来的，不是推断**：强推之后 `git fetch origin 9a4c62ad318f…` **照样成功**，`git show FETCH_HEAD:character-theater-ui/validation-report.json` 里真名还在——GitHub 不会立刻回收失联对象。更麻烦的是 **8 个 `refs/pull/N/head`**：那是已关闭 PR 的永久 ref，**git 删不掉、强推也碰不到**，逐个抓下来查，前 6 个每一个都含那份带真名的 JSON。**所以「改写历史 + 强推」这条路本身是不够的。**
+  - **最终做法是换仓库，不是删仓库**：旧仓库改名为 `links-private-archive` 保持私有（CI 记录与 8 个 PR 都留着，随时可删），用原名新建一个**公开**仓库推干净历史。这样公开侧是全新的对象库——没有失联对象、没有 PR ref。选它而不是 `gh repo delete` 有两个理由：不需要额外的 `delete_repo` scope，且**不销毁任何东西**。
+  - **公开后按匿名访问复验四项**（匿名才是别人看到的）：匿名克隆全历史真名 **0**；把 8 个 `refs/pull/*` 也抓下来后合计 19 个 ref 里真名仍是 **0**，那三份 JSON 的可达提交数各为 **0**；匿名按 SHA 抓旧提交回 `not our ref`；存档仓库确认仍是 `private=true`。
+
 - **公开仓库前改写了 git 历史：三份已删设计稿 JSON 的绝对路径里带着作者真名，从全部历史中移除。** 这不是代码改动，但它改掉了每一个提交的 hash，所以记在这里。
 
   - **先体检再动手**：`git log --all -p` 全量扫过，API Key 形状（`sk-` / `ghp_` / `github_pat_` / `xox?-` / `AKIA` / 私钥头）在当前文件与全部历史里**都是 0 处**，曾经加进来过的 `.env` / `*.pem` / credential 类文件**没有**，144 个提交的 author 与 committer 全部是 `Character Theater Release <release@character-theater.local>`（**没有私人邮箱**）。唯一的泄露点是 `character-theater-ui/` 那份设计稿里的 `c:\Users\<真名>\.trae-cn\...`，**23 行**，全部集中在 `runtime-dispatch-manifest.json`、`runtime-orchestration-summary.json`、`validation-report.json` 三个文件。工作区里它们早就不在了（随整个目录一起删掉），但 blob 还躺在历史里——公开之后 fork 与缓存就收不回来了，所以必须在公开**之前**清。
