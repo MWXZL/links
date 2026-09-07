@@ -30,7 +30,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "adm-zip": "^0.6.0",
-    "happy-dom": "^20.11.2",
+    "happy-dom": "^20.14.0",
     "typescript": "~7.0.2",
     "vite": "^8.2.1",
     "vitest": "^4.1.10"
