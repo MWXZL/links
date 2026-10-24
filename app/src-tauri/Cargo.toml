@@ -31,7 +31,7 @@ zip = "2"
 
 # 已在依赖树里（reqwest 0.22 线）；引它是为了删掉 intelligence.rs 与 secrets.rs
 # 各自手写的一份 base64 编码器。
-base64 = "0.22"
+base64 = "0.23"
 pdf-extract = "0.12.0"
 
 # API Key 安全存储：各平台用原生系统凭据后端，避免在 Windows 上拉入 secret-service 依赖。
